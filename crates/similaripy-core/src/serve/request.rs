@@ -1,10 +1,7 @@
-//! One history (`Worker::recommend`, `recommend`), a batch of them
-//! (`recommend_batch`: rayon over users calling the same function) and the
-//! scores of given items (`score`, `score_batch`), in the caller's ids.
+//! One history (`Worker::recommend`, `recommend`) and the scores of given
+//! items (`score`), in the caller's ids; a batch of them is `batch.rs`.
 
 use std::cell::Cell;
-
-use rayon::prelude::*;
 
 use super::model::{BlockSize, Entry, Model};
 use super::{bit, invalid, refused, words};
@@ -203,7 +200,7 @@ impl Worker {
 
     /// The top `req.k` items of one history (score desc, then the lower
     /// internal id, unless unsorted), appended as (internal id, score).
-    fn recommend_internal(
+    pub(super) fn recommend_internal(
         &mut self,
         model: &Model,
         req: &Request,
@@ -275,7 +272,7 @@ thread_local! {
 
 /// `f` on the calling thread's worker, with `block`. Taken out and put back
 /// only on a normal return (G4, as the worker's own scratch).
-fn with_worker<R>(block: usize, f: impl FnOnce(&mut Worker) -> R) -> R {
+pub(super) fn with_worker<R>(block: usize, f: impl FnOnce(&mut Worker) -> R) -> R {
     let mut w = WORKER.take().unwrap_or_else(|| Worker::with_block(block));
     w.block = block;
     let r = f(&mut w);
@@ -303,7 +300,7 @@ fn check_weights(ids: &[i64], weights: Option<&[f32]>) -> Result<(), Error> {
 /// path keeps its registers.
 #[cold]
 #[inline(never)]
-fn check_views(model: &Model, views: &[&Model]) -> Result<(), Error> {
+pub(super) fn check_views(model: &Model, views: &[&Model]) -> Result<(), Error> {
     if views.len() > MAX_VIEWS {
         return refused(
             Reason::TooManyViews,
@@ -324,40 +321,6 @@ pub fn score(model: &Model, block: usize, req: &ScoreRequest) -> Result<Vec<f32>
     Ok(out)
 }
 
-/// `score` per user on the current rayon pool (user u's scores equal
-/// `score` of that history and items bit for bit), flat: aligned with
-/// `items.ids` (user u's at `items.offsets[u]..items.offsets[u + 1]`);
-/// `views` (`ScoreRequest::views`) for every user. The block is resolved
-/// once, for the pool's threads.
-pub fn score_batch(
-    model: &Model,
-    block_size: BlockSize,
-    histories: Lists,
-    weights: Option<&[f32]>,
-    items: Lists,
-    views: &[&Model],
-) -> Result<Vec<f32>, Error> {
-    let users = users(histories, weights)?;
-    items.check("items", users)?;
-    check_views(model, views)?;
-    let block = block_size.resolve(model.n_active, rayon::current_num_threads())?;
-    let rows: Vec<Vec<f32>> = (0..users)
-        .into_par_iter()
-        .with_max_len(4)
-        .map(|u| {
-            let r = histories.span(u);
-            let req = ScoreRequest {
-                ids: &histories.ids[r.clone()],
-                weights: weights.map(|w| &w[r]),
-                items: items.get(u),
-                views,
-            };
-            score(model, block, &req)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(rows.concat())
-}
-
 /// The internal → caller's id map of a model's results.
 pub(super) fn caller_id(model: &Model) -> impl Fn(u32) -> i64 + '_ {
     let ext = model.ext.as_ref().map(|e| &e.by_internal[..]);
@@ -375,148 +338,6 @@ pub fn recommend(
     scores_out: &mut Vec<f32>,
 ) -> Result<(), Error> {
     with_worker(block, |w| w.recommend(model, req, ids_out, scores_out))
-}
-
-/// One list per user, flat: user u's ids are `ids[offsets[u]..offsets[u + 1]]`.
-#[derive(Clone, Copy)]
-pub struct Lists<'a> {
-    pub offsets: &'a [i64],
-    pub ids: &'a [i64],
-}
-
-impl<'a> Lists<'a> {
-    fn check(&self, name: &str, users: usize) -> Result<(), Error> {
-        if self.offsets.len() != users + 1
-            || self.offsets.first() != Some(&0)
-            || self.offsets.windows(2).any(|w| w[0] > w[1])
-            || self.offsets.last().map(|&e| e as usize) != Some(self.ids.len())
-        {
-            return invalid(format!("{name}: one list per user expected"));
-        }
-        Ok(())
-    }
-
-    /// User u's range in `ids` (and in weights aligned with them).
-    fn span(&self, u: usize) -> std::ops::Range<usize> {
-        self.offsets[u] as usize..self.offsets[u + 1] as usize
-    }
-
-    fn get(&self, u: usize) -> &'a [i64] {
-        &self.ids[self.span(u)]
-    }
-}
-
-/// A batch's user count, its histories and their weights checked.
-fn users(histories: Lists, weights: Option<&[f32]>) -> Result<usize, Error> {
-    let users = histories.offsets.len().saturating_sub(1);
-    histories.check("histories", users)?;
-    if weights.is_some_and(|w| w.len() != histories.ids.len()) {
-        return refused(
-            Reason::Weights,
-            "weights: one weight per history id expected",
-        );
-    }
-    Ok(users)
-}
-
-/// Many histories, each answered as a `Request` with the same options:
-/// `weights` aligned with `histories.ids`, `include` / `exclude` one list per
-/// user (`no_include[u]`: user u has no include rule), `views` for every user.
-/// `Default`: no users, `Request::default()`'s options.
-pub struct BatchRequest<'a> {
-    pub histories: Lists<'a>,
-    pub weights: Option<&'a [f32]>,
-    pub k: usize,
-    pub exclude_history: bool,
-    pub include: Option<Lists<'a>>,
-    pub no_include: Option<&'a [bool]>,
-    pub exclude: Option<Lists<'a>>,
-    pub sorted: bool,
-    pub views: &'a [&'a Model],
-}
-
-impl Default for BatchRequest<'_> {
-    fn default() -> Self {
-        let r = Request::default();
-        Self {
-            histories: Lists {
-                offsets: &[0],
-                ids: &[],
-            },
-            weights: None,
-            k: r.k,
-            exclude_history: r.exclude_history,
-            include: None,
-            no_include: None,
-            exclude: None,
-            sorted: r.sorted,
-            views: &[],
-        }
-    }
-}
-
-/// Batch results, one list per user: (offsets, the caller's ids, scores).
-pub type Batch = (Vec<i64>, Vec<i64>, Vec<f32>);
-
-/// Each history through the single-request path on the current rayon pool,
-/// the block resolved once for the pool's threads, so user u's results
-/// equal `recommend` of that history bit for bit when sorted (unsorted: the
-/// same items and scores, maybe in another order when the blocks differ).
-pub fn recommend_batch(
-    model: &Model,
-    block_size: BlockSize,
-    b: &BatchRequest,
-) -> Result<Batch, Error> {
-    let users = users(b.histories, b.weights)?;
-    check_views(model, b.views)?;
-    if let Some(l) = b.include {
-        l.check("include", users)?;
-    }
-    if b.no_include.is_some_and(|n| n.len() != users) {
-        return invalid("include: one entry per user expected");
-    }
-    if let Some(l) = b.exclude {
-        l.check("exclude", users)?;
-    }
-    let block = block_size.resolve(model.n_active, rayon::current_num_threads())?;
-    let rows: Vec<Vec<(u32, f32)>> = (0..users)
-        .into_par_iter()
-        // Small tasks: request cost varies 100x across users.
-        .with_max_len(4)
-        .map(|u| {
-            let r = b.histories.span(u);
-            let req = Request {
-                ids: &b.histories.ids[r.clone()],
-                weights: b.weights.map(|w| &w[r]),
-                k: b.k,
-                exclude_history: b.exclude_history,
-                include: b
-                    .include
-                    .filter(|_| !b.no_include.is_some_and(|n| n[u]))
-                    .map(|l| l.get(u)),
-                exclude: b.exclude.map(|l| l.get(u)),
-                sorted: b.sorted,
-                views: b.views,
-            };
-            // Sized by the row's one exact-size `extend`, not k: every row
-            // stays alive until the batch ends (k ~ n_items x many users).
-            let mut out = Vec::new();
-            with_worker(block, |w| w.recommend_internal(model, &req, &mut out)).map(|()| out)
-        })
-        .collect::<Result<_, _>>()?;
-    let total: usize = rows.iter().map(Vec::len).sum();
-    let mut offsets = Vec::with_capacity(rows.len() + 1);
-    offsets.push(0i64);
-    let (mut ids, mut scores) = (Vec::with_capacity(total), Vec::with_capacity(total));
-    let id = caller_id(model);
-    for row in rows {
-        for (c, v) in row {
-            ids.push(id(c));
-            scores.push(v);
-        }
-        offsets.push(ids.len() as i64);
-    }
-    Ok((offsets, ids, scores))
 }
 
 impl Scratch {

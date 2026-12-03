@@ -7,7 +7,8 @@ release, PyPI wheel) lacks: `similaripy._s_plus` (phase timer, column order
 switch), `similaripy.serving`, `similaripy.preprocessing`; v1 builds before D115
 lack `SparseKNN(item_order=)`, builds before W1 `SparseKNN.load(block_size=)`
 (they saved it with the model), builds before the rename call it `ItemKNN`, builds before D129
-spell `exclude_history` as `exclude_seen`. Its similarity
+spell `exclude_history` as `exclude_seen`, builds before lane A's A3 take per-user include /
+exclude lists in the core batch call (5 arguments, shared lists after: 2). Its similarity
 signatures match v1 by name; it defaults to verbose=True and
 format_output='coo' (the harness always passes both) and spells the library's
 block size 0 (v1: 'auto'), so 'auto' is left out of the call.
@@ -43,8 +44,12 @@ if HAS_SERVING:
     EXCLUDE_HISTORY = (
         "exclude_history" if "exclude_history" in inspect.signature(SparseKNN.recommend).parameters else "exclude_seen"
     )
+    # A3: the core batch call's include / exclude: one shared list each (2 arguments), per-user lists before (5).
+    from similaripy import _core
+
+    NO_BATCH_RULES = (None,) * (5 if "no_include" in inspect.signature(_core.ServeModel.batch).parameters else 2)
 else:
-    SparseKNN = EXCLUDE_HISTORY = None
+    SparseKNN = EXCLUDE_HISTORY = NO_BATCH_RULES = None
     HAS_ITEM_ORDER = HAS_LOAD_BLOCK_SIZE = False
 
 
@@ -134,11 +139,7 @@ def serving_batch(rec, inputs, k, num_threads):
         offsets,
         ids,
         weights,
-        None,
-        None,
-        None,
-        None,
-        None,
+        *NO_BATCH_RULES,
         k=k,
         **{EXCLUDE_HISTORY: True},
         sorted=True,

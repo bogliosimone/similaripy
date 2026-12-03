@@ -70,12 +70,6 @@ fn models<'a>(views: &'a Views<'_>) -> Vec<&'a Model> {
     views.iter().flatten().map(|v| &v.get().model).collect()
 }
 
-fn lists<'a>(offsets: Option<&'a [i64]>, ids: Option<&'a [i64]>) -> Option<Lists<'a>> {
-    offsets
-        .zip(ids)
-        .map(|(offsets, ids)| Lists { offsets, ids })
-}
-
 fn slice<'a, T: numpy::Element>(
     a: &'a Option<PyReadonlyArray1<'_, T>>,
 ) -> PyResult<Option<&'a [T]>> {
@@ -261,12 +255,11 @@ impl PyModel {
         Ok((out_ids.into_pyarray(py), out_scores.into_pyarray(py)))
     }
 
-    /// One history per user, flat (`offsets` into `ids` / `weights`), and
-    /// optional per-user include / exclude lists the same way. Returns
-    /// (offsets, ids, scores), one list per user.
+    /// One history per user, flat (`offsets` into `ids` / `weights`);
+    /// `include` / `exclude` for every user. Returns (offsets, ids, scores),
+    /// one list per user.
     #[pyo3(signature = (
-        offsets, ids, weights, include_offsets, include_ids, no_include, exclude_offsets, exclude_ids,
-        *, k, exclude_history, views=None, sorted, num_threads
+        offsets, ids, weights, include, exclude, *, k, exclude_history, views=None, sorted, num_threads
     ))]
     #[allow(clippy::too_many_arguments)]
     fn batch<'py>(
@@ -275,11 +268,8 @@ impl PyModel {
         offsets: PyReadonlyArray1<'_, i64>,
         ids: PyReadonlyArray1<'_, i64>,
         weights: Option<PyReadonlyArray1<'_, f32>>,
-        include_offsets: Ids<'_>,
-        include_ids: Ids<'_>,
-        no_include: Option<PyReadonlyArray1<'_, bool>>,
-        exclude_offsets: Ids<'_>,
-        exclude_ids: Ids<'_>,
+        include: Ids<'_>,
+        exclude: Ids<'_>,
         k: usize,
         exclude_history: bool,
         views: Views<'_>,
@@ -295,9 +285,8 @@ impl PyModel {
             weights: slice(&weights)?,
             k,
             exclude_history,
-            include: lists(slice(&include_offsets)?, slice(&include_ids)?),
-            no_include: slice(&no_include)?,
-            exclude: lists(slice(&exclude_offsets)?, slice(&exclude_ids)?),
+            include: slice(&include)?,
+            exclude: slice(&exclude)?,
             sorted,
             views: &views,
         };

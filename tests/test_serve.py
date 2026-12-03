@@ -184,22 +184,30 @@ def test_batch_matches_single_bits(block):
     hists[3] = np.r_[hists[3], -7]  # an unknown id
     weights = [None if u % 5 == 0 else rng.random(len(h)) * 3 for u, h in enumerate(hists)]
     weights[1] = np.zeros(len(hists[1]))  # zero weights: still history (seen)
-    include = [None if u % 3 else rng.choice(ext, 150, replace=False) for u in range(users)]
-    exclude = [None if u % 4 else rng.choice(ext, 30, replace=False) for u in range(users)]
+    # include / exclude: one list for every user (one mask per batch), unknown ids ignored
+    include = np.r_[rng.choice(ext, 150, replace=False), -5]
+    exclude = list(rng.choice(ext, 30, replace=False)) + [-6]
+    few = rng.choice(ext, 5, replace=False)
     for opts in (
         {},
         {"weights": weights},
         {"include": include, "exclude": exclude, "weights": weights},
-        {"sorted": False, "exclude_history": False},
+        {"exclude": exclude},
+        {"include": []},
+        {"include": few, "k": 50},  # k above what the include allows
+        {"include": include, "sorted": False, "exclude_history": False},
     ):
-        got_ids, got_scores = rec.recommend_batch(hists, k=10, num_threads=2, **opts)
+        opts = {"k": 10, **opts}
+        got_ids, got_scores = rec.recommend_batch(hists, num_threads=2, **opts)
         assert len(got_ids) == len(got_scores) == users
         for u in range(users):
-            single = {key: (v[u] if isinstance(v, list) else v) for key, v in opts.items()}
-            want = rec.recommend(hists[u], k=10, **single)
+            single = {key: (v[u] if key == "weights" else v) for key, v in opts.items()}
+            want = rec.recommend(hists[u], **single)
             assert (_same if opts.get("sorted", True) else _same_set)((got_ids[u], got_scores[u]), want)
-            if not opts:  # blocking never changes bits
+            if len(opts) == 1:  # blocking never changes bits
                 assert _same(one_block.recommend(hists[u], k=10), want)
+            if "include" in opts:
+                assert np.isin(got_ids[u], opts["include"]).all()
 
 
 def test_batch_from_a_user_item_matrix():
@@ -419,10 +427,16 @@ def test_rejects_bad_input():
     # batch: lists with one entry per user, weights aligned with each history
     with pytest.raises(TypeError, match="one entry per user"):
         rec.recommend_batch(np.array([[5, 6]]))
-    with pytest.raises(TypeError, match="view"):
-        rec.recommend_batch([[5], [6]], include=np.array([1, 2]))
-    with pytest.raises(ValueError, match="one entry per user"):
+    # include / exclude: one list for every user, never per user
+    for rule in ([[1], [2]], [None, [1]], ([1], np.array([2])), np.array([[1], [2]])):
+        with pytest.raises(TypeError, match="one list of item ids for every history"):
+            rec.recommend_batch([[5], [6]], include=rule)
+    with pytest.raises(TypeError, match="weight 0"):
         rec.recommend_batch([[5], [6]], exclude=[[1]])
+    # one flat list, whatever its elements: numpy scalars, 0-d arrays, a tuple, a range
+    want = rec.recommend_batch([[5], [6]], include=[1, 7])
+    for rule in ([np.int64(1), np.int64(7)], [np.array(1), np.array(7)], (1, 7)):
+        assert all(map(_same, zip(*rec.recommend_batch([[5], [6]], include=rule)), zip(*want)))
     with pytest.raises(ValueError, match=r"len\(weights\) != len\(history\) for user 1"):
         rec.recommend_batch([[5, 6], [6]], weights=[[1.0, 2.0], [1.0, 2.0]])
     with pytest.raises(ValueError, match="finite"):

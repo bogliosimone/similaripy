@@ -8,7 +8,8 @@ use proptest::prelude::*;
 use similaripy_core::CsrView;
 use similaripy_core::serve::{
     BatchRequest, BlockSize, Entry, ItemOrder, Lists, MAX_VIEWS, Model, Request, ScoreRequest,
-    Stats, Worker, recommend, recommend_batch, score, score_batch,
+    Stats, Worker, recommend, recommend_batch, recommend_batch_seq, score, score_batch,
+    score_batch_seq,
 };
 
 #[derive(Debug, Clone)]
@@ -449,28 +450,27 @@ proptest! {
             prop_assert_eq!(&run(&d, &m).0, &want.0);
             prop_assert_eq!(bits(&run(&d, &m).1), bits(&want.1));
         }
-        // Batch of [history, empty, history] == single, any block size; the
-        // middle user has no include rule (`no_include`) and no history.
+        // Batch of [history, empty, history] with the case's include / exclude
+        // shared (one masked model) == single, any block size, in parallel
+        // and in turn on one worker.
         let ids = ids(&c);
         let n = ids.len() as i64;
         let (both, w2) = twice(&c, &ids);
-        let per_user = |l: &Option<Vec<i64>>| {
-            l.as_ref().map(|l| {
-                let k = l.len() as i64;
-                (vec![0, k, k, 2 * k], l.iter().chain(l).copied().collect::<Vec<_>>())
-            })
-        };
-        let (pi, pe) = (per_user(&inc), per_user(&exc));
-        let (o, got_ids, got_scores) = recommend_batch(&m, block_size(block), &BatchRequest {
+        let b = BatchRequest {
             histories: Lists { offsets: &[0, n, n, 2 * n], ids: &both },
             weights: w2.as_deref(),
             k: c.k,
             exclude_history: c.exclude_history,
-            include: pi.as_ref().map(|(o, i)| Lists { offsets: o, ids: i }),
-            no_include: inc.as_ref().map(|_| &[false, true, false][..]),
-            exclude: pe.as_ref().map(|(o, i)| Lists { offsets: o, ids: i }),
+            include: inc.as_deref(),
+            exclude: exc.as_deref(),
             ..Default::default()
-        }).unwrap();
+        };
+        let (o, got_ids, got_scores) = recommend_batch(&m, block_size(block), &b).unwrap();
+        let mut w = Worker::new(&m, block_size(block), 1).unwrap();
+        let seq = recommend_batch_seq(&mut w, &m, &b).unwrap();
+        prop_assert_eq!(&seq.0, &o);
+        prop_assert_eq!(&seq.1, &got_ids);
+        prop_assert_eq!(bits(&seq.2), bits(&got_scores));
         let l = want.0.len();
         prop_assert_eq!(o, vec![0, l as i64, l as i64, 2 * l as i64]);
         prop_assert_eq!(&got_ids[..l], &want.0[..]);
@@ -558,6 +558,16 @@ proptest! {
         ).unwrap();
         prop_assert_eq!(bits(&flat[..k as usize]), bits(&single));
         prop_assert!(flat[k as usize..].iter().all(|&v| v == 0.0));
+        let mut w = Worker::new(&m, block_size(block), 1).unwrap();
+        let seq = score_batch_seq(
+            &mut w,
+            &m,
+            Lists { offsets: &[0, h, h, 2 * h], ids: &both },
+            w2.as_deref(),
+            Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
+            &[],
+        ).unwrap();
+        prop_assert_eq!(bits(&seq), bits(&flat));
     }
 }
 
@@ -650,6 +660,29 @@ proptest! {
         );
         prop_assert_eq!(&got_b.1, &want_b.1);
         prop_assert_eq!(bits(&got_b.2), bits(&want_b.2));
+        // A shared include / exclude on top of the views == the batch on the
+        // combined model narrowed by them (one more mask, any selectivity order).
+        let shared = BatchRequest { include: inc.as_deref(), exclude: exc.as_deref(), ..b(&views) };
+        let narrowed = combined.view(inc.as_deref(), exc.as_deref());
+        let (got_b, want_b) = (
+            recommend_batch(&served, block_size(block), &shared).unwrap(),
+            recommend_batch(&narrowed, block_size(block), &b(&[])).unwrap(),
+        );
+        prop_assert_eq!(&got_b.1, &want_b.1);
+        prop_assert_eq!(bits(&got_b.2), bits(&want_b.2));
+        // Batch vs the single call, the served view's rules and the shared
+        // include independent (either mask the more selective): each row ==
+        // `recommend` on `served` with the views and the same rules per call.
+        let odd: Vec<i64> = (0..c.s.len()).filter(|j| j % 2 == 1).map(|j| ext_of(&c, j)).collect();
+        let shared = BatchRequest { include: Some(&odd), exclude: exc.as_deref(), sorted: true, ..b(&views) };
+        let got_b = recommend_batch(&served, block_size(block), &shared).unwrap();
+        let mut one = (vec![], vec![]);
+        let single = Request { views: &views, sorted: true, ..req(&c, &ids, Some(&odd), exc.as_deref()) };
+        recommend(&served, block, &single, &mut one.0, &mut one.1).unwrap();
+        let l = one.0.len();
+        prop_assert_eq!(&got_b.0, &vec![0, l as i64, 2 * l as i64]);
+        prop_assert_eq!(&got_b.1, &[&one.0[..], &one.0[..]].concat());
+        prop_assert_eq!(bits(&got_b.2), bits(&[&one.1[..], &one.1[..]].concat()));
         // Score: an item a view excludes scores 0.0.
         let items: Vec<i64> = (0..c.s.len()).map(|j| ext_of(&c, j)).collect();
         let s = sreq(&c, &ids, &items);
