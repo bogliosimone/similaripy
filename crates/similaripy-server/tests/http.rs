@@ -1634,6 +1634,84 @@ fn view_writes_put_and_delete() {
 }
 
 #[test]
+fn view_writes_patch() {
+    let (mut cfg, d) = views_config(1);
+    d.write("broken.view", "x\n");
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    let app = Arc::new(App::new(model(), cfg).unwrap());
+    let (_, w) = start_writer(&app);
+    let patch = |name: &str, body: &str| {
+        let (path, body) = (format!("/v1/views/{name}"), body.to_string());
+        async move { call_json(w, Method::PATCH, &path, Some(&body), &[]).await }
+    };
+    let get_ids = || async {
+        let (_, _, b) = call_json(w, Method::GET, "/v1/views/even", None, &[]).await;
+        serde_json::from_value::<Vec<i64>>(b["ids"].clone()).unwrap()
+    };
+    block_on(async {
+        let f = d.read("even");
+        let odd = odd_items();
+        // Add three ids (one twice): the file has them and keeps the ids the
+        // model doesn't know (5, 6); the counts are the call's.
+        let body = format!(r#"{{"add": [{0}, {1}, {2}, {0}]}}"#, odd[0], odd[1], odd[2]);
+        let (s, _, b) = patch("even", &body).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(
+            (&b["version"], &b["given"], &b["unknown"]),
+            (&(f.version + 1).into(), &4.into(), &0.into())
+        );
+        let g = d.read("even");
+        assert!(g.ids.contains(&5) && g.ids.contains(&6) && g.ids.contains(&odd[2]));
+        assert_eq!(g.kind, Kind::Include);
+        assert!(get_ids().await.contains(&odd[1]));
+        // No change (ids already in, ids already out, nothing, nulls): no
+        // write, version kept.
+        let none = format!(r#"{{"add": [{}], "remove": [{}]}}"#, odd[0], odd[5]);
+        for body in [none.as_str(), "{}", r#"{"add": null, "remove": []}"#] {
+            let (s, _, b) = patch("even", body).await;
+            assert_eq!(
+                (s, &b["version"]),
+                (StatusCode::OK, &(f.version + 1).into()),
+                "{body}"
+            );
+        }
+        assert_eq!(d.read("even"), g);
+        // Removing an id the model doesn't know is a change (the store has it).
+        let (s, _, b) = patch("even", r#"{"remove": [5]}"#).await;
+        assert_eq!(
+            (s, &b["version"], &b["unknown"]),
+            (StatusCode::OK, &(f.version + 2).into(), &1.into())
+        );
+        assert!(!d.read("even").ids.contains(&5));
+        // Errors: nothing written.
+        let both = format!(r#"{{"add": [{0}], "remove": [{0}]}}"#, odd[0]);
+        let (s, _, b) = patch("even", &both).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::BAD_REQUEST, &"bad_view_update".into())
+        );
+        let (s, _, b) = patch("nope", "{}").await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::NOT_FOUND, &"unknown_view".into())
+        );
+        let (s, _, b) = patch("broken", r#"{"add": [1000]}"#).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::SERVICE_UNAVAILABLE, &"store_error".into())
+        );
+        assert_eq!(std::fs::read(d.path("broken.view")).unwrap(), b"x\n");
+        let (s, _, b) = patch("even", r#"{"add": [1], "kind": "exclude"}"#).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::BAD_REQUEST, &"bad_json".into())
+        );
+        assert_eq!(d.read("even").version, f.version + 2);
+        assert!(!app.reload_views().await, "held as written");
+    });
+}
+
+#[test]
 fn write_address_reads_and_token() {
     let (mut cfg, d) = views_config(1);
     cfg.views.write_addr = "127.0.0.1:0".into();

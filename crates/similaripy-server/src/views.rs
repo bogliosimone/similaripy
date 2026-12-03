@@ -450,12 +450,50 @@ fn set_of(ids: &[i64]) -> Vec<i64> {
     set
 }
 
-/// The store's file of `name`, decoded; None: no file, a bad one, or a read
-/// error (a `PUT` over it is the repair; a store that is down fails the put).
-async fn stored(store: &Store, name: &str) -> Option<ViewFile> {
+/// The store's file of `name`, decoded: Ok(None) = no file, Err = a read
+/// error or a bad file.
+async fn read_file(store: &Store, name: &str) -> Result<Option<ViewFile>, String> {
     let at = file(name);
-    let read = twice(|| async { store.inner.get(&at).await?.bytes().await }).await;
-    read.ok().and_then(|b| ViewFile::decode(&b).ok())
+    match twice(|| async { store.inner.get(&at).await?.bytes().await }).await {
+        Ok(b) => ViewFile::decode(&b).map(Some).map_err(|e| e.to_string()),
+        Err(object_store::Error::NotFound { .. }) => Ok(None),
+        Err(e) => Err(format!("read: {e}")),
+    }
+}
+
+/// `read_file`, None for any failure (a `PUT` over it is the repair; a
+/// store that is down fails the put).
+async fn stored(store: &Store, name: &str) -> Option<ViewFile> {
+    read_file(store, name).await.ok().flatten()
+}
+
+/// `f` written as view `name`'s file, then served here, held as written. A
+/// put that errors is read back: written after all = done (e.g. a failed
+/// folder sync after the rename), else `store_error`, nothing changed.
+async fn write_file(
+    store: &Store,
+    table: &ViewTable,
+    sides: &mut Sides,
+    r: &mut Reader,
+    threads: usize,
+    name: &str,
+    f: &ViewFile,
+) -> Result<Record, Fail> {
+    let bytes = Bytes::from(f.encode());
+    let at = file(name);
+    let held = match store.inner.put(&at, PutPayload::from(bytes.clone())).await {
+        // As a check holds it: the listing's ETag (S3), else the first bytes.
+        Ok(put) if store.by_listing => put.e_tag.map(|t| (bytes.len() as u64, Bytes::from(t))),
+        Ok(_) => Some((
+            bytes.len() as u64,
+            bytes.slice(..bytes.len().min(HEAD as usize)),
+        )),
+        Err(e) => match stored(store, name).await {
+            Some(back) if back == *f => None,
+            _ => return Err(Fail(Code::StoreError, format!("view {name:?}: write: {e}"))),
+        },
+    };
+    serve_file(table, sides, r, threads, name, f, held)
 }
 
 /// The record of `name` served from `f` (installed in `table`, its side's
@@ -488,9 +526,7 @@ fn serve_file(
 /// `PUT`: view `name` = `kind` + `ids` in the store, then served here (from
 /// this call on: the writer reads its own writes). The same kind and set as
 /// the stored file: no write, `version` kept. A bad or unreadable file is
-/// replaced (the repair: `version` = the held one + 1, or 1). A put that
-/// errors is read back: written after all = done (e.g. a failed folder
-/// sync after the rename), else `store_error`, nothing changed. Under the
+/// replaced (the repair: `version` = the held one + 1, or 1). Under the
 /// caller's `App.reader` lock (one write or check at a time).
 #[allow(clippy::too_many_arguments)]
 pub async fn put_view(
@@ -531,28 +567,81 @@ pub async fn put_view(
         return Err(Fail(Code::ViewsOverMax, e));
     }
     let held = table.load().get(name).map(|v| v.record(name).version);
-    let version = old.map(|f| f.version).max(held).unwrap_or(0) + 1;
+    let Some(version) = old.map(|f| f.version).max(held).unwrap_or(0).checked_add(1) else {
+        let e = format!("view {name:?} is at the last version");
+        return Err(Fail(Code::BadViewUpdate, e));
+    };
     let f = ViewFile {
         kind,
         version,
         modified: table.next_modified()?,
         ids: set,
     };
-    let bytes = Bytes::from(f.encode());
-    let at = file(name);
-    let held = match store.inner.put(&at, PutPayload::from(bytes.clone())).await {
-        // As a check holds it: the listing's ETag (S3), else the first bytes.
-        Ok(put) if store.by_listing => put.e_tag.map(|t| (bytes.len() as u64, Bytes::from(t))),
-        Ok(_) => Some((
-            bytes.len() as u64,
-            bytes.slice(..bytes.len().min(HEAD as usize)),
-        )),
-        Err(e) => match stored(store, name).await {
-            Some(back) if back == f => None,
-            _ => return Err(Fail(Code::StoreError, format!("view {name:?}: write: {e}"))),
-        },
+    write_file(store, table, sides, r, threads, name, &f)
+        .await
+        .map(counts)
+}
+
+/// `PATCH`: Python's `update_view` through the store: the view's file read,
+/// `add` and `remove` applied to its list (the store keeps ids the model
+/// doesn't know), a whole new file written. No file: `unknown_view`; an id
+/// in both, or a view at the last `version`: `bad_view_update`; the file
+/// unreadable or bad: `store_error`, nothing changed. No change to the
+/// list (empty, ids already in or out): no write, `version` kept.
+#[allow(clippy::too_many_arguments)]
+pub async fn patch_view(
+    store: &Store,
+    table: &ViewTable,
+    sides: &mut Sides,
+    r: &mut Reader,
+    threads: usize,
+    name: &str,
+    add: &[i64],
+    remove: &[i64],
+) -> Result<(Record, usize, usize), Fail> {
+    // The call's counts: ids as passed (duplicates counted), unknown ones.
+    let (_, a, unknown_a) = table.mask_of_ids(Kind::Include, add);
+    let (_, b, unknown_b) = table.mask_of_ids(Kind::Include, remove);
+    let counts = |rec| (rec, a + b, unknown_a + unknown_b);
+    let (add, remove) = (set_of(add), set_of(remove));
+    if let Some(id) = add.iter().find(|id| remove.binary_search(id).is_ok()) {
+        let e = format!("id {id} is in both add and remove");
+        return Err(Fail(Code::BadViewUpdate, e));
+    }
+    let old = match read_file(store, name).await {
+        Ok(Some(f)) => f,
+        Ok(None) => return Err(Fail(Code::UnknownView, format!("no view named {name:?}"))),
+        Err(e) => return Err(Fail(Code::StoreError, format!("view {name:?}: {e}"))),
     };
-    serve_file(table, sides, r, threads, name, &f, held).map(counts)
+    let mut list: BTreeSet<i64> = old.ids.iter().copied().collect();
+    list.extend(&add);
+    list.retain(|id| remove.binary_search(id).is_err());
+    let ids: Vec<i64> = list.into_iter().collect();
+    if ids == set_of(&old.ids) {
+        let same = table
+            .load()
+            .get(name)
+            .map(|v| v.record(name))
+            .filter(|h| (h.version, h.modified) == (old.version, old.modified));
+        return match same {
+            Some(h) => Ok(h),
+            None => serve_file(table, sides, r, threads, name, &old, None),
+        }
+        .map(counts);
+    }
+    let Some(version) = old.version.checked_add(1) else {
+        let e = format!("view {name:?} is at the last version");
+        return Err(Fail(Code::BadViewUpdate, e));
+    };
+    let f = ViewFile {
+        kind: old.kind,
+        version,
+        modified: table.next_modified()?,
+        ids,
+    };
+    write_file(store, table, sides, r, threads, name, &f)
+        .await
+        .map(counts)
 }
 
 /// `DELETE`: view `name`'s file removed from the store, then here. No such

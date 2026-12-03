@@ -41,7 +41,10 @@ pub fn write_router(app: Arc<App>) -> Router {
         .route("/v1/views", get(crate::views))
         .route(
             "/v1/views/{name}",
-            get(get_view).put(put_view).delete(delete_view),
+            get(get_view)
+                .put(put_view)
+                .patch(patch_view)
+                .delete(delete_view),
         )
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
@@ -169,6 +172,16 @@ struct SetView {
     kind: String,
 }
 
+/// `PATCH`'s body (`UpdateView`): absent or null = none.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateView {
+    #[serde(default)]
+    add: Option<Vec<i64>>,
+    #[serde(default)]
+    remove: Option<Vec<i64>>,
+}
+
 /// A write's start: the name, then the write slot (`write_busy` while
 /// another write runs, before this one's body is read).
 fn start<'a>(app: &'a App, name: &str) -> Result<SemaphorePermit<'a>, Fail> {
@@ -223,6 +236,28 @@ impl App {
         r
     }
 
+    async fn patch_view(&self, name: &str, q: UpdateView) -> Result<(Record, usize, usize), Fail> {
+        let store = self.writable()?;
+        let mut reader = self.reader.lock().await;
+        let s = self.state();
+        let mut sides = (*s.sides).clone();
+        let threads = self.cfg.server.threads;
+        let (add, remove) = (q.add.unwrap_or_default(), q.remove.unwrap_or_default());
+        let r = views::patch_view(
+            store,
+            &s.table,
+            &mut sides,
+            &mut reader,
+            threads,
+            name,
+            &add,
+            &remove,
+        )
+        .await;
+        self.keep_sides(&s, sides);
+        r
+    }
+
     async fn delete_view(&self, name: &str) -> Result<(), Fail> {
         let store = self.writable()?;
         let mut reader = self.reader.lock().await;
@@ -248,11 +283,16 @@ async fn put_view(
             serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
         app.put_view(&name, q).await
     };
-    match r.await {
+    changed(r.await, &id)
+}
+
+/// `PUT` / `PATCH`'s answer (`ViewChange`), or the error.
+fn changed(r: Result<(Record, usize, usize), Fail>, id: &str) -> Response {
+    match r {
         Ok((rec, given, unknown)) => json(
             StatusCode::OK,
             &serde_json::json!({
-                "name": name,
+                "name": rec.name,
                 "kind": rec.kind.as_str(),
                 "version": rec.version,
                 "modified": rec.modified.to_string(),
@@ -262,8 +302,25 @@ async fn put_view(
                 "unknown": unknown,
             }),
         ),
-        Err(f) => fail(f, &id),
+        Err(f) => fail(f, id),
     }
+}
+
+/// `PATCH /v1/views/{name}`: Python's `update_view`, through the store.
+async fn patch_view(
+    State(app): State<Arc<App>>,
+    Extension(Id(id)): Extension<Id>,
+    Path(name): Path<String>,
+    req: axum::extract::Request,
+) -> Response {
+    let r = async {
+        let _slot = start(&app, &name)?;
+        let body = body(&app, req).await?;
+        let q: UpdateView =
+            serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
+        app.patch_view(&name, q).await
+    };
+    changed(r.await, &id)
 }
 
 /// `DELETE /v1/views/{name}`: Python's `delete_view`, through the store.
