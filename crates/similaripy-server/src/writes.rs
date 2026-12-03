@@ -11,16 +11,21 @@ use std::time::Duration;
 use axum::Router;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
-use tokio::sync::Semaphore;
+use serde::Deserialize;
+use similaripy_core::serve::view_file::valid_name;
+use similaripy_core::serve::views::{Kind, Record};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::config::secs;
-use crate::{App, Code, Fail, THREAD, X_REQUEST_ID, json, request_id, with_request_id};
+use crate::{
+    App, Code, Fail, THREAD, X_REQUEST_ID, json, read_limited, request_id, views, with_request_id,
+};
 
 /// Open connections on the write address; more wait in the OS backlog.
 // ponytail: fixed (one writer, a few clients); a key if a deployment needs more
@@ -34,7 +39,10 @@ struct Id(String);
 pub fn write_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/views", get(crate::views))
-        .route("/v1/views/{name}", get(get_view))
+        .route(
+            "/v1/views/{name}",
+            get(get_view).put(put_view).delete(delete_view),
+        )
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -138,13 +146,140 @@ fn close(mut r: Response) -> Response {
 }
 
 /// An error on the write address: no view by the name is a 404 here (a
-/// path, not a request's field).
+/// path, not a request's field); a call refused before or while its body
+/// was read closes the connection (the rest isn't read).
 fn fail(f: Fail, id: &str) -> Response {
     let status = match f.0 {
         Code::UnknownView => StatusCode::NOT_FOUND,
         c => c.http(),
     };
-    f.json_as(status, id)
+    let refused = matches!(
+        f.0,
+        Code::WriteBusy | Code::BodyTooLarge | Code::BodyTimeout | Code::BadBody
+    );
+    let r = f.json_as(status, id);
+    if refused { close(r) } else { r }
+}
+
+/// `PUT`'s body (`SetView`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetView {
+    ids: Vec<i64>,
+    kind: String,
+}
+
+/// A write's start: the name, then the write slot (`write_busy` while
+/// another write runs, before this one's body is read).
+fn start<'a>(app: &'a App, name: &str) -> Result<SemaphorePermit<'a>, Fail> {
+    if !valid_name(name) {
+        let e = format!("view name {name:?}: 1-64 of a-z 0-9 _ -");
+        return Err(Fail(Code::BadViewName, e));
+    }
+    app.write_slot.try_acquire().map_err(|_| {
+        let e = "another view write is running: retry (one at a time)";
+        Fail(Code::WriteBusy, e.into())
+    })
+}
+
+/// A view write's body: `limits.max_view_body_bytes`, `timeouts.view_write`.
+async fn body(app: &App, req: axum::extract::Request) -> Result<axum::body::Bytes, Fail> {
+    let limit = (
+        app.cfg.limits.max_view_body_bytes,
+        "limits.max_view_body_bytes",
+    );
+    let deadline = (secs(app.cfg.timeouts.view_write), "timeouts.view_write");
+    read_limited(req, limit, deadline, false).await
+}
+
+impl App {
+    /// The store (a writer has one: `App::new`'s check).
+    fn writable(&self) -> Result<&views::Store, Fail> {
+        let e = || Fail(Code::Internal, "a write address without views.path".into());
+        self.store.as_ref().ok_or_else(e)
+    }
+
+    async fn put_view(&self, name: &str, q: SetView) -> Result<(Record, usize, usize), Fail> {
+        let kind = Kind::parse(&q.kind)?;
+        let store = self.writable()?;
+        let mut reader = self.reader.lock().await;
+        let s = self.state();
+        let mut sides = (*s.sides).clone();
+        let threads = self.cfg.server.threads;
+        let (cfg, table) = (&self.cfg.views, &s.table);
+        let r = views::put_view(
+            store,
+            cfg,
+            table,
+            &mut sides,
+            &mut reader,
+            threads,
+            name,
+            kind,
+            &q.ids,
+        )
+        .await;
+        self.keep_sides(&s, sides);
+        r
+    }
+
+    async fn delete_view(&self, name: &str) -> Result<(), Fail> {
+        let store = self.writable()?;
+        let mut reader = self.reader.lock().await;
+        let s = self.state();
+        let mut sides = (*s.sides).clone();
+        let r = views::delete_view(store, &s.table, &mut sides, &mut reader, name).await;
+        self.keep_sides(&s, sides);
+        r
+    }
+}
+
+/// `PUT /v1/views/{name}`: Python's `set_view`, through the store.
+async fn put_view(
+    State(app): State<Arc<App>>,
+    Extension(Id(id)): Extension<Id>,
+    Path(name): Path<String>,
+    req: axum::extract::Request,
+) -> Response {
+    let r = async {
+        let _slot = start(&app, &name)?;
+        let body = body(&app, req).await?;
+        let q: SetView =
+            serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
+        app.put_view(&name, q).await
+    };
+    match r.await {
+        Ok((rec, given, unknown)) => json(
+            StatusCode::OK,
+            &serde_json::json!({
+                "name": name,
+                "kind": rec.kind.as_str(),
+                "version": rec.version,
+                "modified": rec.modified.to_string(),
+                "known": rec.known,
+                "allowed": rec.allowed,
+                "given": given,
+                "unknown": unknown,
+            }),
+        ),
+        Err(f) => fail(f, &id),
+    }
+}
+
+/// `DELETE /v1/views/{name}`: Python's `delete_view`, through the store.
+async fn delete_view(
+    State(app): State<Arc<App>>,
+    Extension(Id(id)): Extension<Id>,
+    Path(name): Path<String>,
+) -> Response {
+    let r = async {
+        let _slot = start(&app, &name)?;
+        app.delete_view(&name).await
+    };
+    match r.await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(f) => fail(f, &id),
+    }
 }
 
 /// `GET /v1/views/{name}`: Python's `get_view` (the ids the model knows,

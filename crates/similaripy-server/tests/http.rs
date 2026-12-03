@@ -1444,6 +1444,195 @@ async fn call_json(
     (s, h, v)
 }
 
+/// The ids of a recommend answer for `views` (on the request address).
+async fn served_ids(addr: SocketAddr, views: &str) -> (StatusCode, serde_json::Value) {
+    let body = format!(r#"{{"history": [1000, 1014, 1021], "k": 50, "views": [{views}]}}"#);
+    let (s, _, text) = post_with(addr, &body, &[]).await;
+    (s, serde_json::from_str(&text).unwrap())
+}
+
+#[test]
+fn view_writes_put_and_delete() {
+    let (mut cfg, d) = views_config(1);
+    d.write("broken.view", "x\n");
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    cfg.views.max_views = 4;
+    cfg.limits.max_view_body_bytes = 4096;
+    cfg.timeouts.view_write = 0.5;
+    let app = Arc::new(App::new(model(), cfg).unwrap());
+    let (addr, w) = start_writer(&app);
+    let put = |name: &str, body: String| {
+        let path = format!("/v1/views/{name}");
+        async move { call_json(w, Method::PUT, &path, Some(&body), &[]).await }
+    };
+    let ids_json = |ids: &[i64]| serde_json::to_string(ids).unwrap();
+    block_on(async {
+        // A new view: in the store, served here at once (the writer reads
+        // its own writes); the call's counts as passed (a duplicate, an
+        // unknown id).
+        let mut odd = odd_items();
+        odd.extend([odd[0], 5]);
+        let body = format!(r#"{{"ids": {}, "kind": "include"}}"#, ids_json(&odd));
+        let (s, _, b) = put("odd", body).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let f = d.read("odd");
+        assert_eq!((f.kind, f.version), (Kind::Include, 1));
+        let mut set = odd.clone();
+        set.sort_unstable();
+        set.dedup();
+        assert_eq!(f.ids, set);
+        let n = odd_items().len();
+        let want = serde_json::json!({
+            "name": "odd", "kind": "include", "version": 1, "modified": f.modified.to_string(),
+            "known": n, "allowed": n, "given": n + 2, "unknown": 1,
+        });
+        assert_eq!(b, want);
+        let (s, a) = served_ids(addr, r#""odd""#).await;
+        assert_eq!(s, StatusCode::OK);
+        let ids: Vec<i64> = serde_json::from_value(a["ids"].clone()).unwrap();
+        assert!(all_of(&ids, 1), "{ids:?}");
+        // The same kind and set (another order): no write, version kept.
+        let mut shuffled = set.clone();
+        shuffled.reverse();
+        let body = format!(r#"{{"ids": {}, "kind": "include"}}"#, ids_json(&shuffled));
+        let (s, _, b) = put("odd", body).await;
+        assert_eq!(
+            (s, &b["version"], &b["modified"]),
+            (StatusCode::OK, &1.into(), &want["modified"])
+        );
+        assert_eq!(d.read("odd"), f);
+        // A change: version 2, a later `modified`.
+        let body = format!(r#"{{"ids": {}, "kind": "exclude"}}"#, ids_json(&set));
+        let (s, _, b) = put("odd", body).await;
+        assert_eq!(
+            (s, &b["version"], &b["kind"]),
+            (StatusCode::OK, &2.into(), &"exclude".into())
+        );
+        let g = d.read("odd");
+        assert!(g.modified > f.modified);
+        let (_, a) = served_ids(addr, r#""odd""#).await;
+        let ids: Vec<i64> = serde_json::from_value(a["ids"].clone()).unwrap();
+        assert!(all_of(&ids, 0), "{ids:?}");
+        // The next check reads nothing again: held as written.
+        assert!(!app.reload_views().await, "held as written");
+        // A bad file: repaired (version 1, nothing held), its error cleared.
+        let (s, _, b) = put("broken", r#"{"ids": [1000], "kind": "exclude"}"#.into()).await;
+        assert_eq!((s, &b["version"]), (StatusCode::OK, &1.into()), "{b}");
+        let listed = views_listing(addr).await;
+        assert_eq!(listed["broken"].error, None);
+        // Client errors: nothing written.
+        for (body, code) in [
+            (r#"{"ids": [1], "kind": "both"}"#, "bad_view_kind"),
+            (r#"{"ids": [1]}"#, "bad_json"),
+            (r#"{"ids": [1], "kind": "include", "x": 1}"#, "bad_json"),
+            ("[", "bad_json"),
+        ] {
+            let (s, _, b) = put("odd", body.into()).await;
+            assert_eq!(
+                (s, &b["error"]["code"]),
+                (StatusCode::BAD_REQUEST, &code.into()),
+                "{body}"
+            );
+        }
+        let (s, _, b) = put("Odd", "{}".into()).await;
+        assert_eq!(b["error"]["code"], "bad_view_name", "{s}");
+        assert_eq!(d.read("odd"), g);
+        // even, head, broken, odd: a fifth name is past max_views = 4.
+        let (s, _, b) = put("fifth", r#"{"ids": [], "kind": "exclude"}"#.into()).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::CONFLICT, &"views_over_max".into())
+        );
+        assert!(!d.path("fifth.view").exists());
+        // Over limits.max_view_body_bytes: 413, the connection closed.
+        let big = format!(
+            r#"{{"ids": {}, "kind": "include"}}"#,
+            ids_json(&vec![1000; 2000])
+        );
+        let (s, h, b) = put("odd", big).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::PAYLOAD_TOO_LARGE, &"body_too_large".into())
+        );
+        assert_eq!(h["connection"], "close");
+        assert!(
+            b["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("limits.max_view_body_bytes")
+        );
+        // One write at a time: a write whose body is late holds the slot; the
+        // next is refused before its body (409, connection closed); the late
+        // one ends at timeouts.view_write (408), then writes go through again.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut slow = tokio::net::TcpStream::connect(w).await.unwrap();
+        slow.write_all(b"PUT /v1/views/odd HTTP/1.1\r\nhost: x\r\ncontent-length: 40\r\n\r\n{")
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (s, h, b) = put("odd", r#"{"ids": [], "kind": "include"}"#.into()).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::CONFLICT, &"write_busy".into())
+        );
+        assert_eq!(h["connection"], "close");
+        let mut late = vec![0; 4096];
+        let n = slow.read(&mut late).await.unwrap();
+        let late = String::from_utf8_lossy(&late[..n]);
+        assert!(
+            late.starts_with("HTTP/1.1 408") && late.contains("timeouts.view_write"),
+            "{late}"
+        );
+        let (s, _, b) = put("odd", r#"{"ids": [], "kind": "include"}"#.into()).await;
+        assert_eq!((s, &b["version"]), (StatusCode::OK, &3.into()), "{b}");
+        // The store fails (a read-only folder): 503, nothing changed.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(m));
+            mode(0o500).unwrap();
+            let (s, _, b) = put("odd", r#"{"ids": [1000], "kind": "include"}"#.into()).await;
+            let (s2, _, b2) = call_json(w, Method::DELETE, "/v1/views/odd", None, &[]).await;
+            mode(0o700).unwrap();
+            assert_eq!(
+                (s, &b["error"]["code"]),
+                (StatusCode::SERVICE_UNAVAILABLE, &"store_error".into()),
+                "{b}"
+            );
+            assert_eq!(
+                (s2, &b2["error"]["code"]),
+                (StatusCode::SERVICE_UNAVAILABLE, &"store_error".into()),
+                "{b2}"
+            );
+            assert_eq!(d.read("odd").version, 3);
+            assert_eq!(views_listing(addr).await["odd"].version, Some(3));
+        }
+        // DELETE: gone from the store and from here at once; again: 404.
+        let (s, h, _) = call_json(w, Method::DELETE, "/v1/views/odd", None, &[]).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(h.contains_key("x-request-id"));
+        assert!(!d.path("odd.view").exists());
+        let (s, a) = served_ids(addr, r#""odd""#).await;
+        assert_eq!(
+            (s, &a["error"]["code"]),
+            (StatusCode::BAD_REQUEST, &"unknown_view".into())
+        );
+        let (s, _, b) = call_json(w, Method::DELETE, "/v1/views/odd", None, &[]).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::NOT_FOUND, &"unknown_view".into())
+        );
+        // A view listed with an error only (never loaded) can be deleted.
+        d.write("bad.view", "x\n");
+        assert!(app.reload_views().await || views_listing(addr).await.contains_key("bad"));
+        let (s, _, _) = call_json(w, Method::DELETE, "/v1/views/bad", None, &[]).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(!views_listing(addr).await.contains_key("bad"));
+        // A check after the writes reads nothing again (held as written).
+        assert!(!app.reload_views().await);
+    });
+}
+
 #[test]
 fn write_address_reads_and_token() {
     let (mut cfg, d) = views_config(1);
