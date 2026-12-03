@@ -22,13 +22,13 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --server.addr HOST:PORT     default 127.0.0.1:8080
   --server.threads N          one Worker each; default: P-cores (macOS), available CPUs (Linux)
   --server.block_size B       auto | off | N entries; default auto (from threads)
-  --limits.k_max N            reject a larger k; default 2000
-  --limits.max_history N      default 1000
+  --limits.max_k N            reject a larger k; default 2000
+  --limits.max_history N      history ids a request uses; default 0 (no cap, as Python)
   --limits.history_policy P   truncate (keep the last max_history ids) | reject; default truncate
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
-  --limits.max_items N        reject a score request with more ids; default 10000
+  --limits.max_ids N          reject a score request with more ids; default 10000
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
-  --views.dir DIR             the views' folder; default empty (no views). View NAME =
+  --views.path DIR            the views' folder; default empty (no views). View NAME =
                               NAME.include.txt (allows only these ids) and / or
                               NAME.exclude.txt (never returns them), one id per line;
                               NAME: 1-64 of a-z 0-9 _ -. A request without views: the whole model
@@ -42,8 +42,8 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
                               (Kubernetes: e.g. 5); default 0
   --timeouts.shutdown_grace S then seconds for open requests to finish; default 10
                               (a second signal exits at once, code 1)
-  e.g. SIMILARIPY_LIMITS__K_MAX=500 = --limits.k_max 500 = [limits] k_max = 500
-Short forms: --model, --addr, --threads, --block-size, --max-history, --k-max, --no-mmap.
+  e.g. SIMILARIPY_LIMITS__MAX_K=500 = --limits.max_k 500 = [limits] max_k = 500
+Short forms: --model, --addr, --threads, --block-size, --max-history, --no-mmap.
   --print-config   print the resolved config (TOML) and exit
   --version, --help";
 

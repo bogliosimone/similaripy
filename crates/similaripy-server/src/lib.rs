@@ -79,6 +79,11 @@ const MAX_MESSAGE: usize = 256;
 // similarities over ~3e5 still overflow; nobody weights an event 1e30.
 const MAX_WEIGHT: f32 = 1e30;
 
+/// The warm-up's history length and `k` (at most), and its score ids (at
+/// most): fixed, not the limits (LB9).
+const WARM_HISTORY: usize = 1000;
+const WARM_SCORE_IDS: usize = 10_000;
+
 /// The request id's header (HTTP) and metadata key (gRPC).
 const X_REQUEST_ID: &str = "x-request-id";
 
@@ -94,7 +99,7 @@ enum Code {
     /// The body couldn't be read (not its size, not its time).
     BadBody,
     KOverMax,
-    /// A score request with more `ids` than `limits.max_items`.
+    /// A score request with more `ids` than `limits.max_ids`.
     IdsOverMax,
     /// Over `max_history` under `history_policy = reject`.
     HistoryOverMax,
@@ -238,7 +243,7 @@ pub struct App {
     /// one writer at a time, so a scan rebuilds over the model it then
     /// installs, never an older one; the state lock is only taken to
     /// read and to install (a scrape never waits on file reads). Holds what
-    /// the last scan saw of `views.dir`.
+    /// the last scan saw of `views.path`.
     writer: Mutex<views::Seen>,
     /// View scans (written under `writer`) that added, rebuilt or removed
     /// a view, the last one (Unix seconds as f64 bits, 0 = none).
@@ -249,7 +254,7 @@ pub struct App {
 }
 
 impl App {
-    /// The app serving `model` with the views of `cfg.views.dir` (read here:
+    /// The app serving `model` with the views of `cfg.views.path` (read here:
     /// an unreadable folder is an error; a view whose files fail is listed
     /// unloaded with its error, logged by `describe_views`).
     pub fn new(model: Model, mut cfg: Config) -> Result<Self, String> {
@@ -265,7 +270,7 @@ impl App {
             .map(|_| Default::default())
             .collect();
         let mut seen = views::Seen::default();
-        let views = if cfg.views.dir.as_os_str().is_empty() {
+        let views = if cfg.views.path.as_os_str().is_empty() {
             BTreeMap::new()
         } else {
             let none = BTreeMap::new();
@@ -310,7 +315,7 @@ impl App {
         }
         let mut seen = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let old = self.state();
-        let views = if self.cfg.views.dir.as_os_str().is_empty() {
+        let views = if self.cfg.views.path.as_os_str().is_empty() {
             BTreeMap::new()
         } else {
             let threads = self.cfg.server.threads;
@@ -328,7 +333,7 @@ impl App {
         Ok(())
     }
 
-    /// Scans `views.dir` over the served model: adds new views, rebuilds
+    /// Scans `views.path` over the served model: adds new views, rebuilds
     /// those whose files changed, removes those gone two scans in a row,
     /// from each thread's next request on; one whose files fail keeps what
     /// it served (logged and counted once per change, its `error` in
@@ -478,7 +483,7 @@ impl App {
             }
             let extra = &extra[..views.len()];
             let n = history.len();
-            let cut = n.saturating_sub(limits.max_history);
+            let cut = limits.history_cut(n);
             if cut > 0 {
                 if limits.history_policy == HistoryPolicy::Reject {
                     m.bad_request();
@@ -557,18 +562,18 @@ impl App {
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
-        let k_max = self.cfg.limits.k_max;
-        if q.k > k_max {
+        let max_k = self.cfg.limits.max_k;
+        if q.k > max_k {
             m.bad_request();
             return Err(Fail(
                 Code::KOverMax,
-                format!("k = {} > k_max = {k_max}", q.k),
+                format!("k = {} > max_k = {max_k}", q.k),
             ));
         }
         // Built before `run` (outside the compute timer, as before score):
         // `run` cuts the same `cut` oldest ids.
         let limits = &self.cfg.limits;
-        let cut = q.ids.len().saturating_sub(limits.max_history);
+        let cut = limits.history_cut(q.ids.len());
         let truncate = limits.history_policy == HistoryPolicy::Truncate;
         let exclude = match (cut, q.exclude_history && truncate) {
             (0, _) | (_, false) => None,
@@ -593,7 +598,7 @@ impl App {
         self.run(m, at, q.ids, q.weights, views, call, encode)
     }
 
-    /// The scores of `ids` (at most `limits.max_items`) for a history:
+    /// The scores of `ids` (at most `limits.max_ids`) for a history:
     /// `run` with `Worker::score`.
     #[allow(clippy::too_many_arguments)]
     fn score<T>(
@@ -606,12 +611,12 @@ impl App {
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
-        let max = self.cfg.limits.max_items;
+        let max = self.cfg.limits.max_ids;
         if items.len() > max {
             m.bad_request();
             return Err(Fail(
                 Code::IdsOverMax,
-                format!("{} ids > max_items = {max}", items.len()),
+                format!("{} ids > max_ids = {max}", items.len()),
             ));
         }
         let call =
@@ -718,7 +723,7 @@ impl App {
             scores: a.scores.to_vec(),
             model: Some(self.model_info()),
             request_id: request_id.to_string(),
-            k: req.k as u32, // <= k_max: checked in recommend
+            k: req.k as u32, // <= max_k: checked in recommend
             sorted: req.sorted,
             views: a.views.to_vec(),
             history: Some(a.history.into()),
@@ -749,9 +754,10 @@ impl App {
         }
     }
 
-    /// One request per path a worker takes, sized to the limits (k_max,
-    /// max_history ids, include bits, max_items): buffers made before the first accept,
-    /// no first-request spike.
+    /// One request per path a worker takes, at a fixed size (LB9: 1000 history
+    /// ids, include bits, k and score ids up to 1000 / 10 000 within the
+    /// limits; not the history cap, which is none by default): buffers made
+    /// before the first accept, no first-request spike for usual requests.
     fn warm(&self, model: &Model, w: &mut Worker) -> Result<(), Error> {
         // The model's ids, repeated up to `n`.
         let ext = |n: usize| -> Vec<i64> {
@@ -760,19 +766,19 @@ impl App {
                 None => (0..model.n_items() as i64).cycle().take(n).collect(),
             }
         };
-        let ids = ext(self.cfg.limits.max_history.min(model.n_items()));
+        let ids = ext(WARM_HISTORY.min(model.n_items()));
         let (mut out_ids, mut out_scores) = (Vec::new(), Vec::new());
         for include in [None, Some(&ids[..])] {
             let req = Request {
                 ids: &ids,
-                k: self.cfg.limits.k_max,
+                k: self.cfg.limits.max_k.min(WARM_HISTORY),
                 include,
                 ..Default::default()
             };
             w.recommend(model, &req, &mut out_ids, &mut out_scores)?;
         }
-        // max_items of them: the candidate buffer at full size.
-        let items = ext(self.cfg.limits.max_items);
+        // The candidate buffer at the usual largest size.
+        let items = ext(self.cfg.limits.max_ids.min(WARM_SCORE_IDS));
         let req = ScoreRequest {
             ids: &ids,
             items: &items,
@@ -1469,9 +1475,9 @@ pub fn serve(
                         worker,
                         state,
                         version,
-                        ids: Vec::with_capacity(app.cfg.limits.k_max),
+                        ids: Vec::with_capacity(app.cfg.limits.max_k),
                         scores: Vec::with_capacity(
-                            app.cfg.limits.k_max.max(app.cfg.limits.max_items),
+                            app.cfg.limits.max_k.max(app.cfg.limits.max_ids),
                         ),
                     }));
                     Ok(rt)
@@ -1570,7 +1576,7 @@ pub fn serve(
         .build()?;
     let result = rt.block_on(async {
         let every = app.cfg.views.reload_interval;
-        if every > 0.0 && !app.cfg.views.dir.as_os_str().is_empty() {
+        if every > 0.0 && !app.cfg.views.path.as_os_str().is_empty() {
             tokio::spawn(reload_views(app.clone(), secs(every)));
         }
         listener.set_nonblocking(true)?;
@@ -1612,7 +1618,7 @@ pub fn serve(
     result
 }
 
-/// Scans `views.dir` every `every` and reloads the views on a change, on
+/// Scans `views.path` every `every` and reloads the views on a change, on
 /// the acceptor's runtime (never a serving thread); the stat and
 /// reads in a blocking task. Ends with the runtime.
 async fn reload_views(app: Arc<App>, every: Duration) {

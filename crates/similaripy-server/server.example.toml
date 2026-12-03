@@ -1,7 +1,7 @@
 # similaripy-server config: every key with its default.
 # Use: similaripy-server --config server.toml
-# Each key can also be an env var (SIMILARIPY_LIMITS__K_MAX=500) or a flag
-# (--limits.k_max 500); flag > env > file > default. An unknown key stops the
+# Each key can also be an env var (SIMILARIPY_LIMITS__MAX_K=500) or a flag
+# (--limits.max_k 500); flag > env > file > default. An unknown key stops the
 # server at start. --print-config prints the resolved config and exits.
 # Docs: https://bogliosimone.github.io/similaripy/server/
 # Relative file paths are relative to the server's working directory.
@@ -27,9 +27,9 @@ block_size = "auto"
 
 [limits]
 # A larger k is rejected (400 k_over_max).
-k_max = 2000
-# History ids a request uses.
-max_history = 1000
+max_k = 2000
+# History ids a request uses; 0 = no cap (as Python).
+max_history = 0
 # A longer history: "truncate" (keep the last max_history ids) or "reject"
 # (400 history_over_max).
 history_policy = "truncate"
@@ -37,7 +37,7 @@ history_policy = "truncate"
 # ids per MiB in JSON; raise it for a large include.
 max_body_bytes = 1048576
 # A score request with more ids is rejected, never cut.
-max_items = 10000
+max_ids = 10000
 # Open connections; at the cap new ones wait (OS backlog) until one closes.
 max_connections = 1024
 
@@ -56,7 +56,7 @@ shutdown_grace = 10.0
 # NAME.exclude.txt (never returns them), one id per line; a request picks it
 # with "view": "NAME", a request without view gets the whole model. Dot-files
 # and other names are ignored; symlinks are followed (a mounted ConfigMap).
-dir = ""
+path = ""
 # Seconds between scans of the folder (0 = read at start only, else at least
 # 0.1): new and changed views are served from the next request on, a view
 # whose files are gone two scans in a row is removed.

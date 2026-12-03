@@ -103,9 +103,9 @@ to strongest: built-in default < config file < env var < command-line flag.
 
 | Where | Form | Example |
 |-------|------|---------|
-| File (TOML, `--config FILE`) | `[section]` then `key = value` | `[limits]` then `k_max = 500` |
-| Env var | `SIMILARIPY_<SECTION>__<KEY>` (two underscores) | `SIMILARIPY_LIMITS__K_MAX=500` |
-| Flag | `--section.key value` (or `--section.key=value`) | `--limits.k_max 500` |
+| File (TOML, `--config FILE`) | `[section]` then `key = value` | `[limits]` then `max_k = 500` |
+| Env var | `SIMILARIPY_<SECTION>__<KEY>` (two underscores) | `SIMILARIPY_LIMITS__MAX_K=500` |
+| Flag | `--section.key value` (or `--section.key=value`) | `--limits.max_k 500` |
 
 A config file:
 
@@ -119,7 +119,7 @@ name = "itemknn-v3"
 max_history = 500
 
 [views]
-dir = "views"     # views/in_stock.include.txt, ...
+path = "views"    # views/in_stock.include.txt, ...
 ```
 
 ```bash
@@ -144,23 +144,23 @@ and meaning: copy it and edit.
 | `server.addr` | `127.0.0.1:8080` | `host:port` to listen on. |
 | `server.threads` | P-cores (macOS), available CPUs (Linux, container CPU limit included) | Server threads, one request at a time each. |
 | `server.block_size` | `auto` | `auto`, `off` or entries per block, as in [Serving](serving.md#parameters). |
-| `limits.k_max` | `2000` | A larger `k` is rejected. |
-| `limits.max_history` | `1000` | History ids a request uses (Python has no cap). |
+| `limits.max_k` | `2000` | A larger `k` is rejected. |
+| `limits.max_history` | `0` | History ids a request uses; 0 = no cap (as Python). |
 | `limits.history_policy` | `truncate` | A longer history: `truncate` (keep the last `max_history` ids) or `reject` ([History](#history)). |
 | `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include` (about 100k ids per MiB in JSON). |
-| `limits.max_items` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
+| `limits.max_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
 | `limits.max_connections` | `1024` | Open connections (1 to 1000000). At the cap, new ones wait in the OS backlog until one closes (the open ones keep their file descriptors). An idle gRPC channel keeps its slot: size it for your clients' channels plus probes. |
 | `timeouts.header_read` | `30` | Seconds a connection has to send a request's headers, and a request its body (JSON: 408; gRPC: `CANCELLED`, `x-error-code` `body_timeout`). Also the idle time after which an HTTP/1.1 keep-alive connection is closed. |
 | `timeouts.drain_delay` | `0` | After SIGTERM: seconds still accepting connections with `/ready` answering 503 ([Shutdown](#shutdown)). |
 | `timeouts.shutdown_grace` | `10` | Then seconds for open requests to finish. |
-| `views.dir` | `""` (no views) | The views' folder ([Views](#views)); must be readable at start. |
+| `views.path` | `""` (no views) | The views' folder ([Views](#views)); must be readable at start. |
 | `views.reload_interval` | `10` | Seconds between scans of the folder (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two scans in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item); more are skipped and logged, never a start error. |
 
 Relative file paths are relative to the server's working directory.
 
 Short flags kept for scripts: `--model DIR` (= `--model.path`), `--addr`,
-`--threads`, `--block-size`, `--max-history`, `--k-max`, `--no-mmap`.
+`--threads`, `--block-size`, `--max-history`, `--no-mmap`.
 
 ## API
 
@@ -188,7 +188,7 @@ a deployment):
 |-------|---------|---------|
 | `history` | (required) | The user's history, oldest first; ids the model doesn't have are ignored. |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
-| `k` | `10` | Items to return (at most `limits.k_max`); `null` = the default. |
+| `k` | `10` | Items to return (at most `limits.max_k`); `null` = the default. |
 | `exclude_history` | `true` | Never return the history's items. |
 | `include` | every item | Only these items can be returned. |
 | `exclude` | none | Never these items. |
@@ -219,7 +219,7 @@ included.
 |-------|---------|---------|
 | `history` | (required) | As `/v1/recommend`'s (cut past `limits.max_history` the same way). |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
-| `ids` | (required) | The ids to score, at most `limits.max_items`; duplicates are scored again. |
+| `ids` | (required) | The ids to score, at most `limits.max_ids`; duplicates are scored again. |
 | `views` | none | Named views, as `/v1/recommend`'s: an id any of them excludes scores 0. |
 
 ```bash
@@ -238,7 +238,7 @@ Errors of the JSON endpoints are JSON, with the request id in the body and
 the header:
 
 ```json
-{"error": {"code": "k_over_max", "message": "k = 5000 > k_max = 2000", "request_id": "abc-1"}}
+{"error": {"code": "k_over_max", "message": "k = 5000 > max_k = 2000", "request_id": "abc-1"}}
 ```
 
 Branch on `code` (fixed strings: new ones may be added, none change), show
@@ -247,8 +247,8 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 | Status | `code` | When |
 |--------|--------|------|
 | 400 | `bad_json` | Not valid JSON, an unknown or missing field, a wrong type |
-| 400 | `k_over_max` | `k` > `limits.k_max` |
-| 400 | `ids_over_max` | More score `ids` than `limits.max_items` |
+| 400 | `k_over_max` | `k` > `limits.max_k` |
+| 400 | `ids_over_max` | More score `ids` than `limits.max_ids` |
 | 400 | `history_over_max` | A history over `max_history` with `history_policy = reject` |
 | 400 | `unknown_view` | A name in `views` with no such view, or a view that failed to load (the message has its error) |
 | 400 | `too_many_views` | More than 8 names in `views` |
@@ -338,7 +338,8 @@ the answer. Same in Python's `recommend` (`weights=[1, -1]`) and in
 
 ### History
 
-The history is used oldest → newest, at most `limits.max_history` ids:
+The history is used oldest → newest, whole by default (as Python). With
+`limits.max_history` set (e.g. 500), at most that many ids:
 
 - `truncate` (default): the oldest ids are cut, the last `max_history` kept;
   cut ids are still excluded from the answer when `exclude_history` is on.
@@ -356,7 +357,7 @@ model version.
 
 A view is a named set of items that can be recommended (e.g. "in stock in
 Italy"): the server-side form of [`set_view`](serving.md#availability),
-one bit per item, S shared. Views come from one folder, `views.dir`: each
+one bit per item, S shared. Views come from one folder, `views.path`: each
 view is one or two files named after it, one integer id per line
 (`np.savetxt(path, ids, fmt="%d")`).
 
@@ -460,7 +461,7 @@ spec:
   containers:
     - name: server
       env:
-        - {name: SIMILARIPY_VIEWS__DIR, value: /views}
+        - {name: SIMILARIPY_VIEWS__PATH, value: /views}
       volumeMounts:
         - {name: views, mountPath: /views, readOnly: true}
   volumes:
@@ -485,7 +486,7 @@ spec:
   containers:
     - name: server
       env:
-        - {name: SIMILARIPY_VIEWS__DIR, value: /views}
+        - {name: SIMILARIPY_VIEWS__PATH, value: /views}
       volumeMounts: [{name: views, mountPath: /views, readOnly: true}]
     - name: views-sync
       image: amazon/aws-cli
@@ -529,7 +530,7 @@ a sync sidecar, a later `write_view` helper). Within 1.x a server reads
 every folder valid by these rules the same way; new settings come only
 through the reserved `NAME.meta.json`.
 
-**Folder.** `views.dir`: only its direct entries count. Regular files and
+**Folder.** `views.path`: only its direct entries count. Regular files and
 symlinks to them are read (a dangling symlink = absent); sub-directories,
 names starting with `.`, names that aren't UTF-8 and names with another
 suffix are ignored.

@@ -36,7 +36,7 @@ message RecommendRequest {
   repeated int64 history = 1;
   // One per history id; empty = unweighted (proto3 can't tell empty from absent).
   repeated float weights = 2;
-  // Default 10, at most `limits.k_max` (more = INVALID_ARGUMENT, k_over_max).
+  // Default 10, at most `limits.max_k` (more = INVALID_ARGUMENT, k_over_max).
   optional uint32 k = 3;
   // Default true.
   optional bool exclude_history = 4;
@@ -92,7 +92,7 @@ message ScoreRequest {
   repeated int64 history = 1;
   // One per history id; empty = unweighted.
   repeated float weights = 2;
-  // The ids to score, at most `limits.max_items` (more = INVALID_ARGUMENT,
+  // The ids to score, at most `limits.max_ids` (more = INVALID_ARGUMENT,
   // ids_over_max, never cut); duplicates are scored again.
   repeated int64 ids = 3;
   // As RecommendRequest's: an id any of them excludes scores 0.
