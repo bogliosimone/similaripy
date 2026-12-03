@@ -109,7 +109,11 @@ fn run() -> Result<(), String> {
     let threads = cfg.server.threads;
     let write_addr = cfg.views.write_addr.clone();
     // The token's value is never printed (`/config` and `--print-config` don't have it).
-    let token = std::env::var_os("SIMILARIPY_VIEWS_TOKEN").map(|t| t.into_encoded_bytes());
+    // Read by a writer only: a reader sharing the env never fails on it.
+    let token = match write_addr.as_str() {
+        "" => None,
+        _ => std::env::var_os("SIMILARIPY_VIEWS_TOKEN").map(|t| t.into_encoded_bytes()),
+    };
     let has_token = token.is_some();
     let app = App::new(model, cfg).and_then(|a| a.views_token(token));
     let app = Arc::new(app?);

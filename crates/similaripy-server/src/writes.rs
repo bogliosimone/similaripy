@@ -46,6 +46,7 @@ pub fn write_router(app: Arc<App>) -> Router {
                 .patch(patch_view)
                 .delete(delete_view),
         )
+        .method_not_allowed_fallback(not_found)
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -245,6 +246,7 @@ impl App {
         let (add, remove) = (q.add.unwrap_or_default(), q.remove.unwrap_or_default());
         let r = views::patch_view(
             store,
+            &self.cfg.views,
             &s.table,
             &mut sides,
             &mut reader,

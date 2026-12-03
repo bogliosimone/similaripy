@@ -365,11 +365,12 @@ fn edge_rejections() {
                 "bad_weights",
                 "len(weights)",
             ),
-            // Finite, but over MAX_WEIGHT: the edge (sums would overflow)
+            // Finite, but over MAX_WEIGHT: the edge (sums would overflow), a
+            // code of its own (Python has no such limit)
             (
                 r#"{"history": [1000], "weights": [-1e31]}"#,
                 400,
-                "bad_weights",
+                "weight_over_max",
                 "|weight| over 1e30",
             ),
             (r#"{"history": "x"}"#, 400, "bad_json", "invalid type"),
@@ -1429,6 +1430,23 @@ fn start_writer(app: &Arc<App>) -> (SocketAddr, SocketAddr) {
     (addr, w)
 }
 
+/// Whether a 0o500 folder refuses this process a write (not as root, e.g.
+/// in a container): the read-only store checks run only then.
+#[cfg(unix)]
+fn read_only_holds(dir: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o500);
+    let probe = dir.join(".probe");
+    let refused = std::fs::write(&probe, "x").is_err();
+    let _ = std::fs::remove_file(&probe);
+    mode(0o700);
+    if !refused {
+        eprintln!("skipped: a read-only folder takes writes here (root?)");
+    }
+    refused
+}
+
 /// One call on a new connection: (status, headers, JSON body or null).
 async fn call_json(
     at: SocketAddr,
@@ -1587,7 +1605,7 @@ fn view_writes_put_and_delete() {
         assert_eq!((s, &b["version"]), (StatusCode::OK, &3.into()), "{b}");
         // The store fails (a read-only folder): 503, nothing changed.
         #[cfg(unix)]
-        {
+        if read_only_holds(&d.0) {
             use std::os::unix::fs::PermissionsExt;
             let mode = |m| std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(m));
             mode(0o500).unwrap();
@@ -1622,6 +1640,11 @@ fn view_writes_put_and_delete() {
             (s, &b["error"]["code"]),
             (StatusCode::NOT_FOUND, &"unknown_view".into())
         );
+        // A file not listed here yet (no check since): deleted all the same.
+        d.put("late", Kind::Include, &[1000]);
+        let (s, _, _) = call_json(w, Method::DELETE, "/v1/views/late", None, &[]).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(!d.path("late.view").exists());
         // A view listed with an error only (never loaded) can be deleted.
         d.write("bad.view", "x\n");
         assert!(app.reload_views().await || views_listing(addr).await.contains_key("bad"));
@@ -1630,6 +1653,49 @@ fn view_writes_put_and_delete() {
         assert!(!views_listing(addr).await.contains_key("bad"));
         // A check after the writes reads nothing again (held as written).
         assert!(!app.reload_views().await);
+    });
+}
+
+#[test]
+fn view_writes_past_max_and_other_methods() {
+    // max_views 1: "even" served, "head" past it (listed with an error).
+    let (mut cfg, _d) = views_config(1);
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    cfg.views.max_views = 1;
+    let app = Arc::new(App::new(model(), cfg).unwrap());
+    let (_, w) = start_writer(&app);
+    block_on(async {
+        let ex = Some(r#"{"ids": [1000], "kind": "exclude"}"#);
+        let (s, _, b) = call_json(w, Method::PUT, "/v1/views/head", ex, &[]).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::CONFLICT, &"views_over_max".into())
+        );
+        let add = Some(r#"{"add": [1000]}"#);
+        let (s, _, b) = call_json(w, Method::PATCH, "/v1/views/head", add, &[]).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::CONFLICT, &"views_over_max".into())
+        );
+        // Not served here either.
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views/head", None, &[]).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::NOT_FOUND, &"unknown_view".into())
+        );
+        // A method the route doesn't take: JSON 404 `not_found`, as any route.
+        for (method, path) in [
+            (Method::POST, "/v1/views/even"),
+            (Method::DELETE, "/v1/views"),
+        ] {
+            let (s, h, b) = call_json(w, method.clone(), path, Some("{}"), &[]).await;
+            assert_eq!(
+                (s, &b["error"]["code"]),
+                (StatusCode::NOT_FOUND, &"not_found".into()),
+                "{method} {path}"
+            );
+            assert!(h.contains_key("x-request-id"));
+        }
     });
 }
 
@@ -1723,11 +1789,18 @@ fn write_address_reads_and_token() {
     // probe leaves nothing; a store that takes no write is a start error.
     d.write("even.view#3", "similaripy-view 1\n");
     d.write("notes.md#2", "kept");
+    // A fresh one may be a live writer's (a rollout): kept until older than
+    // timeouts.view_write.
+    let mut quick = cfg.clone();
+    quick.timeouts.view_write = 0.05;
     drop(App::new(model(), cfg.clone()).unwrap());
+    assert!(d.path("even.view#3").exists());
+    std::thread::sleep(Duration::from_millis(100));
+    drop(App::new(model(), quick).unwrap());
     assert!(!d.path("even.view#3").exists() && d.path("notes.md#2").exists());
     assert!(!d.path(".similaripy-write-probe").exists());
     #[cfg(unix)]
-    {
+    if read_only_holds(&d.0) {
         use std::os::unix::fs::PermissionsExt;
         let mode = |m| std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(m));
         mode(0o500).unwrap();
@@ -3048,6 +3121,11 @@ fn openapi_spec_matches_the_server() {
             ("/ready", "get"),
             ("/metrics", "get"),
             ("/v1/views", "get"),
+            // The write address: openapi_spec_matches_the_writer
+            ("/v1/views/{name}", "put"),
+            ("/v1/views/{name}", "patch"),
+            ("/v1/views/{name}", "delete"),
+            ("/v1/views/{name}", "get"),
         ];
         let mut in_spec = std::collections::BTreeSet::new();
         for (path, item) in spec.0["paths"].as_object().unwrap() {
@@ -3061,10 +3139,6 @@ fn openapi_spec_matches_the_server() {
             checked.iter().chain(&NOT_SERVED_YET).copied().collect();
         assert_eq!(in_spec, listed);
         for (path, method) in NOT_SERVED_YET {
-            // The request address's /v1/views/{name}: write_address_reads_and_token
-            if path.contains("{name}") {
-                continue;
-            }
             let body = (method == "post").then(|| Bytes::from_static(b"{}"));
             if method == "post" || method == "get" {
                 let mut c = connect(addr).await.unwrap();
@@ -3075,16 +3149,144 @@ fn openapi_spec_matches_the_server() {
     });
 }
 
-/// The contract's routes the server doesn't answer yet (lane B): batch (B6),
-/// the write address (B4).
-const NOT_SERVED_YET: [(&str, &str); 6] = [
-    ("/v1/recommend_batch", "post"),
-    ("/v1/score_batch", "post"),
-    ("/v1/views/{name}", "put"),
-    ("/v1/views/{name}", "patch"),
-    ("/v1/views/{name}", "delete"),
-    ("/v1/views/{name}", "get"),
-];
+/// The contract's routes the server doesn't answer yet (lane B): batch (B6).
+const NOT_SERVED_YET: [(&str, &str); 2] =
+    [("/v1/recommend_batch", "post"), ("/v1/score_batch", "post")];
+
+#[test]
+fn openapi_spec_matches_the_writer() {
+    let spec = Spec::load();
+    let (mut cfg, d) = views_config(1);
+    d.write("broken.view", "x\n");
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    cfg.limits.max_view_body_bytes = 1024;
+    let app = App::new(model(), cfg)
+        .unwrap()
+        .views_token(Some(b"t".to_vec()));
+    let (_, w) = start_writer(&Arc::new(app.unwrap()));
+    let auth = ("authorization", "Bearer t");
+    let p = "/v1/views/{name}";
+    block_on(async {
+        // Request bodies: the spec's properties = the fields the writer
+        // accepts (serde's unknown-field message); each required one required.
+        for (method, minimal) in [
+            (Method::PUT, r#"{"ids": [1000], "kind": "include"}"#),
+            (Method::PATCH, "{}"),
+        ] {
+            let m = method.as_str().to_lowercase();
+            let s = spec.schema(p, &m, None);
+            assert_eq!(s["additionalProperties"], false, "{m}");
+            let props: std::collections::BTreeSet<String> = s["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            let zz = Some(r#"{"zz_not_a_field": 1}"#);
+            let (_, _, b) = call_json(w, method.clone(), "/v1/views/x1", zz, &[auth]).await;
+            let msg = b["error"]["message"].as_str().unwrap();
+            // "expected one of `a`, `b`, `c`" or "expected `a` or `b`"
+            let accepted: std::collections::BTreeSet<String> = msg
+                .split_once("expected ")
+                .unwrap_or_else(|| panic!("{msg}"))
+                .1
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(String::from)
+                .collect();
+            assert_eq!(props, accepted, "{m}");
+            for r in s["required"].as_array().into_iter().flatten() {
+                let mut v: serde_json::Value = serde_json::from_str(minimal).unwrap();
+                v.as_object_mut().unwrap().remove(r.as_str().unwrap());
+                let body = v.to_string();
+                let (st, _, b) =
+                    call_json(w, method.clone(), "/v1/views/x1", Some(&body), &[auth]).await;
+                assert_eq!(st, StatusCode::BAD_REQUEST, "{m} without {r}");
+                assert!(
+                    b["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("missing field")
+                );
+            }
+        }
+        // Answers: each status in the spec's responses, each body its schema.
+        let big = format!(r#"{{"ids": {:?}, "kind": "include"}}"#, vec![1000; 300]);
+        // (method, view name, body, headers, status)
+        type Call<'a> = (
+            Method,
+            &'a str,
+            Option<&'a str>,
+            &'a [(&'a str, &'a str)],
+            u16,
+        );
+        let calls: [Call; 13] = [
+            (
+                Method::PUT,
+                "x1",
+                Some(r#"{"ids": [1000, 5], "kind": "include"}"#),
+                &[auth],
+                200,
+            ),
+            (
+                Method::PATCH,
+                "x1",
+                Some(r#"{"add": [1007]}"#),
+                &[auth],
+                200,
+            ),
+            (Method::GET, "x1", None, &[auth], 200),
+            (
+                Method::PUT,
+                "x1",
+                Some(r#"{"ids": [], "kind": "both"}"#),
+                &[auth],
+                400,
+            ),
+            (Method::PUT, "x1", Some(&big), &[auth], 413),
+            (
+                Method::PATCH,
+                "x1",
+                Some(r#"{"add": [1], "remove": [1]}"#),
+                &[auth],
+                400,
+            ),
+            (Method::PATCH, "nope", Some("{}"), &[auth], 404),
+            (
+                Method::PATCH,
+                "broken",
+                Some(r#"{"add": [1]}"#),
+                &[auth],
+                503,
+            ),
+            (Method::GET, "nope", None, &[auth], 404),
+            (Method::GET, "Bad", None, &[auth], 400),
+            (Method::DELETE, "x1", None, &[], 401),
+            (Method::DELETE, "x1", None, &[auth], 204),
+            (Method::DELETE, "x1", None, &[auth], 404),
+        ];
+        for (method, name, body, h, want) in calls {
+            let m = method.as_str().to_lowercase();
+            let path = format!("/v1/views/{name}");
+            let (st, _, b) = call_json(w, method, &path, body, h).await;
+            assert_eq!(st.as_u16(), want, "{m} {path}: {b}");
+            let status = st.as_str();
+            let r = spec.resolve(&spec.0["paths"][p][&m]["responses"][status]);
+            assert!(r.is_object(), "{m} {p} {status}: not in the spec");
+            if want != 204 {
+                spec.check(spec.schema(p, &m, Some(status)), &b, &format!("{m} {path}"));
+            }
+        }
+        let (st, _, b) = call_json(w, Method::GET, "/v1/views", None, &[auth]).await;
+        assert_eq!(st, StatusCode::OK);
+        spec.check(
+            spec.schema("/v1/views", "get", Some("200")),
+            &b,
+            "/v1/views (writer)",
+        );
+    });
+}
 
 #[test]
 fn oversized_bodies_get_their_413_and_the_connection_keeps_serving() {

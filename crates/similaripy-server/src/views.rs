@@ -15,6 +15,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use bytes::Bytes;
 use object_store::aws::AmazonS3Builder;
@@ -291,8 +292,8 @@ pub async fn check(
                 continue;
             }
         };
-        // ponytail: decode and mask on the views thread's runtime; B4's
-        // write listener shares it: spawn_blocking then (LB8).
+        // Decode and mask on the caller's runtime: the views thread's, or
+        // the writes thread's (`put_view` / `patch_view`); never a serving one.
         let put = ViewFile::decode(&bytes).and_then(|f| {
             let (mask, _, _) = table.mask_of_ids(f.kind, &f.ids);
             table.put(name, View::new(mask, f.version, f.modified))
@@ -548,6 +549,9 @@ pub async fn put_view(
     kind: Kind,
     ids: &[i64],
 ) -> Result<(Record, usize, usize), Fail> {
+    if r.skipped.contains(name) {
+        return Err(past_max(name, cfg.max_views));
+    }
     // The call's counts: ids as passed (duplicates counted), unknown ones.
     let (_, given, unknown) = table.mask_of_ids(kind, ids);
     let counts = |rec| (rec, given, unknown);
@@ -570,9 +574,7 @@ pub async fn put_view(
         .map(counts);
     }
     if !sides.contains_key(name) && sides.len() >= cfg.max_views {
-        let max = cfg.max_views;
-        let e = format!("view {name:?} would be past views.max_views = {max}");
-        return Err(Fail(Code::ViewsOverMax, e));
+        return Err(past_max(name, cfg.max_views));
     }
     let held = table.load().get(name).map(|v| v.record(name).version);
     let Some(version) = old.map(|f| f.version).max(held).unwrap_or(0).checked_add(1) else {
@@ -590,6 +592,13 @@ pub async fn put_view(
         .map(counts)
 }
 
+/// A name the check skips (past `views.max_views`, by name order): a write
+/// would be served here, then dropped by the next check.
+fn past_max(name: &str, max: usize) -> Fail {
+    let e = format!("view {name:?} is past views.max_views = {max}: not served");
+    Fail(Code::ViewsOverMax, e)
+}
+
 /// `PATCH`: Python's `update_view` through the store: the view's file read,
 /// `add` and `remove` applied to its list (the store keeps ids the model
 /// doesn't know), a whole new file written. No file: `unknown_view`; an id
@@ -599,6 +608,7 @@ pub async fn put_view(
 #[allow(clippy::too_many_arguments)]
 pub async fn patch_view(
     store: &Store,
+    cfg: &crate::config::Views,
     table: &ViewTable,
     sides: &mut Sides,
     r: &mut Reader,
@@ -607,6 +617,9 @@ pub async fn patch_view(
     add: &[i64],
     remove: &[i64],
 ) -> Result<(Record, usize, usize), Fail> {
+    if r.skipped.contains(name) {
+        return Err(past_max(name, cfg.max_views));
+    }
     // The call's counts: ids as passed (duplicates counted), unknown ones.
     let (_, a, unknown_a) = table.mask_of_ids(Kind::Include, add);
     let (_, b, unknown_b) = table.mask_of_ids(Kind::Include, remove);
@@ -662,11 +675,14 @@ pub async fn delete_view(
     r: &mut Reader,
     name: &str,
 ) -> Result<(), Fail> {
-    if table.load().get(name).is_none() && !sides.contains_key(name) {
+    let at = file(name);
+    // Known here, or a file this instance hasn't listed yet (S3 deletes a
+    // missing key without an error: ask first).
+    let known = table.load().get(name).is_some() || sides.contains_key(name);
+    if !known && store.inner.head(&at).await.is_err() {
         let e = format!("no view named {name:?}");
         return Err(Fail(Code::UnknownView, e));
     }
-    let at = file(name);
     match store.inner.delete(&at).await {
         Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
         Err(e) => match store.inner.head(&at).await {
@@ -706,9 +722,9 @@ fn sync_dir(_: &Path) -> std::io::Result<()> {
 /// A writer's start: the store must take a write (a probe file put and
 /// removed: a read-only mount or credentials without write access fail the
 /// start, not the first write), and a folder loses the staging files of
-/// puts cut short by a crash (`NAME.view#N`, never listed as views). The
-/// log lines.
-pub async fn ready_to_write(store: &Store) -> Result<Vec<String>, String> {
+/// puts cut short by a crash (`NAME.view#N`, never listed as views) older
+/// than `stale` (`timeouts.view_write`). The log lines.
+pub async fn ready_to_write(store: &Store, stale: Duration) -> Result<Vec<String>, String> {
     let fail = |e: &dyn std::fmt::Display| format!("views.path: not writable: {e}");
     let probe = object_store::path::Path::from(".similaripy-write-probe");
     let put = store.inner.put(&probe, PutPayload::from_static(b"probe\n"));
@@ -721,8 +737,15 @@ pub async fn ready_to_write(store: &Store) -> Result<Vec<String>, String> {
             let Some((view, n)) = file.to_str().and_then(|f| f.rsplit_once('#')) else {
                 continue;
             };
-            let staging =
-                view.ends_with(SUFFIX) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+            // Older than a write may take: never a live writer's (a rollout).
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > stale));
+            let staging = old
+                && view.ends_with(SUFFIX)
+                && !n.is_empty()
+                && n.bytes().all(|b| b.is_ascii_digit());
             if staging && std::fs::remove_file(e.path()).is_ok() {
                 lines.push(format!("{view}#{n}: a write cut short: removed"));
             }

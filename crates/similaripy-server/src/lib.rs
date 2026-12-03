@@ -13,7 +13,9 @@
 //! `views`, ANDed; the model and its views are one serving state behind one
 //! swappable pointer. A request's defaults are Python's (`k` 10, `sorted`
 //! true, `exclude_history` true), never a deployment's. Hardening: header-read timeouts,
-//! graceful shutdown (`serve`'s `shutdown`).
+//! graceful shutdown (`serve`'s `shutdown`). A writer (`views.write_addr`)
+//! also serves the view writes on that address, on a thread of its own
+//! (`serve_writes`, `write_router`; the `SIMILARIPY_VIEWS_TOKEN` token).
 
 use std::cell::{Cell, RefCell};
 use std::hash::{BuildHasher, RandomState};
@@ -110,8 +112,11 @@ enum Code {
     TooManyViews,
     /// Weights the core refuses (`Reason::Weights`: length, finite; test
     /// `edge_rejections`; recommend and score); a cut history's weights of
-    /// the wrong length and weights over `MAX_WEIGHT` are rejected at the edge.
+    /// the wrong length are rejected at the edge.
     BadWeights,
+    /// A finite weight over `MAX_WEIGHT` in magnitude: the server's own
+    /// limit (sums would overflow), not one Python has.
+    WeightOverMax,
     BodyTimeout,
     BodyTooLarge,
     Internal,
@@ -144,6 +149,7 @@ impl Code {
             Code::UnknownView => "unknown_view",
             Code::TooManyViews => "too_many_views",
             Code::BadWeights => "bad_weights",
+            Code::WeightOverMax => "weight_over_max",
             Code::BodyTimeout => "body_timeout",
             Code::BodyTooLarge => "body_too_large",
             Code::Internal => "internal",
@@ -333,7 +339,8 @@ impl App {
                 .build()
                 .map_err(|e| e.to_string())?;
             if !cfg.views.write_addr.is_empty() {
-                for line in rt.block_on(views::ready_to_write(store))? {
+                let stale = secs(cfg.timeouts.view_write);
+                for line in rt.block_on(views::ready_to_write(store, stale))? {
                     eprintln!("similaripy-server: {line}");
                 }
             }
@@ -614,7 +621,7 @@ impl App {
             if let Some(w) = weights.and_then(|w| w.iter().find(huge)) {
                 m.bad_request();
                 let e = format!("weight {w:e}: |weight| over {MAX_WEIGHT:e}");
-                return Err(Fail(Code::BadWeights, e));
+                return Err(Fail(Code::WeightOverMax, e));
             }
             let weights = weights.map(|w| &w[cut..]);
             let kept = Cut {

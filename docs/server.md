@@ -172,14 +172,10 @@ The JSON endpoints are also an OpenAPI 3.1 spec,
 (also in the release archive): import it into a client generator or Postman,
 or open it in [Swagger Editor](https://editor.swagger.io) to browse it.
 
-The spec also declares routes later 1.0 changes serve (not served yet; gRPC
-`RecommendBatch` / `ScoreBatch` answer `UNIMPLEMENTED`): the
-batch routes `POST /v1/recommend_batch` and `/v1/score_batch`, the view
-writes on `views.write_addr` (`PUT`, `PATCH`, `DELETE`, `GET
-/v1/views/{name}`) and `GET /v1/views` as a list of records. One difference
-from Python's views there: a write whose only effect is on ids the model
-doesn't know is still a change (the store keeps those ids, and the view's
-`version` goes up); in process it is no change. Answers are the same.
+The spec also declares the batch routes `POST /v1/recommend_batch` and
+`/v1/score_batch`, served by a later 1.0 change (not served yet; gRPC
+`RecommendBatch` / `ScoreBatch` answer `UNIMPLEMENTED`). The view writes
+are on their own address, `views.write_addr`: [Writing views](#writing-views).
 
 ### `POST /v1/recommend` (JSON)
 
@@ -255,11 +251,28 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 | 400 | `history_over_max` | A history over `max_history` with `history_policy = reject` |
 | 400 | `unknown_view` | A name in `views` with no such view, or a view that failed to load (the message has its error) |
 | 400 | `too_many_views` | More than 8 names in `views` |
-| 400 | `bad_weights` | Weights of the wrong length, not finite, or over 1e30 in magnitude |
+| 400 | `bad_weights` | Weights of the wrong length, or not finite |
+| 400 | `weight_over_max` | A weight over 1e30 in magnitude (the server's limit: sums would overflow) |
 | 400 | `bad_body` | The body couldn't be read (e.g. malformed chunked encoding) |
 | 408 | `body_timeout` | The body didn't arrive within `timeouts.header_read` |
 | 413 | `body_too_large` | Body over `limits.max_body_bytes` (a declared `Content-Length` over it: at once) |
 | 500 | `internal` | A server error (also logged to stderr with the request id) |
+
+The write address (`views.write_addr`, [Writing views](#writing-views)) adds:
+
+| Status | `code` | When |
+|--------|--------|------|
+| 400 | `bad_view_name` | A name outside 1-64 of `a-z 0-9 _ -` |
+| 400 | `bad_view_kind` | `kind` other than `include` / `exclude` |
+| 400 | `bad_view_update` | An id in both `add` and `remove`; a view at the last `version` |
+| 401 | `unauthorized` | No token or a wrong one, when `SIMILARIPY_VIEWS_TOKEN` is set (the connection closes) |
+| 404 | `unknown_view` | No view by the name in the path |
+| 404 | `not_found` | No such route on this address (the message names the other address) |
+| 408 | `body_timeout` | The body didn't arrive within `timeouts.view_write` |
+| 409 | `write_busy` | Another write is running (refused before its body is read; the connection closes) |
+| 409 | `views_over_max` | A new name past `views.max_views` |
+| 413 | `body_too_large` | Body over `limits.max_view_body_bytes` (the connection closes) |
+| 503 | `store_error` | The views store failed; nothing changed |
 
 ### gRPC
 
@@ -421,6 +434,51 @@ Each check is one `LIST` per 1000 views and no `GET` when nothing changed:
 a file's size and ETag in the listing say whether it changed; only a
 changed file is read. With the default `views.reload_interval` (10 s),
 one instance makes about 8,600 `LIST` requests a day per 1000 views.
+
+### Writing views
+
+One instance, the writer, sets `views.write_addr` (e.g. `0.0.0.0:8081`): a
+second address for the view writes, Python's view calls over HTTP. It
+writes the views store (`views.path`, a folder or S3) and serves each
+change at once; every other instance reads the store and has it within
+`views.reload_interval`. One writer per store: two would overwrite each
+other's changes (on Kubernetes, deploy the writer with `strategy: Recreate`,
+so a rollout never runs two).
+
+| Call | Python | Body | Answer |
+|------|--------|------|--------|
+| `PUT /v1/views/{name}` | `set_view` | `{"ids": [...], "kind": "include"}` | the view's record and the call's counts |
+| `PATCH /v1/views/{name}` | `update_view` | `{"add": [...], "remove": [...]}` | the same |
+| `DELETE /v1/views/{name}` | `delete_view` | none | 204 |
+| `GET /v1/views/{name}` | `get_view` | none | `{"ids": [...], "kind": ...}` (what `PUT` takes) |
+| `GET /v1/views` | `list_views` | none | every view's record |
+
+```bash
+curl -X PUT localhost:8081/v1/views/in_stock -H "Authorization: Bearer $SIMILARIPY_VIEWS_TOKEN" \
+  -d '{"ids": [1000, 1007, 1014], "kind": "include"}'
+```
+
+- **A change** gets `version` + 1 and a new `modified`; the same kind and
+  set as stored is no change (no write, `version` kept). The store keeps
+  ids the model doesn't know (a later model may have them), so a change
+  only to those is still a change here (in process it is none).
+- **One write at a time:** another write meanwhile is 409 `write_busy`,
+  refused before its body is read (the connection closes): retry. Send large
+  bodies with `Expect: 100-continue` (curl does past 1 MiB), so a refusal
+  (409, 401, 413) arrives before the body is sent. A write's body has
+  `limits.max_view_body_bytes` (default 64 MiB, about 8M ids) and
+  `timeouts.view_write` (default 60 s).
+- **The token:** with `SIMILARIPY_VIEWS_TOKEN` set (read at start, never
+  printed), every call on the write address needs `Authorization: Bearer
+  <token>`, else 401. It guards against mistakes, not attackers: plain HTTP
+  carries it in clear. Without it the writer logs a warning at start.
+- **Start:** the writer puts and removes a probe file (a read-only mount
+  or credentials that can't write fail the start, not the first write) and
+  clears a folder's leftover staging files (`NAME.view#N`, from a write cut
+  short, older than `timeouts.view_write`). A folder's writes are synced to disk before the call answers.
+- **A failed store call** is read back: done after all, or 503
+  `store_error` with nothing changed. A view file that is bad or unreadable
+  can be replaced with `PUT` (`PATCH` needs to read it: 503).
 
 ### Updating views
 

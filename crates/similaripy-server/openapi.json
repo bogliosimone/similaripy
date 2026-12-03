@@ -65,7 +65,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`).",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`).",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -179,7 +179,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`).",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`).",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -302,7 +302,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`); one bad query fails the whole call.",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`); one bad query fails the whole call.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -427,7 +427,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`); one bad query fails the whole call.",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`); one bad query fails the whole call.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -1930,7 +1930,7 @@
         }
       },
       "BodyTimeout": {
-        "description": "`body_timeout`: the body didn't arrive within `timeouts.header_read`.",
+        "description": "`body_timeout`: the body didn't arrive in time: `timeouts.header_read`, on the write address `timeouts.view_write`.",
         "headers": {
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"
