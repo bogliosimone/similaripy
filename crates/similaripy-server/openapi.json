@@ -520,7 +520,22 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         }
-      }
+      },
+      "servers": [
+        {
+          "url": "http://127.0.0.1:8080",
+          "description": "The request address (`server.addr`): every instance."
+        },
+        {
+          "url": "http://{write_addr}",
+          "description": "The writer's own address (`views.write_addr`).",
+          "variables": {
+            "write_addr": {
+              "default": "127.0.0.1:8081"
+            }
+          }
+        }
+      ]
     },
     "/v1/views/{name}": {
       "servers": [
@@ -806,9 +821,6 @@
           },
           "500": {
             "$ref": "#/components/responses/Internal"
-          },
-          "503": {
-            "$ref": "#/components/responses/StoreError"
           }
         }
       }

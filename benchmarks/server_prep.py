@@ -12,8 +12,9 @@ Writes, in OUT:
   model/          SparseKNN(S).save_model: S = the serve workload's model (cosine, k=100), from the bench cache
                   (--model-cache)
   requests-c{CAP}-k{K}.jsonl  per --caps x --ks: one /v1/recommend body per line: a random user's URM row, capped like
-                  the serve workload (CAP random items; keep it <= the server's --max-history if one is set, or the server cuts it),
-                  k, exclude_history, sorted (the server's default is unsorted); every other request with float64 weights (the same users and weights for every k)
+                  the serve workload (CAP random items; keep it <= the server's limits.max_history if one is set, or the server cuts
+                  it), k, exclude_history, sorted (sent explicitly, as every benchmark does); every other request with float64
+                  weights (the same users and weights for every k)
   expected-c{CAP}-k{K}.jsonl  SparseKNN.load_model(OUT/model).recommend of the first --check requests: ids + score bits
 """
 

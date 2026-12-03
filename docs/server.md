@@ -119,7 +119,7 @@ name = "itemknn-v3"
 max_history = 500
 
 [views]
-path = "views"    # views/in_stock.include.txt, ...
+path = "views"    # the views store (written through the writer)
 ```
 
 ```bash
@@ -157,7 +157,7 @@ and meaning: copy it and edit.
 | `timeouts.shutdown_grace` | `10` | Then seconds for open requests to finish. |
 | `timeouts.view_write` | `60` | Seconds a view write's body has to arrive (408), on `views.write_addr`. |
 | `views.path` | `""` (no views) | The views store: a folder of `NAME.view` files, or `s3://BUCKET/PREFIX` ([Views on S3](#views-on-s3)); the server's own ([Views](#views)); must list at start. |
-| `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
+| `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([How changes reach the instances](#how-changes-reach-the-instances)). |
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item). More views in the store at start is a start error: delete views on the writer before lowering it. |
 | `views.write_addr` | `""` (not a writer) | The writer's own address: the view writes (JSON; the `SIMILARIPY_VIEWS_TOKEN` bearer token when set). One writer per store; every instance reads it. |
 
@@ -398,56 +398,71 @@ model version.
 
 ## Views
 
-A view is a named set of items that can be recommended (e.g. "in stock in
-Italy"): the server-side form of [`set_view`](serving.md#availability),
-one bit per item, S shared. Views come from one folder, `views.path`: each
-view is one or two files named after it, one integer id per line
-(`np.savetxt(path, ids, fmt="%d")`).
-
-```text
-views/
-  in_stock.include.txt      # view in_stock: only these items
-  no_adult.exclude.txt      # view no_adult: every item but these
-  eu.include.txt            # view eu: these items...
-  eu.exclude.txt            #   ...minus these
-```
-
-- **Names:** 1-64 of `a-z 0-9 _ -`. A file with a view suffix and another
-  name is skipped (logged once).
-- **Ignored:** dot-files and dot-directories (temporary files, a
-  ConfigMap's `..data`), other names, sub-directories. Symlinks are followed.
-- **`NAME.meta.json` is reserved** for view settings of a later server: a
-  view that has one is listed with an error and not served, so an older
-  server never ignores its settings.
-- **At most `views.max_views`** (default 1024). More views in the store at
-  start is a start error (to lower it, delete views on the writer first).
-  A file that arrives later past the limit (only from outside the writer)
-  never replaces a served view: it is listed with an error and logged, and
-  served once a place frees up.
-- A file is read by one view only: for "in stock, no adult", send
-  `"views": ["in_stock", "no_adult"]` (below), or write the combination as
-  its own view.
-
-Ids the model doesn't have are ignored: the start-up log and `GET /v1/views`
-show how many ids of each file the model knows (a file in the wrong id
-space reads "0 known").
+A view is a named list of item ids with a kind (e.g. `in_stock`: only
+these items can be recommended; `no_adult`: never these): the server-side
+form of Python's [`set_view`](serving.md#availability), one bit per item, S
+shared. The server keeps its views in a store of its own (`views.path`, a
+folder or S3) and changes them through the writer's view calls, Python's
+`set_view`, `update_view`, `delete_view` over HTTP
+([Writing views](#writing-views)).
 
 A request names views with `"views": ["in_stock"]`. Without any it gets the
-whole model, as `SparseKNN.recommend` does: there is no default view. An unknown name is a 400 `unknown_view`; so is a view
-whose files failed to load at start (the message has the error; `GET
-/v1/views` lists it with `allowed: null`). The request's own `include` /
-`exclude` apply on top (AND): a request can narrow a view, never widen it.
-Example: view `in_stock` = items 1-1000, request `"include": [5, 7, 2000]` →
-candidates 5 and 7 (2000 is not in stock).
+whole model, as `SparseKNN.recommend` does: there is no default view. An
+unknown name is a 400 `unknown_view`; so is a view whose file failed to read
+at start (the message has the error; `GET /v1/views` lists it with its
+`error`). The request's own `include` / `exclude` apply on top (AND): a
+request can narrow a view, never widen it. Example: view `in_stock` = items
+1-1000, request `"include": [5, 7, 2000]` → candidates 5 and 7 (2000 is not
+in stock).
 
 `"views": ["no_adult", "eu"]` names more views: an item must be allowed by
-every one of them, so several rules combine per
-request without a view for each combination. At most 8 names (more: 400
-`too_many_views`), by design: every view past the second adds a test per
-candidate, so a combination that needs more is cheaper precomputed as one
-view (its own files), or sent as the request's `include`. Each name must be
-a view in the folder (else `unknown_view`). The answer echoes them, and
-`view_requests_total{view}` counts each name a request used.
+every one of them, so several rules combine per request without a view for
+each combination. At most 8 names (more: 400 `too_many_views`), by design:
+every view past the second adds a test per candidate, so a combination that
+needs more is cheaper written as one view, or sent as the request's
+`include`. The answer echoes them, and `view_requests_total{view}` counts
+each name a request used.
+
+Ids the model doesn't have are ignored when a view is served, and kept in the
+store (a later model may have them): `GET /v1/views` shows how many ids of
+each view the model knows (`known`; a list in the wrong id space reads 0)
+and how many items it lets through (`allowed`).
+
+Cost (Yambda 500M, one thread): a request without a view pays nothing; a
+broad view (90% of the items) about +3% CPU per request; a narrow one (10%)
++10-14% at `k` 100 and +3% at `k` 2000, as more candidates are checked
+against it. Two names in `views` (two masks) cost what one view costs;
+three or more masks pay a test per mask for each candidate (+15-50% per
+request vs the same rules as one view): for a combination served often,
+write it as one view. Memory: one bit per model item per view (views ×
+items / 8 bytes).
+
+### The views store
+
+`views.path` is the store: a folder (one instance, tests, or a network
+disk: NFS, EFS) or an S3 prefix ([Views on S3](#views-on-s3)), shared by
+every instance. It is the server's own:
+
+- **Written only through the writer** ([Writing views](#writing-views)):
+  one file per view, `NAME.view`, in an internal format (no public spec: it
+  may change between versions, read by the server that wrote it). Don't
+  write or edit its files by hand or with another tool.
+- **Its only state:** an instance holds nothing the store lacks. A new or
+  restarted instance reads every view at start, before it serves.
+- **Apart from the models:** keep it outside the model folders (e.g.
+  `recs/views/` beside `recs/models/<version>/`): a new model reads the same
+  views, with no copy.
+- **A reader never sees half a file:** a folder write goes to a temporary
+  file, synced, then renamed over the old one; on S3 a write is one upload,
+  which replaces the object in one step. A bucket mounted as a folder
+  (e.g. mountpoint-s3) is not supported for the writer (no atomic rename):
+  use `s3://` instead.
+- **Names:** 1-64 of `a-z 0-9 _ -`. Other files and sub-folders are
+  ignored; a `.view` file with another name is skipped (logged once).
+- **At most `views.max_views`** (default 1024). More views in the store at
+  start is a start error (to lower it, delete views on the writer first).
+- Without `views.path` the server has no views (a request naming one: 400
+  `unknown_view`) and can't be the writer.
 
 ### Views on S3
 
@@ -457,7 +472,8 @@ region and endpoint come from the standard `AWS_*` environment variables:
 access keys, a web identity token (EKS), the ECS container credentials or
 the instance role; `AWS_REGION` = the bucket's region (default
 `us-east-1`); `~/.aws` profiles are not read. An S3-compatible server: `AWS_ENDPOINT` (plus `AWS_ALLOW_HTTP=true`
-for plain HTTP). TLS uses the system's CA certificates.
+for plain HTTP). TLS uses the system's CA certificates: the release image
+has Debian's; on another base image, install `ca-certificates`.
 
 Each check is one `LIST` per 1000 views and no `GET` when nothing changed:
 a file's size and ETag in the listing say whether it changed; only a
@@ -512,183 +528,64 @@ curl -X PUT localhost:8081/v1/views/in_stock -H "Authorization: Bearer $SIMILARI
   `store_error` with nothing changed. A view file that is bad or unreadable
   can be replaced with `PUT` (`PATCH` needs to read it: 503).
 
-### Updating views
+### How changes reach the instances
 
-The server scans the folder every `views.reload_interval` seconds (default
-10): the next request uses the result, requests in flight finish with what
-they started with. Only the changed views are rebuilt (one bit per item,
-milliseconds); the others and the model are not touched. So a stock list
-refreshed every few minutes needs no restart and no new model.
+The writer serves a change as soon as its call returns. Every other
+instance checks the store every `views.reload_interval` seconds (default
+10, 0 = read at start only) and has the change from its next request on;
+requests in flight finish with the views they started with. Only the
+changed views are rebuilt (one bit per item, milliseconds); the other views
+and the model are not touched, so a stock list changed every few minutes
+needs no restart and no new model.
 
-- **Add a view:** write its file(s). **Change one:** write a new file, then
-  rename it over the old one (`mv` is atomic on one file system; name the
-  temporary file with a leading dot so the scan ignores it), or swap a
-  symlink: the reader never sees half a file. Don't edit a file in place: a
-  scan during the write can read part of it, and on file systems with
-  coarse modification times the rest of the write may never be noticed.
-- **Remove a view:** delete its file(s). It is removed once they are gone
-  two scans in a row (a sync that deletes then copies a file never drops a
-  view); deleting one of a view's two files leaves the other rule, the same
-  way.
-- **A file that fails to read** (a bad line, unreadable) keeps its view as
-  it was: logged once per change of the file, counted in
-  `view_reload_errors_total{view}`, and shown as the view's `error` in
-  `GET /v1/views`. The other views still reload. A view in error is read
-  again at every scan, so a passing failure heals by itself. At start
-  there is nothing to keep: the view is listed with its error and not
-  served until a scan reads it (never a start error: a bad file must not
-  crash-loop every pod).
-- **An unreadable folder** at start is a start error; later, every view is
-  kept as it is (logged once).
-- **Is my edit live?** `GET /v1/views` shows each file's `modified` time as
-  read and its `ids`; `view_last_reload_timestamp_seconds` the last scan
-  that changed a view.
-- **Two files of one view** are two writes: for one scan a reader can see
-  one new and one old. Change one rule per write, or accept one scan of
-  mixed state.
-- **A new model** (1.1's hot swap, or a restart) rebuilds every view over
-  it, from the folder at that moment. If the new model changes item ids
-  (a new catalog), write the new view files first, then publish the model.
+- **A check** lists the store once and reads only the changed files (a
+  folder: the first bytes of each file, which hold its `version` and
+  `modified`; S3: the listing's size and ETag, no read when nothing
+  changed).
+- **A deleted view** is removed once its file is gone two checks in a row:
+  up to two intervals.
+- **A file that fails to read** keeps its view as it was: logged once per
+  change of the file, counted in `view_reload_errors_total{view}`, shown as
+  the view's `error` in `GET /v1/views`, read again at the next check (a
+  passing failure heals by itself; a read error is retried once). At
+  start there is nothing to keep: the view is listed with its error and not
+  served until a check reads it, never a start error (a bad file must not
+  crash-loop every pod). A `PUT` on the writer replaces it.
+- **On NFS** the client caches a folder's listing and file attributes for
+  30-60 s by default, which delays new and replaced files by as much; the
+  mount options `lookupcache=none` or a lower `acdirmax` shorten it. On S3
+  a listing made after a write shows it: with `reload_interval` at 1-2 s a
+  change is everywhere within seconds.
+- **Is my change live everywhere?** A view's state is the pair `version`
+  and `modified` that the writer returned. Compare both, for equality, with
+  each instance's `GET /v1/views` or its `view_version{view}` /
+  `view_modified_microseconds{view}` gauges; `view_last_reload_timestamp_seconds`
+  is the last check that changed a view.
+- **A new model** (a restart on the new folder) rebuilds every view over it
+  from the store; ids it now has (kept in the store) count from then on.
 
-Each pod reads its own folder: the source of truth for the views lives
-outside the pods (object storage, a ConfigMap, a volume), and every pod
-pulls it. A new pod gets the views at start; every pod converges within
-`reload_interval` of its copy changing.
+**Running it.**
 
-**Small lists: a ConfigMap.** A ConfigMap holds at most 1 MiB, about 100k
-ids over all its files. Mount it as the folder: its keys are the file names.
-Kubernetes updates a mounted ConfigMap by writing a new directory and
-swapping a symlink, which the server follows; the change reaches the pods
-within about a minute, plus `reload_interval`. Don't mount it with
-`subPath`: those files never update.
-
-```yaml
-# kubectl create configmap views --from-file=views/ \
-#   --dry-run=client -o yaml | kubectl apply -f -      (to create or update it)
-spec:
-  containers:
-    - name: server
-      env:
-        - {name: SIMILARIPY_VIEWS__PATH, value: /views}
-      volumeMounts:
-        - {name: views, mountPath: /views, readOnly: true}
-  volumes:
-    - name: views
-      configMap: {name: views}
-```
-
-**Large lists: a sidecar from object storage.** A pipeline writes the view
-files to a bucket prefix; in each pod, an init container copies them into a
-shared `emptyDir` before the server starts (it reads the folder at start),
-and a sidecar keeps the copy in sync: it downloads into a dot-directory the
-server ignores, renames each changed file into place, and deletes the files
-gone from the bucket:
-
-```yaml
-spec:
-  initContainers:
-    - name: views-init
-      image: amazon/aws-cli
-      command: [sh, -c, "aws s3 sync s3://my-bucket/views/ /views/"]
-      volumeMounts: [{name: views, mountPath: /views}]
-  containers:
-    - name: server
-      env:
-        - {name: SIMILARIPY_VIEWS__PATH, value: /views}
-      volumeMounts: [{name: views, mountPath: /views, readOnly: true}]
-    - name: views-sync
-      image: amazon/aws-cli
-      command:
-        - sh
-        - -c
-        - |
-          while true; do
-            sleep 300
-            aws s3 sync s3://my-bucket/views/ /views/.next/ --delete || continue
-            for f in /views/.next/*; do
-              b=$(basename "$f")
-              [ "$(md5sum < "$f")" = "$(md5sum < "/views/$b" 2>/dev/null)" ] ||
-                { cp "$f" "/views/.$b.tmp" && mv "/views/.$b.tmp" "/views/$b"; }
-            done
-            for f in /views/*; do
-              [ -e "/views/.next/$(basename "$f")" ] || rm -f "$f"
-            done
-          done
-      volumeMounts: [{name: views, mountPath: /views}]
-  volumes:
-    - {name: views, emptyDir: {}}
-```
-
-Unchanged files keep their inode (the checksum skips them), so only the
-changed views are rebuilt. The bucket is the source of truth: a rescheduled pod
-starts from it, never from another pod.
-
-Cost (Yambda 500M, one thread): a request without a view pays nothing; a
-broad view (90% of the items) about +3% CPU per request; a narrow one (10%)
-+10-14% at `k` 100 and +3% at `k` 2000, as more candidates are checked
-against it. Two names in `views` (two masks) cost what one view
-costs; three or more masks pay a test per mask for each candidate (+15-50%
-per request vs the same rules as one view): for a combination served often,
-write it as one view.
-
-### View folder format (stable in 1.0)
-
-The contract between the server and anything that writes views (a pipeline,
-a sync sidecar, a later `write_view` helper). Within 1.x a server reads
-every folder valid by these rules the same way; new settings come only
-through the reserved `NAME.meta.json`.
-
-**Folder.** `views.path`: only its direct entries count. Regular files and
-symlinks to them are read (a dangling symlink = absent); sub-directories,
-names starting with `.`, names that aren't UTF-8 and names with another
-suffix are ignored.
-
-**File names.** `NAME.include.txt`, `NAME.exclude.txt`, `NAME.meta.json`,
-with `NAME` 1-64 characters of `a-z 0-9 _ -`. A file with one of these
-suffixes and any other `NAME` is skipped (logged once). A view exists while
-at least one of its files does.
-
-| File | Meaning |
-|------|---------|
-| `NAME.include.txt` | The items the view allows; absent = every item. Empty = no item. |
-| `NAME.exclude.txt` | Items the view never returns, applied after `include`; absent or empty = none. |
-| `NAME.meta.json` | Reserved for view settings of a later server. A 1.0 server lists the view with an error and doesn't serve it (whatever the content), so an older server never ignores settings it can't apply. |
-
-**Id file syntax** (`include` / `exclude`):
-
-- UTF-8 text, one id per line; lines end with `\n` or `\r\n`, the last one
-  may have no line end; a byte-order mark before the first id is allowed.
-- A line is a decimal integer in the signed 64-bit range (`-` or `+` sign
-  allowed), with optional spaces or tabs around it: the item ids of the
-  model (`SparseKNN(S, ids=...)`, else column indices).
-- Blank lines (empty or only spaces) and comment lines (`#` as the first
-  character after optional spaces) are ignored: e.g. a first line
-  `# in_stock from job inventory-export, snapshot 2026-11-24T10:00Z` says
-  where the file came from. Nothing else is allowed on a line: no comment
-  after an id, no second column, no separators.
-- Order doesn't matter, duplicates are allowed, ids the model doesn't have
-  are ignored (`GET /v1/views` shows how many it knows).
-- Any other line makes the whole file fail to read: the error names the
-  file and line, and the view keeps its previous ids (at start: not served).
-- Written by numpy: `np.savetxt(path, ids, fmt="%d", header="...")` (the
-  header becomes `#` comment lines). The Rust core reads and writes this
-  format (`similaripy_core::serve::view_file`: `read_ids`, `write_ids`
-  with the atomic replace below).
-
-**Writing safely.**
-
-- **Replace a file:** write the new content to a temporary file in the same
-  folder whose name starts with `.` (e.g. `.in_stock.include.txt.tmp`: the
-  scan ignores it), flush it to disk, then rename it over the target. The
-  rename is atomic on one file system, so a scan sees the old file or the
-  new one, never part of one. Never edit a file in place. Swapping a symlink
-  (as a Kubernetes ConfigMap does) is safe too.
-- **Add a view:** write its file(s) the same way. **Remove a view:** delete
-  its files; it goes once they are gone two scans in a row. Deleting one of
-  two files removes that rule the same way.
-- **One view, two files:** two renames; a scan between them sees one new and
-  one old file. Change one rule per write, or accept one scan of mixed state.
-
+- **Order at start:** the writer first, then the views job once, then let
+  the instances take traffic. Name a new view in requests only once every
+  instance has it (a request naming a view an instance doesn't have is a
+  400): compare `version` and `modified`, or wait one interval.
+- **The writer:** one replica, replaced, never rolled (a rolling update runs
+  two writers for a moment, and two writers lose each other's `PATCH`es; on
+  Kubernetes `strategy: Recreate`); its own address reached only by the
+  views job (a network rule), plus `SIMILARIPY_VIEWS_TOKEN`; on a folder,
+  write permission for the image's user. It also serves requests: a test
+  setup is one instance with a write address.
+- **Fast-changing lists:** every change uploads the whole view and every
+  instance downloads it, so keep what changes often short: availability as
+  an exclude view of the items out of stock (a few thousand ids), not an
+  include view of everything in stock (millions). Large lists change rarely,
+  by a whole `PUT`.
+- **Events:** send them in small groups, one `PATCH` per group, not one call
+  per item, and still run a whole `PUT` now and then: an event lost on the
+  way is repaired by the next whole replace.
+- **The views job** should refuse to send a list that shrank a lot; the
+  per-view gauges (`view_allowed{view}`) are the second net.
 
 ## Metrics
 
@@ -705,7 +602,7 @@ at least one of its files does.
 | `truncated_total` | Histories cut to `max_history` |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
 | `view_requests_total{view}` | Requests per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
-| `view_reloads_total` | Store checks that added, rebuilt or removed a view ([Updating views](#updating-views)) |
+| `view_reloads_total` | Store checks that added, rebuilt or removed a view ([How changes reach the instances](#how-changes-reach-the-instances)) |
 | `view_reload_errors_total{view}` | Changes to a view's file that failed to read (it kept its previous state, or isn't served if it had none) |
 | `view_last_reload_timestamp_seconds` | Unix time of the last check that changed a view, 0 = none since start: alert when it gets older than your update period |
 | `view_allowed{view}`, `view_version{view}`, `view_modified_microseconds{view}` | Gauges per served view: the items it lets through, and its state (`version`, `modified` as Unix microseconds: exact, compare it to the writer's) |
