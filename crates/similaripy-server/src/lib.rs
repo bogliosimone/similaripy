@@ -509,14 +509,18 @@ impl App {
                 Fail(Code::UnknownView, e)
             };
             let model = &state.model;
-            // One picture of the views for the request (a pointer load);
-            // on the stack: no allocation for a request with views.
-            let picture = state.table.load();
+            // One picture of the views for the request (a pointer load), only
+            // when it names some (gate window #2: c10 without views +2% CPU
+            // with the load); on the stack: no allocation.
+            let picture;
             let mut extra = [&state.model; MAX_VIEWS];
-            for (slot, name) in extra.iter_mut().zip(views) {
-                match picture.get(name) {
-                    Some(v) => *slot = v.model(),
-                    None => return Err(unknown(name)),
+            if !views.is_empty() {
+                picture = state.table.load();
+                for (slot, name) in extra.iter_mut().zip(views) {
+                    match picture.get(name) {
+                        Some(v) => *slot = v.model(),
+                        None => return Err(unknown(name)),
+                    }
                 }
             }
             let extra = &extra[..views.len()];
