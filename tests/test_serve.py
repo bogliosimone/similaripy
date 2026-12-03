@@ -519,7 +519,7 @@ def test_pickled_views_are_checked():
         (name, kind, 0, modified, bits),
         (name, kind, version, 2**63, bits),  # past year 9999
         (name, kind, version, modified, bits[:-1]),  # one word short
-        (name, kind, version, modified, np.r_[bits, 0]),
+        (name, kind, version, modified, np.r_[bits, np.zeros(1, bits.dtype)]),  # one word long, uint64
     ):
         with pytest.raises(ValueError):
             func(cls, fmt, *parts[:-1], [bad])
