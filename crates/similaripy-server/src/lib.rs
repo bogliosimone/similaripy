@@ -286,14 +286,7 @@ impl App {
                 .build()
                 .map_err(|e| e.to_string())?;
             let threads = cfg.server.threads;
-            let check = views::check(
-                &**store,
-                &cfg.views,
-                &table,
-                &mut sides,
-                &mut reader,
-                threads,
-            );
+            let check = views::check(store, &cfg.views, &table, &mut sides, &mut reader, threads);
             // The views themselves: `describe_views`, after the config.
             for line in rt.block_on(check)?.lines {
                 if !line.starts_with("view ") {
@@ -343,7 +336,7 @@ impl App {
             let held = reader.forget();
             let threads = self.cfg.server.threads;
             let check = views::check(
-                &**store,
+                store,
                 &self.cfg.views,
                 &table,
                 &mut sides,
@@ -381,7 +374,7 @@ impl App {
         let mut sides = (*s.sides).clone();
         let threads = self.cfg.server.threads;
         let r = views::check(
-            &**store,
+            store,
             &self.cfg.views,
             &s.table,
             &mut sides,

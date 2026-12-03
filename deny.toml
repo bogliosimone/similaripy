@@ -17,6 +17,10 @@ allow = [
   "Unicode-3.0",
   # foldhash (petgraph via prost-build: the server's gRPC codegen, build time)
   "Zlib",
+  # the server's S3 views store (object_store aws: rustls, rustls-webpki, aws-lc-rs,
+  # untrusted, webpki-root-certs; LB15)
+  "ISC",
+  "CDLA-Permissive-2.0",
 ]
 
 [bans]

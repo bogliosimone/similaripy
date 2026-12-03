@@ -153,7 +153,7 @@ and meaning: copy it and edit.
 | `timeouts.header_read` | `30` | Seconds a connection has to send a request's headers, and a request its body (JSON: 408; gRPC: `CANCELLED`, `x-error-code` `body_timeout`). Also the idle time after which an HTTP/1.1 keep-alive connection is closed. |
 | `timeouts.drain_delay` | `0` | After SIGTERM: seconds still accepting connections with `/ready` answering 503 ([Shutdown](#shutdown)). |
 | `timeouts.shutdown_grace` | `10` | Then seconds for open requests to finish. |
-| `views.path` | `""` (no views) | The views store: a folder of `NAME.view` files, the server's own ([Views](#views)); must be readable at start. |
+| `views.path` | `""` (no views) | The views store: a folder of `NAME.view` files, or `s3://BUCKET/PREFIX` ([Views on S3](#views-on-s3)); the server's own ([Views](#views)); must list at start. |
 | `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item); the first names are served, the rest listed with an error, never a start error. |
 
@@ -403,6 +403,21 @@ candidate, so a combination that needs more is cheaper precomputed as one
 view (its own files), or sent as the request's `include`. Each name must be
 a view in the folder (else `unknown_view`). The answer echoes them, and
 `view_requests_total{view}` counts each name a request used.
+
+### Views on S3
+
+`views.path = "s3://BUCKET/PREFIX"` keeps the views store under an S3
+prefix, shared by every instance: no shared disk needed. Credentials,
+region and endpoint come from the standard `AWS_*` environment variables:
+access keys, a web identity token (EKS), the ECS container credentials or
+the instance role; `AWS_REGION` = the bucket's region (default
+`us-east-1`); `~/.aws` profiles are not read. An S3-compatible server: `AWS_ENDPOINT` (plus `AWS_ALLOW_HTTP=true`
+for plain HTTP). TLS uses the system's CA certificates.
+
+Each check is one `LIST` per 1000 views and no `GET` when nothing changed:
+a file's size and ETag in the listing say whether it changed; only a
+changed file is read. With the default `views.reload_interval` (10 s),
+one instance makes about 8,600 `LIST` requests a day per 1000 views.
 
 ### Updating views
 

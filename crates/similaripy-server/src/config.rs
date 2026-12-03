@@ -100,7 +100,8 @@ pub struct Timeouts {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Views {
-    /// The views store's folder; "" = no views. Must be readable at start.
+    /// The views store: a folder or `s3://BUCKET/PREFIX` (credentials from
+    /// `AWS_*`); "" = no views. Must list at start.
     pub path: PathBuf,
     /// Seconds between checks of the store: a new view is added, a changed
     /// file (another state: a new file renamed or symlinked in its place)

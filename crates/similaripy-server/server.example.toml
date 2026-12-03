@@ -51,8 +51,9 @@ drain_delay = 0.0
 shutdown_grace = 10.0
 
 [views]
-# The views store ("" = no views; must be readable at start): a folder of
-# NAME.view files, the server's own (written through the view API; NAME: 1-64
+# The views store ("" = no views; must list at start): a folder of NAME.view
+# files, or "s3://BUCKET/PREFIX" (credentials, AWS_REGION and AWS_ENDPOINT from
+# the AWS_* env); the server's own, written through the view API (NAME: 1-64
 # of a-z 0-9 _ -). A request names views in "views": [...], a request without
 # views gets the whole model.
 path = ""

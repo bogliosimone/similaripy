@@ -28,8 +28,9 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
   --limits.max_ids N          reject a score request with more ids; default 10000
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
-  --views.path DIR            the views store: a folder of NAME.view files (the server's own,
-                              written through the view API); default empty (no views).
+  --views.path DIR|URL        the views store: a folder of NAME.view files or s3://BUCKET/PREFIX
+                              (AWS_* env: keys / role, AWS_REGION, AWS_ENDPOINT); the server's
+                              own, written through the view API; default empty (no views).
                               NAME: 1-64 of a-z 0-9 _ -. A request without views: the whole model
   --views.reload_interval S   seconds between checks of the store: new / changed views are
                               served from the next request on, views gone two checks in a row

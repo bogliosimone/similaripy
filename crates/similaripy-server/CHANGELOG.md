@@ -50,7 +50,9 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   same `code` in the `x-error-code` metadata. One stderr line per server
   error.
 - Named views from the views store, `views.path`: a folder of `NAME.view`
-  files, the server's own (one file per view: its kind, `version`,
+  files or an S3 prefix (`s3://BUCKET/PREFIX`, credentials from the `AWS_*`
+  environment: keys, web identity, ECS, instance role; each check one `LIST`
+  per 1000 views, a `GET` only for a changed file), the server's own (one file per view: its kind, `version`,
   `modified` and ids; an internal format, written through the view API; at
   most `views.max_views`, default 1024: the first names served, the rest
   listed with an error). Named per request (up to 8 in `views`, all ANDed),
