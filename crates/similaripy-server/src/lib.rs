@@ -37,8 +37,8 @@ use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
-use similaripy_core::Error;
 use similaripy_core::serve::{MAX_VIEWS, Model, Request, ScoreRequest, Stats, Worker};
+use similaripy_core::{Error, Reason};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub use config::Config;
@@ -539,7 +539,9 @@ impl App {
                         compute,
                     }))
                 }
-                Err(e @ Error::InvalidInput(_)) => Err(Fail(Code::BadWeights, e.to_string())),
+                Err(e @ Error::Request(Reason::Weights, _)) => {
+                    Err(Fail(Code::BadWeights, e.to_string()))
+                }
                 Err(e) => Err(Fail(Code::Internal, e.to_string())),
             }
         })
