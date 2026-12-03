@@ -23,7 +23,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - In the contract, served by later 1.0 changes: `POST /v1/recommend_batch`,
   `/v1/score_batch` and gRPC `RecommendBatch` / `ScoreBatch` (UNIMPLEMENTED
   until then); the view writes on `views.write_addr` (`PUT`, `PATCH`,
-  `DELETE`, `GET /v1/views/{name}`); `GET /v1/views` as a list of records.
+  `DELETE`, `GET /v1/views/{name}`).
   Their error codes (`batch_over_max`, `bad_view_name`, `bad_view_kind`,
   `bad_view_update`, `views_over_max`, `unauthorized`, `write_busy`,
   `store_error`, `not_found`) come with them.
@@ -49,23 +49,25 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata. One stderr line per server
   error.
-- Named views from one folder, `views.path`: `NAME.include.txt` and / or
-  `NAME.exclude.txt`, one id per line, full-line `#` comments (the format is
-  stable within 1.x and lives in the core: `similaripy_core::serve::view_file`
-  reads it and writes it atomically; dot-files and other names ignored,
-  symlinks followed, `NAME.meta.json` reserved, at most `views.max_views`,
-  default 1024). Named per request (up to 8 in `views`, all ANDed), ANDed
-  with the request's include / exclude; a request without `views` uses the
-  whole model (no default view); `GET /v1/views`.
-- Views follow the folder without a restart: it is scanned every
-  `views.reload_interval` seconds (default 10, 0 = off): a new name is
-  added, a changed file rebuilds its view (a rename or a swapped symlink, as
-  in a Kubernetes ConfigMap, counts as a change; unchanged views are
-  shared, not copied), a view whose files are gone two scans in a row is
-  removed. A file that fails to read keeps its view (at start: listed with
-  its error, not served, never a start error). Metrics `view_reloads_total`,
-  `view_reload_errors_total{view}`, `view_last_reload_timestamp_seconds`;
-  `GET /v1/views` shows each file's `modified` time and a view's `error`.
+- Named views from the views store, `views.path`: a folder of `NAME.view`
+  files, the server's own (one file per view: its kind, `version`,
+  `modified` and ids; an internal format, written through the view API; at
+  most `views.max_views`, default 1024: the first names served, the rest
+  listed with an error). Named per request (up to 8 in `views`, all ANDed),
+  ANDed with the request's include / exclude; a request without `views`
+  uses the whole model (no default view). `GET /v1/views`: each view's
+  record (`kind`, `version`, `modified`, `known`, `allowed`) and its last
+  read `error` on this instance.
+- Views follow the store without a restart: it is checked every
+  `views.reload_interval` seconds (default 10, 0 = off) on a thread of its
+  own: a new name is added, a changed file rebuilds its view (unchanged
+  views are shared, not copied), a view whose file is gone two checks in a
+  row is removed. A file that fails to read keeps its view (at start:
+  listed with its error, not served, never a start error); a read error is
+  retried once. Metrics `view_reloads_total`,
+  `view_reload_errors_total{view}`, `view_last_reload_timestamp_seconds`,
+  and per served view `view_allowed`, `view_version`,
+  `view_modified_microseconds`.
 - `model.path` is resolved once at start: a symlink flipped during the load
   can't mix two model versions.
 - `GET /metrics` (Prometheus: `similaripy_server_info{version, model}`,

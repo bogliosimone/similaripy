@@ -153,9 +153,9 @@ and meaning: copy it and edit.
 | `timeouts.header_read` | `30` | Seconds a connection has to send a request's headers, and a request its body (JSON: 408; gRPC: `CANCELLED`, `x-error-code` `body_timeout`). Also the idle time after which an HTTP/1.1 keep-alive connection is closed. |
 | `timeouts.drain_delay` | `0` | After SIGTERM: seconds still accepting connections with `/ready` answering 503 ([Shutdown](#shutdown)). |
 | `timeouts.shutdown_grace` | `10` | Then seconds for open requests to finish. |
-| `views.path` | `""` (no views) | The views' folder ([Views](#views)); must be readable at start. |
-| `views.reload_interval` | `10` | Seconds between scans of the folder (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two scans in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
-| `views.max_views` | `1024` | Views served at most (each holds one bit per item); more are skipped and logged, never a start error. |
+| `views.path` | `""` (no views) | The views store: a folder of `NAME.view` files, the server's own ([Views](#views)); must be readable at start. |
+| `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
+| `views.max_views` | `1024` | Views served at most (each holds one bit per item); the first names are served, the rest listed with an error, never a start error. |
 
 Relative file paths are relative to the server's working directory.
 
@@ -597,9 +597,10 @@ at least one of its files does.
 | `truncated_total` | Histories cut to `max_history` |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
 | `view_requests_total{view}` | Requests per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
-| `view_reloads_total` | Folder scans that added, rebuilt or removed a view ([Updating views](#updating-views)) |
-| `view_reload_errors_total{view}` | Changes to a view's files that failed to read (it kept its previous ids, or isn't served if it had none) |
-| `view_last_reload_timestamp_seconds` | Unix time of the last scan that changed a view, 0 = none since start: alert when it gets older than your update period |
+| `view_reloads_total` | Store checks that added, rebuilt or removed a view ([Updating views](#updating-views)) |
+| `view_reload_errors_total{view}` | Changes to a view's file that failed to read (it kept its previous state, or isn't served if it had none) |
+| `view_last_reload_timestamp_seconds` | Unix time of the last check that changed a view, 0 = none since start: alert when it gets older than your update period |
+| `view_allowed{view}`, `view_version{view}`, `view_modified_microseconds{view}` | Gauges per served view: the items it lets through, and its state (`version`, `modified` as Unix microseconds: exact, compare it to the writer's) |
 | `compute_seconds{endpoint, proto}` | Histogram: the model's compute, per endpoint (`recommend`, `score`) and format (`json`, `grpc`) |
 | `request_seconds{endpoint, proto}` | Histogram: the handler (JSON: parse + compute + serialize) |
 

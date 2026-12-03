@@ -94,21 +94,21 @@ pub struct Timeouts {
     pub shutdown_grace: f64,
 }
 
-/// `[views]`: the folder the named views come from and how often it is
-/// scanned. A view `NAME` = `NAME.include.txt` (the items it allows; absent:
-/// all) and / or `NAME.exclude.txt` (the items it removes), one id per line.
+/// `[views]`: the views store (a folder of `NAME.view` files, the server's
+/// own: written through the view API, read by every instance) and how often
+/// it is checked.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Views {
-    /// The views' folder; "" = no views. Must be readable at start.
+    /// The views store's folder; "" = no views. Must be readable at start.
     pub path: PathBuf,
-    /// Seconds between scans of the folder: a new view is added, a changed
-    /// file (contents, or a renamed / symlinked new file in its place)
-    /// rebuilds its view, a view whose files are gone for two scans in a row
+    /// Seconds between checks of the store: a new view is added, a changed
+    /// file (another state: a new file renamed or symlinked in its place)
+    /// rebuilds its view, a view whose file is gone for two checks in a row
     /// is removed; served from the next request on. 0 = read at start only.
     pub reload_interval: f64,
     /// Views served at most (each holds one bit per model item); names past
-    /// it are skipped and logged, never a start error.
+    /// it (in name order) are listed with an error, never a start error.
     pub max_views: usize,
 }
 

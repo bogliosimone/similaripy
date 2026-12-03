@@ -20,6 +20,8 @@ hyper = { version = "1.12", features = ["client", "http1", "http2", "server"] }
 # server-auto: HTTP/1.1 (JSON) or h2c (gRPC) per connection, by its preface;
 # server-graceful: drain connections on SIGTERM / SIGINT
 hyper-util = { version = "0.1.21", features = ["service", "tokio", "server-auto", "server-graceful", "http1", "http2"] }
+# the views store (design rule 14): `fs` = the folder backend; S3 (`aws`) in B3b
+object_store = { version = "0.14.2", default-features = false, features = ["fs"] }
 prost = "0.14.6"
 # `Reply::body` writes the JSON items directly (H3) with the number formatters
 # serde_json itself uses (same bytes)

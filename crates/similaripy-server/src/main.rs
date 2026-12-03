@@ -28,14 +28,14 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
   --limits.max_ids N          reject a score request with more ids; default 10000
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
-  --views.path DIR            the views' folder; default empty (no views). View NAME =
-                              NAME.include.txt (allows only these ids) and / or
-                              NAME.exclude.txt (never returns them), one id per line;
+  --views.path DIR            the views store: a folder of NAME.view files (the server's own,
+                              written through the view API); default empty (no views).
                               NAME: 1-64 of a-z 0-9 _ -. A request without views: the whole model
-  --views.reload_interval S   seconds between scans of the folder: new / changed views are
-                              served from the next request on, views gone two scans in a row
+  --views.reload_interval S   seconds between checks of the store: new / changed views are
+                              served from the next request on, views gone two checks in a row
                               are removed; 0 = read at start only; default 10
-  --views.max_views N         views served at most (more are skipped, logged); default 1024
+  --views.max_views N         views served at most (the first names; the rest listed with an
+                              error); default 1024
   --timeouts.header_read S    seconds to send a request's headers (and a JSON body: else 408),
                               the first bytes after connecting, HTTP/1.1 keep-alive idle; default 30
   --timeouts.drain_delay S    after SIGTERM / SIGINT: seconds still accepting with /ready 503

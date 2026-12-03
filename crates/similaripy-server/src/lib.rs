@@ -16,7 +16,6 @@
 //! graceful shutdown (`serve`'s `shutdown`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::TcpListener;
@@ -38,6 +37,7 @@ use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
+use similaripy_core::serve::views::ViewTable;
 use similaripy_core::serve::{MAX_VIEWS, Model, Request, ScoreRequest, Stats, Worker};
 use similaripy_core::{Error, Reason};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -47,7 +47,6 @@ use config::{HistoryPolicy, secs};
 pub use metrics::mark_start;
 
 use metrics::{Counter, Endpoint, Proto};
-use views::{View, ViewInfo};
 
 pub mod client;
 pub mod config;
@@ -216,12 +215,14 @@ impl Fail {
     }
 }
 
-/// What is served: the model and its named views (each a `Model::view` of
-/// it: one unit, a model swap installs both). Never changed: replaced whole
-/// by `App::install`; an unchanged view is shared with the next one.
+/// What is served: the model and its named views (the core's table over
+/// it: one unit, a model swap installs both) and each name's side data.
+/// Replaced whole by `App::install` when the model or the set of names
+/// changes; a view change goes through the table (one pointer swap).
 struct Served {
     model: Model,
-    views: BTreeMap<String, Arc<View>>,
+    table: Arc<ViewTable>,
+    sides: Arc<views::Sides>,
 }
 
 /// What every thread shares: the config, the metrics, the serving state.
@@ -239,24 +240,27 @@ pub struct App {
     // 1.1's hot swap nudges idle threads if an old model must be freed.
     state: Mutex<Arc<Served>>,
     version: AtomicU64,
-    /// Held through a whole swap or view scan, never by a serving thread:
-    /// one writer at a time, so a scan rebuilds over the model it then
-    /// installs, never an older one; the state lock is only taken to
-    /// read and to install (a scrape never waits on file reads). Holds what
-    /// the last scan saw of `views.path`.
-    writer: Mutex<views::Seen>,
-    /// View scans (written under `writer`) that added, rebuilt or removed
-    /// a view, the last one (Unix seconds as f64 bits, 0 = none).
+    /// The views store (None: no `views.path`, views in memory only).
+    store: Option<views::Store>,
+    /// Held through a whole swap or check, never by a serving thread: one
+    /// at a time, so a check fills the table it then serves, never an
+    /// older one. Holds what the last check saw of the store.
+    reader: tokio::sync::Mutex<views::Reader>,
+    /// Checks that installed or removed a view, the last one (Unix seconds
+    /// as f64 bits, 0 = none).
     reloads: AtomicU64,
     last_reload: AtomicU64,
-    /// Set by `serve` on shutdown: `/ready` answers 503.
+    /// Set by `serve` on shutdown: `/ready` answers 503, the views thread
+    /// stops.
     draining: AtomicBool,
+    stop: tokio::sync::watch::Sender<bool>,
 }
 
 impl App {
-    /// The app serving `model` with the views of `cfg.views.path` (read here:
-    /// an unreadable folder is an error; a view whose files fail is listed
-    /// unloaded with its error, logged by `describe_views`).
+    /// The app serving `model` with the views in `cfg.views.path` (read
+    /// here: a store that doesn't list is an error; a bad view file is
+    /// listed with its error, logged by `describe_views`). Not from inside
+    /// a tokio runtime: the first check runs on a runtime of its own.
     pub fn new(model: Model, mut cfg: Config) -> Result<Self, String> {
         cfg.model.fill_name();
         cfg.check_timeouts()?;
@@ -269,43 +273,62 @@ impl App {
         let metrics = (0..cfg.server.threads)
             .map(|_| Default::default())
             .collect();
-        let mut seen = views::Seen::default();
-        let views = if cfg.views.path.as_os_str().is_empty() {
-            BTreeMap::new()
-        } else {
-            let none = BTreeMap::new();
+        let store = match cfg.views.path.as_os_str().is_empty() {
+            true => None,
+            false => Some(views::open(&cfg.views.path)?),
+        };
+        let table = Arc::new(ViewTable::new(&model));
+        let mut reader = views::Reader::default();
+        let mut sides = views::Sides::new();
+        if let Some(store) = &store {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
             let threads = cfg.server.threads;
-            let r = views::scan(&model, &cfg.views, &none, &mut seen, true, threads)?;
+            let check = views::check(
+                &**store,
+                &cfg.views,
+                &table,
+                &mut sides,
+                &mut reader,
+                threads,
+            );
             // The views themselves: `describe_views`, after the config.
-            r.map(|r| {
-                for line in r.skipped {
+            for line in rt.block_on(check)?.lines {
+                if !line.starts_with("view ") {
                     eprintln!("similaripy-server: {line}");
                 }
-                r.views
-            })
-            .unwrap_or_default()
-        };
+            }
+        }
         Ok(Self {
-            writer: Mutex::new(seen),
-            reloads: AtomicU64::new(0),
-            last_reload: AtomicU64::new(0),
             n_active: model.n_active(),
+            state: Mutex::new(Arc::new(Served {
+                model,
+                table,
+                sides: Arc::new(sides),
+            })),
             cfg,
             block,
             metrics,
-            state: Mutex::new(Arc::new(Served { model, views })),
             version: AtomicU64::new(0),
+            store,
+            reader: tokio::sync::Mutex::new(reader),
+            reloads: AtomicU64::new(0),
+            last_reload: AtomicU64::new(0),
             draining: AtomicBool::new(false),
+            stop: tokio::sync::watch::channel(false).0,
         })
     }
 
-    /// Serves `model` with the folder's views, every one rebuilt over it (a
-    /// mask is per model), from each thread's next request on (1.1's model
-    /// hot swap calls this). An error leaves the served state as it was.
+    /// Serves `model` with the store's views, every one read again over it
+    /// (a mask is per model), from each thread's next request on (1.1's
+    /// model hot swap calls this); the names' counters are kept. An error
+    /// leaves the served state as it was.
     // ponytail: the workers' block size was resolved from the first model's
     // n_active: another n_active is refused, not re-resolved (1.1's hot swap
     // re-resolves it per worker if models of other sizes must swap).
-    pub fn swap(&self, model: Model) -> Result<(), String> {
+    pub async fn swap(&self, model: Model) -> Result<(), String> {
         if model.n_active() != self.n_active {
             return Err(format!(
                 "n_active {} != {} at start: restart to serve it",
@@ -313,65 +336,78 @@ impl App {
                 self.n_active
             ));
         }
-        let mut seen = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let old = self.state();
-        let views = if self.cfg.views.path.as_os_str().is_empty() {
-            BTreeMap::new()
-        } else {
+        let mut reader = self.reader.lock().await;
+        let table = Arc::new(ViewTable::new(&model));
+        let mut sides = (*self.state().sides).clone();
+        if let Some(store) = &self.store {
+            let held = reader.forget();
             let threads = self.cfg.server.threads;
-            let r = views::scan(
-                &model,
+            let check = views::check(
+                &**store,
                 &self.cfg.views,
-                &old.views,
-                &mut seen,
-                false,
+                &table,
+                &mut sides,
+                &mut reader,
                 threads,
-            )?;
-            r.map(|r| r.views).unwrap_or_default()
-        };
-        self.install(Served { model, views });
+            );
+            if let Err(e) = check.await {
+                // The served table still matches what was held.
+                reader.remember(held);
+                return Err(e);
+            }
+        }
+        self.install(Served {
+            model,
+            table,
+            sides: Arc::new(sides),
+        });
         Ok(())
     }
 
-    /// Scans `views.path` over the served model: adds new views, rebuilds
-    /// those whose files changed, removes those gone two scans in a row,
-    /// from each thread's next request on; one whose files fail keeps what
-    /// it served (logged and counted once per change, its `error` in
-    /// `GET /v1/views`); an unreadable folder keeps every view (logged
-    /// once). True if a view was added, rebuilt or removed (a failed read
-    /// alone: false, not counted as a reload).
-    pub fn reload_views(&self) -> bool {
-        let mut seen = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        // Under `writer`: no swap can serve another model before ours lands.
+    /// Checks the store over the served model: installs new and changed
+    /// views, removes those gone two checks in a row, from each thread's
+    /// next request on; one whose file fails keeps what it served (logged
+    /// and counted once per change, its `error` in `GET /v1/views`); a store
+    /// that doesn't list keeps every view (logged once). True if a view was
+    /// installed or removed (a failed read alone: false, not counted as a
+    /// reload).
+    pub async fn reload_views(&self) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let mut reader = self.reader.lock().await;
+        // Under `reader`: no swap can serve another model before ours lands.
         let s = self.state();
+        let mut sides = (*s.sides).clone();
         let threads = self.cfg.server.threads;
-        let r = match views::scan(
-            &s.model,
+        let r = views::check(
+            &**store,
             &self.cfg.views,
-            &s.views,
-            &mut seen,
-            true,
+            &s.table,
+            &mut sides,
+            &mut reader,
             threads,
-        ) {
+        )
+        .await;
+        let r = match r {
             Ok(r) => {
-                seen.dir_failed = false;
+                reader.failed = false;
                 r
             }
             Err(e) => {
-                if !std::mem::replace(&mut seen.dir_failed, true) {
+                if !std::mem::replace(&mut reader.failed, true) {
                     eprintln!("similaripy-server: reload: {e} (keeping every view)");
                 }
-                None
+                return false;
             }
         };
-        let Some(r) = r else {
-            return false;
-        };
-        let lines: Vec<String> = r.skipped.into_iter().chain(r.lines).collect();
-        self.install(Served {
-            model: s.model.view(None, None),
-            views: r.views,
-        });
+        if !sides.keys().eq(s.sides.keys()) {
+            self.install(Served {
+                model: s.model.view(None, None),
+                table: s.table.clone(),
+                sides: Arc::new(sides),
+            });
+        }
         if r.changed {
             let now = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -379,7 +415,7 @@ impl App {
             self.last_reload.store(now.as_secs_f64().to_bits(), Relaxed);
             self.reloads.fetch_add(1, Relaxed);
         }
-        for line in lines {
+        for line in r.lines {
             eprintln!("similaripy-server: reload: {line}");
         }
         r.changed
@@ -405,7 +441,7 @@ impl App {
     /// The start-up log's view lines (none without views).
     pub fn describe_views(&self) -> Vec<String> {
         let s = self.state();
-        views::describe(&s.views, s.model.n_items())
+        views::describe(&s.table, &s.sides, s.model.n_items())
     }
 
     /// The column block size every worker resolved (`Worker::new` with the
@@ -463,22 +499,24 @@ impl App {
                 ..
             } = l;
             // A name not in the folder, or a view that failed to load.
-            let unknown = |name: &str, v: Option<&View>| {
+            // A name not in the table: never loaded (its error) or unknown.
+            let unknown = |name: &str| {
                 m.bad_request();
-                let e = match v.and_then(|v| v.info.error.as_deref()) {
+                let e = match state.sides.get(name).and_then(|s| s.error()) {
                     Some(e) => format!("view {name:?} is not loaded: {e}"),
                     None => format!("unknown view {name:?} (GET /v1/views lists them)"),
                 };
                 Fail(Code::UnknownView, e)
             };
             let model = &state.model;
-            // On the stack: no allocation for a request with views.
+            // One picture of the views for the request (a pointer load);
+            // on the stack: no allocation for a request with views.
+            let picture = state.table.load();
             let mut extra = [&state.model; MAX_VIEWS];
             for (slot, name) in extra.iter_mut().zip(views) {
-                let v = state.views.get(name);
-                match v.and_then(|v| v.model.as_ref()) {
-                    Some(model) => *slot = model,
-                    None => return Err(unknown(name, v.map(|v| &**v))),
+                match picture.get(name) {
+                    Some(v) => *slot = v.model(),
+                    None => return Err(unknown(name)),
                 }
             }
             let extra = &extra[..views.len()];
@@ -535,8 +573,12 @@ impl App {
             match r {
                 Ok(()) => {
                     let t = THREAD.get();
+                    // ponytail: a view put before the check installs its
+                    // name's side data is not counted (one check's window).
                     for name in views {
-                        state.views[name].served[t].add();
+                        if let Some(s) = state.sides.get(name) {
+                            s.served[t].add();
+                        }
                     }
                     Ok(encode(&Answer {
                         ids,
@@ -1393,19 +1435,10 @@ async fn config(State(app): State<Arc<App>>) -> Response {
     json(StatusCode::OK, &app.cfg)
 }
 
-/// `GET /v1/views`: the model's items, and per view what it allows and its
-/// files' known ids.
+/// `GET /v1/views`: every view's record and its last read error, by name.
 async fn views(State(app): State<Arc<App>>) -> Response {
-    #[derive(Serialize)]
-    struct Views<'a> {
-        items: usize,
-        views: BTreeMap<&'a str, &'a ViewInfo>,
-    }
     let s = app.state();
-    let body = Views {
-        items: s.model.n_items(),
-        views: s.views.iter().map(|(k, v)| (k.as_str(), &v.info)).collect(),
-    };
+    let body = serde_json::json!({ "views": views::entries(&s.table, &s.sides) });
     json(StatusCode::OK, &body)
 }
 
@@ -1418,10 +1451,22 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
         block: app.block,
         items: s.model.n_items(),
         active_items: s.model.n_active(),
-        views: (s.views.iter())
-            .map(|(k, v)| {
-                let served = v.served.iter().map(Counter::get).sum();
-                (k.as_str(), served, v.errors.load(Relaxed))
+        views: views::entries(&s.table, &s.sides)
+            .into_iter()
+            .map(|e| {
+                let side = s.sides.get(&e.name);
+                let requests = side.map_or(0, |v| v.served.iter().map(Counter::get).sum());
+                let errors = side.map_or(0, |v| v.errors.load(Relaxed));
+                let state = s.table.load().get(&e.name).map(|v| {
+                    let r = v.record(&e.name);
+                    [r.allowed as u64, r.version, r.modified.micros()]
+                });
+                metrics::ViewLine {
+                    name: e.name,
+                    requests,
+                    errors,
+                    state,
+                }
             })
             .collect(),
         view_reloads: app.reloads.load(Relaxed),
@@ -1574,16 +1619,21 @@ pub fn serve(
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let every = app.cfg.views.reload_interval;
+    if every > 0.0 && app.store.is_some() {
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("similaripy-views".into())
+            .spawn(move || views_thread(app, secs(every)))?;
+    }
     let result = rt.block_on(async {
-        let every = app.cfg.views.reload_interval;
-        if every > 0.0 && !app.cfg.views.path.as_os_str().is_empty() {
-            tokio::spawn(reload_views(app.clone(), secs(every)));
-        }
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let mut next = 0;
         let open = Arc::new(Semaphore::new(app.cfg.limits.max_connections));
-        accept(&listener, &threads, &open, &mut next, shutdown).await?;
+        let accepted = accept(&listener, &threads, &open, &mut next, shutdown).await;
+        app.stop.send_replace(true);
+        accepted?;
         app.draining.store(true, Relaxed);
         let drain = secs(app.cfg.timeouts.drain_delay);
         eprintln!(
@@ -1613,22 +1663,41 @@ pub fn serve(
             _ => Err(io::Error::other("a server thread panicked at shutdown")),
         }
     });
-    // Not waiting for a view reload stuck on a slow file system.
     rt.shutdown_background();
     result
 }
 
-/// Scans `views.path` every `every` and reloads the views on a change, on
-/// the acceptor's runtime (never a serving thread); the stat and
-/// reads in a blocking task. Ends with the runtime.
-async fn reload_views(app: Arc<App>, every: Duration) {
-    let mut tick = tokio::time::interval(every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tick.tick().await;
-        let app = app.clone();
-        let _ = tokio::task::spawn_blocking(move || app.reload_views()).await;
-    }
+/// The views thread (LB8): checks the store every `every` on its own
+/// runtime, never on the acceptor or a serving thread, until `serve` shuts
+/// down; not joined (a check stuck on a slow store doesn't hold the exit).
+fn views_thread(app: Arc<App>, every: Duration) {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        eprintln!("similaripy-server: views thread: no runtime: views not checked");
+        return;
+    };
+    let mut stop = app.stop.subscribe();
+    rt.block_on(async {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // the first tick is now: read at start already
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = stop.wait_for(|s| *s) => return,
+            }
+            // A task: a panicking check is logged, the next one still runs.
+            let app = app.clone();
+            if tokio::spawn(async move { app.reload_views().await })
+                .await
+                .is_err()
+            {
+                eprintln!("similaripy-server: views thread: a check panicked");
+            }
+        }
+    });
 }
 
 /// A connection for a server thread, with its slot of `limits.max_connections`.

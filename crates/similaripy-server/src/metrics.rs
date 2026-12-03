@@ -124,6 +124,15 @@ pub fn mark_start() {
     LazyLock::force(&START);
 }
 
+/// A view's series: requests over every thread, failed reads, and (served
+/// views only) allowed items, `version`, `modified` in microseconds.
+pub struct ViewLine {
+    pub name: String,
+    pub requests: u64,
+    pub errors: u64,
+    pub state: Option<[u64; 3]>,
+}
+
 /// Fixed facts about the server, as gauges, and the requests per view.
 pub struct Info<'a> {
     pub version: &'a str,
@@ -133,11 +142,10 @@ pub struct Info<'a> {
     pub block: usize,
     pub items: usize,
     pub active_items: usize,
-    /// (name, requests over every thread, failed reads); names need no
-    /// escaping (`view_file::valid_name`).
-    pub views: Vec<(&'a str, u64, u64)>,
-    /// View scans that added, rebuilt or removed a view and the last one (Unix
-    /// seconds, 0 = none).
+    /// Per view; names need no escaping (`view_file::valid_name`).
+    pub views: Vec<ViewLine>,
+    /// View checks that added, rebuilt or removed a view and the last one
+    /// (Unix seconds, 0 = none).
     pub view_reloads: u64,
     pub last_view_reload: f64,
 }
@@ -256,27 +264,57 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         "counter",
         "Requests per named view: each name in a request's `views`.",
     );
-    for (name, v, _) in &info.views {
+    for v in &info.views {
         let _ = writeln!(
             o,
-            "similaripy_server_view_requests_total{{view=\"{name}\"}} {v}"
+            "similaripy_server_view_requests_total{{view=\"{}\"}} {}",
+            v.name, v.requests
         );
     }
-    let help =
-        "View scans that added, rebuilt or removed a view (views.path, views.reload_interval).";
+    let help = "Views store checks that added, rebuilt or removed a view (views.path, views.reload_interval).";
     head(&mut o, "view_reloads_total", "counter", help);
     let _ = writeln!(
         o,
         "similaripy_server_view_reloads_total {}",
         info.view_reloads
     );
-    let help = "Changes per view whose files failed to read (the view kept its previous ids, or is not served if it had none).";
+    let help = "Changes per view whose file failed to read (the view kept its previous state, or is not served if it had none).";
     head(&mut o, "view_reload_errors_total", "counter", help);
-    for (name, _, e) in &info.views {
+    for v in &info.views {
         let _ = writeln!(
             o,
-            "similaripy_server_view_reload_errors_total{{view=\"{name}\"}} {e}"
+            "similaripy_server_view_reload_errors_total{{view=\"{}\"}} {}",
+            v.name, v.errors
         );
+    }
+    let gauges = [
+        (
+            "view_allowed",
+            "Items a served view lets through (of those that can be recommended).",
+            0,
+        ),
+        (
+            "view_version",
+            "A served view's version: 1 when created, + 1 per change; with view_modified_microseconds, names its state.",
+            1,
+        ),
+        (
+            "view_modified_microseconds",
+            "A served view's modified time, Unix microseconds on the writer's clock (not seconds: exact as a float64, compare it equal).",
+            2,
+        ),
+    ];
+    for (name, help, i) in gauges {
+        head(&mut o, name, "gauge", help);
+        for v in &info.views {
+            if let Some(s) = v.state {
+                let _ = writeln!(
+                    o,
+                    "similaripy_server_{name}{{view=\"{}\"}} {}",
+                    v.name, s[i]
+                );
+            }
+        }
     }
     let help = "Unix time of the last view reload that rebuilt a view, 0 = none since start.";
     head(&mut o, "view_last_reload_timestamp_seconds", "gauge", help);

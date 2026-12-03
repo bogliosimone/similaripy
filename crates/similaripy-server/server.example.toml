@@ -51,16 +51,15 @@ drain_delay = 0.0
 shutdown_grace = 10.0
 
 [views]
-# The views' folder ("" = no views; must be readable at start). A view NAME
-# (1-64 of a-z 0-9 _ -) = NAME.include.txt (allows only these ids) and / or
-# NAME.exclude.txt (never returns them), one id per line; a request picks it
-# with "view": "NAME", a request without view gets the whole model. Dot-files
-# and other names are ignored; symlinks are followed (a mounted ConfigMap).
+# The views store ("" = no views; must be readable at start): a folder of
+# NAME.view files, the server's own (written through the view API; NAME: 1-64
+# of a-z 0-9 _ -). A request names views in "views": [...], a request without
+# views gets the whole model.
 path = ""
-# Seconds between scans of the folder (0 = read at start only, else at least
+# Seconds between checks of the store (0 = read at start only, else at least
 # 0.1): new and changed views are served from the next request on, a view
-# whose files are gone two scans in a row is removed.
+# whose file is gone two checks in a row is removed.
 reload_interval = 10.0
-# Views served at most (each holds one bit per model item); more are skipped
-# and logged.
+# Views served at most (each holds one bit per model item); the first names
+# are served, the rest listed with an error.
 max_views = 1024
