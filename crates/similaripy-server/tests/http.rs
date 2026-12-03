@@ -21,6 +21,8 @@ use axum::routing::get;
 use bytes::Bytes;
 use serde::Deserialize;
 use similaripy_core::CsrView;
+use similaripy_core::serve::view_file::ViewFile;
+use similaripy_core::serve::views::{Kind, Modified};
 use similaripy_core::serve::{BlockSize, ItemOrder, Model, Request, recommend, score};
 use similaripy_server::client::{connect, metric, send, send_with};
 use similaripy_server::config::HistoryPolicy;
@@ -941,31 +943,8 @@ fn same_request_same_bytes() {
     });
 }
 
-/// An id file in the temp dir (one id per line), removed on drop.
-struct IdFile(std::path::PathBuf);
-
-impl Drop for IdFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-fn id_file(name: &str, text: &str) -> IdFile {
-    // Tests run in parallel: a name per call.
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let p = std::env::temp_dir().join(format!("similaripy-http-{pid}-{n}-{name}.txt"));
-    std::fs::write(&p, text).unwrap();
-    IdFile(p)
-}
-
-fn lines(ids: impl IntoIterator<Item = i64>) -> String {
-    ids.into_iter().map(|i| format!("{i}\n")).collect()
-}
-
-/// A views folder (`views.path`) in the temp dir, removed on drop.
+/// A views folder (`views.path`) in the temp dir, removed on drop: one
+/// `NAME.view` file per view, as the writer (B4) will leave them.
 struct ViewsDir(std::path::PathBuf);
 
 impl Drop for ViewsDir {
@@ -990,49 +969,84 @@ impl ViewsDir {
         self.0.join(file)
     }
 
-    fn write(&self, file: &str, text: &str) {
-        std::fs::write(self.path(file), text).unwrap();
+    /// Any bytes as `file`, written in place.
+    fn write(&self, file: &str, bytes: impl AsRef<[u8]>) {
+        std::fs::write(self.path(file), bytes).unwrap();
     }
 
-    fn remove(&self, file: &str) {
-        std::fs::remove_file(self.path(file)).unwrap();
+    /// View `name` = `ids`, a new state (version + 1, a later `modified`),
+    /// as the writer does it: a temp file renamed over the old one.
+    fn put(&self, name: &str, kind: Kind, ids: &[i64]) -> ViewFile {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static VERSION: AtomicU64 = AtomicU64::new(1);
+        let version = VERSION.fetch_add(1, Ordering::Relaxed);
+        let f = ViewFile {
+            kind,
+            version,
+            modified: Modified::from_micros(1_764_000_000_000_000 + version).unwrap(),
+            ids: ids.to_vec(),
+        };
+        let tmp = format!(".{name}.view.tmp");
+        self.write(&tmp, f.encode());
+        std::fs::rename(self.path(&tmp), self.path(&format!("{name}.view"))).unwrap();
+        f
+    }
+
+    fn read(&self, name: &str) -> ViewFile {
+        ViewFile::decode(&std::fs::read(self.path(&format!("{name}.view"))).unwrap()).unwrap()
+    }
+
+    fn remove(&self, name: &str) {
+        std::fs::remove_file(self.path(&format!("{name}.view"))).unwrap();
     }
 }
 
-/// `even`'s include file and `head`'s exclude file in `views_config`.
-const EVEN_FILE: &str = "even.include.txt";
-const HEAD_FILE: &str = "head.exclude.txt";
+fn even_items() -> Vec<i64> {
+    (0..N as i64).step_by(2).map(|i| 1000 + 7 * i).collect()
+}
 
-/// Views over `model()` in a folder: `even` = even items (+ two ids it
-/// doesn't have), `head` = all but the first 10, `both` = even minus the
-/// first 10 (copies of the two files: a file backs one view).
+fn odd_items() -> Vec<i64> {
+    (1..N as i64).step_by(2).map(|i| 1000 + 7 * i).collect()
+}
+
+/// Views over `model()` in a folder: `even` = include the even items (+ two
+/// ids the model doesn't have, a duplicate), `head` = exclude the first 10.
 fn views_config(threads: usize) -> (Config, ViewsDir) {
-    let even = format!(
-        "{}5\n\n 6 \n",
-        lines((0..N as i64).step_by(2).map(|i| 1000 + 7 * i))
-    );
-    let head = lines((0..10).map(|i| 1000 + 7 * i));
     let d = ViewsDir::new();
-    d.write(EVEN_FILE, &even);
-    d.write(HEAD_FILE, &head);
-    d.write("both.include.txt", &even);
-    d.write("both.exclude.txt", &head);
+    let mut even = even_items();
+    even.extend([5, 6, 1000]);
+    d.put("even", Kind::Include, &even);
+    d.put(
+        "head",
+        Kind::Exclude,
+        &(0..10).map(|i| 1000 + 7 * i).collect::<Vec<_>>(),
+    );
     let mut c = config(threads);
     c.views.path = d.0.clone();
     (c, d)
 }
 
-/// The core view `name` stands for: its files in `d` ("" = the whole model).
+/// The core view `name` stands for: its file in `d` ("" = the whole model).
 fn core_view(m: &Model, name: &str, d: &ViewsDir) -> Model {
-    let ids = |rule: &str| {
-        let p = d.path(&format!("{name}.{rule}.txt"));
-        (!name.is_empty() && p.exists()).then(|| read_ids(&p))
-    };
-    m.view(ids("include").as_deref(), ids("exclude").as_deref())
+    if name.is_empty() {
+        return m.view(None, None);
+    }
+    let f = d.read(name);
+    match f.kind {
+        Kind::Include => m.view(Some(&f.ids), None),
+        Kind::Exclude => m.view(None, Some(&f.ids)),
+    }
 }
 
-fn read_ids(p: &std::path::Path) -> Vec<i64> {
-    similaripy_core::serve::view_file::read_ids(p).unwrap()
+/// Requests' `views` in the tests: none, one, both.
+const VIEW_SETS: [&[&str]; 4] = [&[], &["even"], &["head"], &["even", "head"]];
+
+/// What a request naming `names` answers from: the first view's core model
+/// (or the whole model), the others as `Request::views`.
+fn core_views(m: &Model, names: &[&str], d: &ViewsDir) -> (Model, Vec<Model>) {
+    let first = core_view(m, names.first().copied().unwrap_or(""), d);
+    let rest = names.iter().skip(1).map(|n| core_view(m, n, d)).collect();
+    (first, rest)
 }
 
 #[test]
@@ -1049,21 +1063,23 @@ fn view_answers_equal_core_view_and_and_with_include_exclude() {
             let include: Option<Vec<i64>> =
                 (case % 3 == 1).then(|| (0..30).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
             let exclude: Option<Vec<i64>> =
-                (case % 4 == 2).then(|| (0..8).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
-            let name = ["", "even", "head", "both"][case % 4];
-            let views: Vec<&str> = [name].into_iter().filter(|n| !n.is_empty()).collect();
+                (case % 5 == 2).then(|| (0..8).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
+            let views = VIEW_SETS[case % 4];
             let k = 1 + rng.below(50);
             let body = serde_json::json!({
                 "history": ids, "k": k, "include": include, "exclude": exclude, "views": views,
             })
             .to_string();
+            let (base, rest) = core_views(&reference, views, &files);
+            let rest: Vec<&Model> = rest.iter().collect();
             let want = python(
-                &core_view(&reference, name, &files),
+                &base,
                 &Request {
                     ids: &ids,
                     k,
                     include: include.as_deref(),
                     exclude: exclude.as_deref(),
+                    views: &rest,
                     ..Default::default()
                 },
             );
@@ -1090,15 +1106,15 @@ fn views_are_anded() {
     let addr = start(cfg, false);
     let reference = model();
     let mut rng = Rng(11);
-    let names = ["even", "head", "both"];
-    let (mut want_served, mut json_ok) = ([0.0; 3], 0);
+    let names = ["even", "head"];
+    let (mut want_served, mut json_ok) = ([0.0; 2], 0);
     block_on(async {
         let mut c = grpc(addr).await;
         for case in 0..200 {
             let len = 1 + rng.below(20);
             let ids: Vec<i64> = (0..len).map(|_| 1000 + rng.below(N) as i64 * 7).collect();
             let views: Vec<String> = (0..case % 5)
-                .map(|_| names[rng.below(3)].to_string())
+                .map(|_| names[rng.below(2)].to_string())
                 .collect();
             let k = 1 + rng.below(50);
             let body = serde_json::json!({ "history": ids, "k": k, "views": views }).to_string();
@@ -1185,39 +1201,44 @@ fn views_are_anded() {
     });
 }
 
+/// `GET /v1/views`: `{"views": [records]}`, by name (the contract's shape).
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
-struct Views {
-    items: usize,
-    views: std::collections::BTreeMap<String, ViewInfo>,
+struct ViewList {
+    views: Vec<ViewRecord>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct ViewInfo {
+struct ViewRecord {
+    name: String,
+    kind: Option<String>,
+    version: Option<u64>,
+    modified: Option<String>,
+    known: Option<usize>,
     allowed: Option<usize>,
-    include: Option<FileInfo>,
-    exclude: Option<FileInfo>,
     error: Option<String>,
 }
 
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct FileInfo {
-    file: String,
-    ids: usize,
-    known: usize,
-    modified: Option<f64>,
+/// The listing by name (checked sorted).
+async fn views_listing(addr: SocketAddr) -> std::collections::BTreeMap<String, ViewRecord> {
+    let v: ViewList = serde_json::from_str(&get_text(addr, "/v1/views").await).unwrap();
+    let names: Vec<&String> = v.views.iter().map(|r| &r.name).collect();
+    assert!(names.is_sorted(), "{names:?}");
+    v.views.into_iter().map(|r| (r.name.clone(), r)).collect()
 }
 
-/// `p`'s mtime as `GET /v1/views` shows it.
-fn mtime(p: &std::path::Path) -> Option<f64> {
-    let t = std::fs::metadata(p).unwrap().modified().unwrap();
-    Some(
-        t.duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64(),
-    )
+/// The record of view `name` loaded from `f`, with these counts.
+fn record(name: &str, f: &ViewFile, known: usize, allowed: usize) -> ViewRecord {
+    ViewRecord {
+        name: name.into(),
+        kind: Some(f.kind.as_str().into()),
+        version: Some(f.version),
+        modified: Some(f.modified.to_string()),
+        known: Some(known),
+        allowed: Some(allowed),
+        error: None,
+    }
 }
 
 #[test]
@@ -1306,40 +1327,33 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         assert_eq!(metric(&m, even), Some(2.0), "{m}");
         let head = "similaripy_server_view_requests_total{view=\"head\"}";
         assert_eq!(metric(&m, head), Some(0.0));
-        // The listing.
-        let v: Views = serde_json::from_str(&get_text(addr, "/v1/views").await).unwrap();
-        assert_eq!(v.items, N);
-        assert_eq!(v.views.keys().collect::<Vec<_>>(), ["both", "even", "head"]);
-        let file = |f: &str, ids, known| FileInfo {
-            file: files.path(f).display().to_string(),
-            ids,
-            known,
-            modified: mtime(&files.path(f)),
-        };
-        let even = &v.views["even"];
-        assert_eq!(even.allowed, Some(N / 2));
-        assert_eq!(even.include, Some(file(EVEN_FILE, N / 2 + 2, N / 2)));
-        assert_eq!(even.exclude, None);
-        assert_eq!(v.views["head"].allowed, Some(N - 10));
-        assert_eq!(v.views["head"].exclude, Some(file(HEAD_FILE, 10, 10)));
-        assert_eq!(v.views["both"].allowed, Some(N / 2 - 5));
-        assert!(v.views.values().all(|v| v.error.is_none()));
+        // A served view's state as gauges.
+        let gauge =
+            |g: &str, v: &str| metric(&m, &format!("similaripy_server_{g}{{view=\"{v}\"}}"));
+        let f = files.read("even");
+        assert_eq!(gauge("view_allowed", "even"), Some((N / 2) as f64), "{m}");
+        assert_eq!(gauge("view_version", "even"), Some(f.version as f64));
+        assert_eq!(
+            gauge("view_modified_microseconds", "even"),
+            Some(f.modified.micros() as f64)
+        );
+        assert_eq!(gauge("view_allowed", "head"), Some((N - 10) as f64));
+        // The listing: the records (even: two ids the model doesn't have,
+        // one duplicate).
+        let v = views_listing(addr).await;
+        assert_eq!(v.keys().collect::<Vec<_>>(), ["even", "head"]);
+        assert_eq!(v["even"], record("even", &files.read("even"), N / 2, N / 2));
+        assert_eq!(v["head"], record("head", &files.read("head"), 10, N - 10));
     });
 }
 
 #[test]
 fn swap_serves_new_views_from_the_next_request() {
     let (mut cfg, files) = views_config(2);
-    // No poller: this tests `swap` alone (a tick could reload the rewritten
-    // file first: flaky in CI before).
+    // No checks on a timer: this tests `swap` alone.
     cfg.views.reload_interval = 0.0;
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
     let app = Arc::new(App::new(model(), cfg).unwrap());
-    let r = router(app.clone());
-    let served = app.clone();
-    std::thread::spawn(move || serve(listener, served, r, std::future::pending()));
-    let body = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["even"]}"#;
+    let addr = start_app(&app);
     let head = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["head"]}"#;
     let q = Request {
         ids: &[1000, 1014, 1021],
@@ -1347,43 +1361,41 @@ fn swap_serves_new_views_from_the_next_request() {
         ..Default::default()
     };
     block_on(async {
-        let before = ask_json(addr, body).await;
-        assert!(before.0.iter().all(|id| (id - 1000) / 7 % 2 == 0));
-        // The file now holds the odd items: served only after the swap.
-        files.write(EVEN_FILE, &odd_items());
-        assert_eq!(ask_json(addr, body).await, before);
+        let before = ask_json(addr, EVEN).await;
+        assert!(all_of(&before.0, 0));
+        // The file now holds the odd items: served only after the swap
+        // (which reads every file again).
+        files.put("even", Kind::Include, &odd_items());
+        assert_eq!(ask_json(addr, EVEN).await, before);
         let even = "similaripy_server_view_requests_total{view=\"even\"}";
         assert_eq!(metric(&get_text(addr, "/metrics").await, even), Some(2.0));
         // Another model: every view rebuilt over it, `head` (unchanged
-        // files) too: a mask is per model, never shared across a swap.
+        // file) too: a mask is per model, never shared across a swap.
         let other = model_times(3.0);
-        app.swap(model_times(3.0)).unwrap();
+        app.swap(model_times(3.0)).await.unwrap();
         let want = python(&core_view(&other, "head", &files), &q);
         assert_eq!(ask_json(addr, head).await, want);
         // Counters survive the swap.
         assert_eq!(metric(&get_text(addr, "/metrics").await, even), Some(2.0));
         // Both threads (round-robin per connection) take the new state.
         for _ in 0..4 {
-            let after = ask_json(addr, body).await;
-            assert!(!after.0.is_empty());
-            assert!(
-                after.0.iter().all(|id| (id - 1000) / 7 % 2 == 1),
-                "{after:?}"
-            );
+            let after = ask_json(addr, EVEN).await;
+            assert!(all_of(&after.0, 1), "{after:?}");
         }
         // A broken file: no mask over the new model to keep, so the view is
         // listed unloaded and a request naming it is a 400; the others serve.
-        files.write(EVEN_FILE, "1007\nx\n");
-        app.swap(model()).unwrap();
-        let (status, h, text) = post_with(addr, body, &[]).await;
+        files.write("even.view", "x\n");
+        app.swap(model()).await.unwrap();
+        let (status, h, text) = post_with(addr, EVEN, &[]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         let e = error_of(&h, &text);
         assert_eq!(e.code, "unknown_view", "{text}");
         assert!(
-            e.message.contains("not loaded") && e.message.contains(":2:"),
+            e.message.contains("not loaded") && e.message.contains("line 1"),
             "{text}"
         );
-        assert_eq!(views_listing(addr).await.views["even"].allowed, None);
+        let v = views_listing(addr).await;
+        assert_eq!((v["even"].allowed, v["even"].kind.as_deref()), (None, None));
         assert_eq!(
             ask_json(addr, head).await,
             python(&core_view(&model(), "head", &files), &q)
@@ -1409,26 +1421,17 @@ fn all_of(ids: &[i64], parity: i64) -> bool {
     !ids.is_empty() && ids.iter().all(|id| (id - 1000) / 7 % 2 == parity)
 }
 
-fn odd_items() -> String {
-    lines((1..N as i64).step_by(2).map(|i| 1000 + 7 * i))
-}
-
-async fn views_listing(addr: SocketAddr) -> Views {
-    serde_json::from_str(&get_text(addr, "/v1/views").await).unwrap()
-}
-
 #[test]
-fn view_reload_serves_a_renamed_file_from_the_next_request() {
+fn view_reload_serves_a_new_file_from_the_next_request() {
     let (mut cfg, files) = views_config(2);
     cfg.views.reload_interval = 0.1;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let addr = start_app(&app);
     block_on(async {
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
-        // Atomic replace: a new file renamed over the old one (new inode).
-        let tmp = id_file("even-new", &odd_items());
-        std::fs::rename(&tmp.0, files.path(EVEN_FILE)).unwrap();
-        // The poller's next tick (100 ms): bounded wait, then every thread.
+        let f = files.put("even", Kind::Include, &odd_items());
+        // The views thread's next check (100 ms): bounded wait, then every
+        // serving thread.
         let t = std::time::Instant::now();
         while !all_of(&ask_json(addr, EVEN).await.0, 1) {
             assert!(t.elapsed() < Duration::from_secs(10), "never reloaded");
@@ -1437,12 +1440,8 @@ fn view_reload_serves_a_renamed_file_from_the_next_request() {
         for _ in 0..4 {
             assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         }
-        let v = views_listing(addr).await;
-        let even = v.views["even"].include.as_ref().unwrap();
-        assert_eq!(
-            (even.ids, even.modified),
-            (N / 2, mtime(&files.path(EVEN_FILE)))
-        );
+        let even = &views_listing(addr).await["even"];
+        assert_eq!((even.version, even.known), (Some(f.version), Some(N / 2)));
         let m = get_text(addr, "/metrics").await;
         assert_eq!(
             metric(&m, "similaripy_server_view_reloads_total"),
@@ -1454,97 +1453,115 @@ fn view_reload_serves_a_renamed_file_from_the_next_request() {
     });
 }
 
+/// A check installs only changed files; a bad file (not the format, cut,
+/// empty) keeps the view's last good state, listed with its error and
+/// counted once per change.
 #[test]
-fn view_reload_only_on_a_change_and_a_broken_file_keeps_its_view() {
-    // No poller (reload_interval 0): `reload_views` called here.
+fn view_reload_only_on_a_change_and_a_bad_file_keeps_its_view() {
+    // No timer (reload_interval 0): `reload_views` called here.
     let (mut cfg, files) = views_config(1);
     cfg.views.reload_interval = 0.0;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let addr = start_app(&app);
+    let errors = |view| format!("similaripy_server_view_reload_errors_total{{view=\"{view}\"}}");
+    let reloads = "similaripy_server_view_reloads_total";
+    let last = "similaripy_server_view_last_reload_timestamp_seconds";
     block_on(async {
-        assert!(!app.reload_views(), "nothing changed");
-        // Edited in place (same inode): mtime / size.
-        files.write(EVEN_FILE, &odd_items());
-        assert!(app.reload_views());
-        assert!(!app.reload_views(), "already read");
+        assert!(!app.reload_views().await, "nothing changed");
+        // Written in place (same inode): its bytes changed.
+        let good = files.put("even", Kind::Include, &odd_items());
+        assert!(app.reload_views().await);
+        assert!(!app.reload_views().await, "already read");
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         // A broken `even` file and an edited `head` file: `even` keeps its
-        // ids, `head` reloads, `both` (its own files) is untouched.
-        files.write(EVEN_FILE, "1007\nx\n");
-        files.write(HEAD_FILE, &lines([1000]));
-        assert!(app.reload_views());
+        // state, `head` reloads.
+        files.write("even.view", "x\n");
+        files.put("head", Kind::Exclude, &[1000]);
+        assert!(app.reload_views().await);
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         let v = views_listing(addr).await;
-        let e = v.views["even"].error.as_deref().unwrap();
-        assert!(e.contains(":2:") && e.contains("\"x\""), "{e}");
-        assert_eq!(v.views["even"].include.as_ref().unwrap().ids, N / 2);
-        assert_eq!(v.views["even"].allowed, Some(N / 2));
-        assert_eq!(
-            (v.views["head"].allowed, &v.views["head"].error),
-            (Some(N - 1), &None)
-        );
-        assert!(v.views["both"].error.is_none());
+        let e = v["even"].error.clone().unwrap();
+        assert!(e.contains("line 1"), "{e}");
+        let kept = ViewRecord {
+            error: Some(e),
+            ..record("even", &good, N / 2, N / 2)
+        };
+        assert_eq!(v["even"], kept);
+        assert_eq!(v["head"], record("head", &files.read("head"), 1, N - 1));
         let m = get_text(addr, "/metrics").await;
-        let errors =
-            |view| format!("similaripy_server_view_reload_errors_total{{view=\"{view}\"}}");
         assert_eq!(metric(&m, &errors("even")), Some(1.0), "{m}");
         assert_eq!(metric(&m, &errors("head")), Some(0.0), "{m}");
-        let reloads = "similaripy_server_view_reloads_total";
         assert_eq!(metric(&m, reloads), Some(2.0), "{m}");
-        // Another view's change: the broken file is not counted again.
-        files.write(HEAD_FILE, &lines([1000, 1007]));
-        assert!(app.reload_views());
+        // Unchanged bad file: not read or counted again.
+        assert!(!app.reload_views().await);
+        files.put("head", Kind::Exclude, &[1000, 1007]);
+        assert!(app.reload_views().await);
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &errors("even")), Some(1.0), "{m}");
         assert_eq!(metric(&m, reloads), Some(3.0), "{m}");
-        // Only a failure: listed and counted as an error, not a reload (the
-        // last-reload time stays: a staleness alert still fires).
-        let last = "similaripy_server_view_last_reload_timestamp_seconds";
+        // Only a failure (a file cut short): listed and counted as an
+        // error, not a reload (the last-reload time stays: a staleness alert
+        // still fires).
         let before = metric(&m, last);
-        files.write(EVEN_FILE, "x\n");
-        assert!(!app.reload_views(), "a failure alone is not a reload");
+        let mut cut = good.encode();
+        cut.pop();
+        files.write("even.view", &cut);
+        assert!(!app.reload_views().await, "a failure alone is not a reload");
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &errors("even")), Some(2.0), "{m}");
         assert_eq!((metric(&m, reloads), metric(&m, last)), (Some(3.0), before));
-        let e = views_listing(addr).await.views["even"]
-            .error
-            .clone()
-            .unwrap();
-        assert!(e.contains(":1:"), "{e}");
+        let e = views_listing(addr).await["even"].error.clone().unwrap();
+        assert!(e.contains("cut"), "{e}");
+        assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
+        // An empty file: the same error, not counted again.
+        files.write("even.view", "");
+        assert!(!app.reload_views().await);
+        let m = get_text(addr, "/metrics").await;
+        assert_eq!(metric(&m, &errors("even")), Some(2.0), "{m}");
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         // Ids the model doesn't have (another id space): allows 0, served
         // as such.
-        files.write(EVEN_FILE, &lines([5, 6]));
-        assert!(app.reload_views());
+        files.put("even", Kind::Include, &[5, 6]);
+        assert!(app.reload_views().await);
         let v = views_listing(addr).await;
-        assert_eq!(
-            (v.views["even"].allowed, &v.views["even"].error),
-            (Some(0), &None)
-        );
+        assert_eq!((v["even"].allowed, &v["even"].error), (Some(0), &None));
         assert!(ask_json(addr, EVEN).await.0.is_empty());
         // Fixed: served, error cleared.
-        files.write(
-            EVEN_FILE,
-            &lines((0..N as i64).step_by(2).map(|i| 1000 + 7 * i)),
-        );
-        assert!(app.reload_views());
+        files.put("even", Kind::Include, &even_items());
+        assert!(app.reload_views().await);
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
         assert!(
             views_listing(addr)
                 .await
-                .views
                 .values()
                 .all(|v| v.error.is_none())
         );
+        // Written in place, read half-way (its first bytes complete, the ids
+        // cut): bad; once the write ends (same first bytes, more of them):
+        // read again and served.
+        let odd = ViewFile {
+            kind: Kind::Include,
+            version: 1_000_000,
+            modified: Modified::from_micros(1_765_000_000_000_000).unwrap(),
+            ids: odd_items(),
+        }
+        .encode();
+        assert!(odd.len() > 192 + 20, "{}", odd.len());
+        files.write("even.view", &odd[..192 + 20]);
+        assert!(!app.reload_views().await);
+        assert!(views_listing(addr).await["even"].error.is_some());
+        files.write("even.view", &odd);
+        assert!(app.reload_views().await);
+        assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
+        assert_eq!(views_listing(addr).await["even"].version, Some(1_000_000));
     });
 }
 
-/// The folder: a new name is added, a view gone two scans in a row is
+/// The folder: a new name is added, a view gone two checks in a row is
 /// removed (its metric series too; a re-added name restarts at 0), a file
-/// gone for one scan only (`rm` + `cp`) changes nothing, one rule gone
-/// leaves the other.
+/// gone for one check only (`rm` + `cp`) changes nothing.
 #[test]
-fn view_folder_adds_and_removes_views_after_two_scans() {
+fn view_folder_adds_and_removes_views_after_two_checks() {
     let (mut cfg, files) = views_config(1);
     cfg.views.reload_interval = 0.0;
     let app = Arc::new(App::new(model(), cfg).unwrap());
@@ -1552,72 +1569,62 @@ fn view_folder_adds_and_removes_views_after_two_scans() {
     let series = |view| format!("similaripy_server_view_requests_total{{view=\"{view}\"}}");
     block_on(async {
         // Added: served from the next request on.
-        files.write("odd.include.txt", &odd_items());
-        assert!(app.reload_views());
+        files.put("odd", Kind::Include, &odd_items());
+        assert!(app.reload_views().await);
         let odd = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["odd"]}"#;
         assert!(all_of(&ask_json(addr, odd).await.0, 1));
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &series("odd")), Some(1.0), "{m}");
-        // rm + cp: absent for one scan, back before the next: kept as is.
-        files.remove(EVEN_FILE);
-        assert!(!app.reload_views(), "one scan absent: no change");
+        // rm + cp: absent for one check, back before the next: kept as is.
+        let even = std::fs::read(files.path("even.view")).unwrap();
+        files.remove("even");
+        assert!(!app.reload_views().await, "one check absent: no change");
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
-        files.write(
-            EVEN_FILE,
-            &lines((0..N as i64).step_by(2).map(|i| 1000 + 7 * i)),
-        );
-        assert!(app.reload_views(), "rewritten: a change");
+        files.write("even.view", &even);
+        assert!(!app.reload_views().await, "the same bytes back: no change");
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
-        // Gone two scans in a row: removed, its series with it.
-        files.remove("odd.include.txt");
-        assert!(!app.reload_views());
+        // Gone two checks in a row: removed, its series with it.
+        files.remove("odd");
+        assert!(!app.reload_views().await);
         assert!(all_of(&ask_json(addr, odd).await.0, 1));
-        assert!(app.reload_views());
+        assert!(app.reload_views().await);
         let (status, h, text) = post_with(addr, odd, &[]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         assert_eq!(error_of(&h, &text).code, "unknown_view");
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &series("odd")), None, "{m}");
-        assert!(!views_listing(addr).await.views.contains_key("odd"));
+        assert!(!views_listing(addr).await.contains_key("odd"));
         // Re-added: its counters start at 0.
-        files.write("odd.include.txt", &odd_items());
-        assert!(app.reload_views());
+        files.put("odd", Kind::Include, &odd_items());
+        assert!(app.reload_views().await);
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &series("odd")), Some(0.0), "{m}");
-        // One rule gone for a scan while the other changes (`rm` both +
-        // `cp` both, caught half-way): not read, no error, nothing changes.
-        files.remove("both.include.txt");
-        files.write("both.exclude.txt", &lines([1000]));
-        assert!(!app.reload_views());
-        let both = &views_listing(addr).await.views["both"];
-        assert_eq!((both.allowed, &both.error), (Some(N / 2 - 5), &None));
-        // Gone for a second scan: the view keeps only the other rule.
-        assert!(app.reload_views());
-        let both = &views_listing(addr).await.views["both"];
-        assert_eq!((both.allowed, both.include.is_none()), (Some(N - 1), true));
     });
 }
 
-/// A Kubernetes ConfigMap mounted as the views folder: `even.include.txt`
-/// -> `..data/even.include.txt`, `..data` -> `..<version>` (dot names:
-/// ignored by the scan); an update writes a new version directory and
-/// renames a new `..data` link over the old one.
+/// A Kubernetes ConfigMap mounted as the views folder: `even.view` ->
+/// `..data/even.view`, `..data` -> `..<version>` (sub-folders: not
+/// listed); an update writes a new version folder and renames a new
+/// `..data` link over the old one.
 #[cfg(unix)]
 #[test]
 fn view_reload_follows_a_configmap_symlink_swap() {
     use std::os::unix::fs::symlink;
     let dir = ViewsDir::new();
-    let version = |name: &str, text: String| {
+    let version = |name: &str, ids: &[i64], v: u64| {
         std::fs::create_dir_all(dir.path(name)).unwrap();
-        std::fs::write(dir.path(name).join(EVEN_FILE), text).unwrap();
+        let f = ViewFile {
+            kind: Kind::Include,
+            version: v,
+            modified: Modified::from_micros(1_764_000_000_000_000 + v).unwrap(),
+            ids: ids.to_vec(),
+        };
+        std::fs::write(dir.path(name).join("even.view"), f.encode()).unwrap();
     };
-    version(
-        "..v1",
-        lines((0..N as i64).step_by(2).map(|i| 1000 + 7 * i)),
-    );
+    version("..v1", &even_items(), 1);
     symlink("..v1", dir.path("..data")).unwrap();
-    symlink(format!("..data/{EVEN_FILE}"), dir.path(EVEN_FILE)).unwrap();
+    symlink("..data/even.view", dir.path("even.view")).unwrap();
     let mut cfg = config(1);
     cfg.views.path = dir.0.clone();
     cfg.views.reload_interval = 0.0;
@@ -1625,77 +1632,18 @@ fn view_reload_follows_a_configmap_symlink_swap() {
     let addr = start_app(&app);
     block_on(async {
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
-        assert_eq!(views_listing(addr).await.views.len(), 1);
-        version("..v2", odd_items());
+        assert_eq!(views_listing(addr).await.len(), 1);
+        version("..v2", &odd_items(), 2);
         symlink("..v2", dir.path("..data_tmp")).unwrap();
         std::fs::rename(dir.path("..data_tmp"), dir.path("..data")).unwrap();
         std::fs::remove_dir_all(dir.path("..v1")).unwrap();
-        assert!(app.reload_views());
+        assert!(app.reload_views().await);
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
-        assert!(!app.reload_views());
+        assert!(!app.reload_views().await);
     });
 }
 
-/// The core's view file format end to end: `view_file::write_ids` writes,
-/// the server loads it (start and reload), answers = the core view of the
-/// ids read back; a hand-written file with `#` comments loads too.
-#[test]
-fn core_written_view_files_load_in_the_server() {
-    use similaripy_core::serve::view_file::{Rule, write_ids};
-    let dir = ViewsDir::new();
-    let even: Vec<i64> = (0..N as i64).step_by(2).map(|i| 1000 + 7 * i).collect();
-    let p = write_ids(&dir.0, "even", Rule::Include, &even).unwrap();
-    assert_eq!(read_ids(&p), even);
-    dir.write(
-        "head.exclude.txt",
-        &format!(
-            "# head: the first 10 items\n\n{}  # end\n",
-            lines((0..10).map(|i| 1000 + 7 * i))
-        ),
-    );
-    let mut cfg = config(1);
-    cfg.views.path = dir.0.clone();
-    cfg.views.reload_interval = 0.0;
-    let app = Arc::new(App::new(model(), cfg).unwrap());
-    let addr = start_app(&app);
-    let reference = model();
-    let q = Request {
-        ids: &[1000, 1014, 1021],
-        k: 50,
-        ..Default::default()
-    };
-    let head = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["head"]}"#;
-    block_on(async {
-        assert_eq!(
-            ask_json(addr, EVEN).await,
-            python(&core_view(&reference, "even", &dir), &q)
-        );
-        assert_eq!(
-            ask_json(addr, head).await,
-            python(&core_view(&reference, "head", &dir), &q)
-        );
-        assert_eq!(
-            views_listing(addr).await.views["head"].allowed,
-            Some(N - 10)
-        );
-        // Rewritten by the core (a rename: a change), served after a scan.
-        write_ids(
-            &dir.0,
-            "even",
-            Rule::Include,
-            &read_ids(&dir.path("head.exclude.txt")),
-        )
-        .unwrap();
-        assert!(app.reload_views());
-        assert_eq!(views_listing(addr).await.views["even"].allowed, Some(10));
-        assert_eq!(
-            ask_json(addr, EVEN).await,
-            python(&core_view(&reference, "even", &dir), &q)
-        );
-    });
-}
-
-/// A view reload racing a model swap never reinstalls the older model.
+/// A view check racing a model swap never reinstalls the older model.
 #[test]
 fn view_reload_never_rolls_back_a_swapped_model() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -1703,23 +1651,28 @@ fn view_reload_never_rolls_back_a_swapped_model() {
     cfg.views.reload_interval = 0.0;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let addr = start_app(&app);
+    let files = Arc::new(files);
     let (stop, reloads) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicUsize::new(0)),
     );
     let reloader = {
-        let (app, stop, reloads) = (app.clone(), stop.clone(), reloads.clone());
-        let head = files.path(HEAD_FILE);
+        let (app, stop, reloads, files) =
+            (app.clone(), stop.clone(), reloads.clone(), files.clone());
         std::thread::spawn(move || {
-            // Every reload a change: head's file alternates 9 / 10 ids.
+            // Every check a change: head's file alternates 9 / 10 ids.
             for i in 0.. {
                 if stop.load(Relaxed) {
                     break;
                 }
                 let n = 9 + i % 2;
-                std::fs::write(&head, lines((0..n).map(|i| 1000 + 7 * i))).unwrap();
+                files.put(
+                    "head",
+                    Kind::Exclude,
+                    &(0..n).map(|i| 1000 + 7 * i).collect::<Vec<_>>(),
+                );
                 // False when a swap read the file first: counted too.
-                app.reload_views();
+                block_on(app.reload_views());
                 reloads.fetch_add(1, Relaxed);
             }
         })
@@ -1733,8 +1686,8 @@ fn view_reload_never_rolls_back_a_swapped_model() {
     let whole = r#"{"history": [1000, 1014, 1021], "k": 50}"#;
     block_on(async {
         for f in 2..=30 {
-            app.swap(model_times(f as f32)).unwrap();
-            // Two reloads done since: one began after the swap, so a reload
+            app.swap(model_times(f as f32)).await.unwrap();
+            // Two checks done since: one began after the swap, so a check
             // that read the older model has landed too.
             let r = reloads.load(Relaxed);
             while reloads.load(Relaxed) < r + 2 {
@@ -1760,55 +1713,74 @@ fn view_reload_never_rolls_back_a_swapped_model() {
     });
 }
 
-/// At start: a view whose file fails is listed unloaded with its error
-/// (never a start error: a bad file on a shared volume must not crash-loop
-/// every pod) and a request naming it is a 400 naming the file and line;
-/// `NAME.meta.json` (1.1's view settings) = not served; dot-files, other
-/// names and sub-dirs ignored, bad names skipped; past `max_views`: the
-/// first names served; an unreadable folder is a start error.
+/// At start: a view whose file is bad (here: empty, or not the format) is
+/// listed unloaded with its error (never a start error: a bad file on a
+/// shared volume must not crash-loop every pod) and a request naming it is
+/// a 400 with the error; other files, sub-folders and bad names are not
+/// views; a hand-written file in the documented format loads; past
+/// `max_views`: the first names served, the rest listed with an error; an
+/// unreadable folder is a start error.
 #[test]
 fn view_folder_rules_at_start() {
     let (mut cfg, files) = views_config(1);
-    files.write(HEAD_FILE, "1000\n1007\n\nten\n");
-    files.write("meta.include.txt", &odd_items());
-    files.write("meta.meta.json", "{}");
+    files.write(
+        "head.view",
+        "similaripy-view 1\nkind exclude\nversion 0\nmodified 2026-12-02T10:07:03.123456Z\n\
+         count 0\n",
+    );
+    files.write("empty.view", "");
+    // The format as the docs show it.
+    files.write(
+        "doc.view",
+        "similaripy-view 1\nkind include\nversion 42\nmodified 2026-12-02T10:07:03.123456Z\n\
+         count 3\n1000\n1007\n1000\n",
+    );
     for ignored in [
-        ".even2.include.txt.tmp",
-        ".hidden.include.txt",
+        ".even2.view.tmp",
         "notes.md",
         "odd.txt",
+        "odd.view.bak",
+        "InStock.view",
+        "in.stock.view",
+        "bad name.view",
+        ".hidden.view",
     ] {
-        files.write(ignored, &odd_items());
+        files.write(ignored, files.read("even").encode());
     }
-    std::fs::create_dir(files.path("sub.include.txt")).unwrap();
-    for bad in [
-        "InStock.include.txt",
-        "in.stock.include.txt",
-        "bad name.exclude.txt",
-    ] {
-        files.write(bad, &odd_items());
-    }
+    std::fs::create_dir(files.path("sub.view")).unwrap();
     let app = Arc::new(App::new(model(), cfg.clone()).unwrap());
     let addr = start_app(&app);
     block_on(async {
         let v = views_listing(addr).await;
         assert_eq!(
-            v.views.keys().collect::<Vec<_>>(),
-            ["both", "even", "head", "meta"]
+            v.keys().collect::<Vec<_>>(),
+            ["doc", "empty", "even", "head"]
         );
-        let head = &v.views["head"];
-        let at = format!("{}:4:", files.path(HEAD_FILE).display());
-        let e = head.error.as_deref().unwrap();
-        assert!(
-            e.contains("\"head\"") && e.contains(&at) && e.contains("ten"),
-            "{e}"
+        let unloaded = |name: &str, error: &str| {
+            let r = &v[name];
+            let e = r.error.as_deref().unwrap_or_default();
+            assert!(e.contains(error), "{name}: {e}");
+            assert_eq!(
+                (&r.kind, r.version, &r.modified, r.known, r.allowed),
+                (&None, None, &None, None, None)
+            );
+        };
+        unloaded("head", "line 3");
+        unloaded("empty", "cut");
+        assert_eq!(
+            v["doc"],
+            ViewRecord {
+                name: "doc".into(),
+                kind: Some("include".into()),
+                version: Some(42),
+                modified: Some("2026-12-02T10:07:03.123456Z".into()),
+                known: Some(2),
+                allowed: Some(2),
+                error: None,
+            }
         );
-        assert_eq!((head.allowed, &head.exclude), (None, &None));
-        let e = v.views["meta"].error.as_deref().unwrap();
-        assert!(e.contains("meta.json") && e.contains("newer server"), "{e}");
-        assert_eq!(v.views["meta"].allowed, None);
-        assert_eq!(v.views["even"].allowed, Some(N / 2));
-        for name in ["head", "meta"] {
+        assert_eq!(v["even"].allowed, Some(N / 2));
+        for name in ["head", "empty"] {
             let body = format!(r#"{{"history": [1000], "views": ["{name}"]}}"#);
             let (status, h, text) = post_with(addr, &body, &[]).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
@@ -1825,20 +1797,26 @@ fn view_folder_rules_at_start() {
         let m = get_text(addr, "/metrics").await;
         let errors = "similaripy_server_view_reload_errors_total{view=\"head\"}";
         assert_eq!(metric(&m, errors), Some(1.0), "{m}");
-        // Fixed: loaded at the next scan (a PUT-free fix: just the file).
-        files.write(HEAD_FILE, &lines([1000]));
-        assert!(app.reload_views());
-        assert_eq!(views_listing(addr).await.views["head"].allowed, Some(N - 1));
+        // Fixed: loaded at the next check.
+        files.put("head", Kind::Exclude, &[1000]);
+        assert!(app.reload_views().await);
+        assert_eq!(views_listing(addr).await["head"].allowed, Some(N - 1));
     });
-    // The cap: the first names (sorted) served, the rest skipped.
+    // The cap: the first names (sorted) served, the rest listed unloaded.
     cfg.views.max_views = 2;
-    let app = App::new(model(), cfg.clone()).unwrap();
-    let names: Vec<String> = app
-        .describe_views()
-        .iter()
-        .filter_map(|l| l.split('"').nth(1).map(String::from))
-        .collect();
-    assert_eq!(names, ["both", "even"]);
+    let app = Arc::new(App::new(model(), cfg.clone()).unwrap());
+    let addr = start_app(&app);
+    block_on(async {
+        let v = views_listing(addr).await;
+        // doc and empty kept (empty: still its own error), even and head not.
+        assert_eq!(v["doc"].allowed, Some(2));
+        assert!(v["empty"].error.as_deref().unwrap().contains("cut"));
+        for name in ["even", "head"] {
+            let e = v[name].error.as_deref().unwrap_or_default();
+            assert!(e.contains("views.max_views = 2"), "{name}: {e}");
+            assert_eq!(v[name].allowed, None);
+        }
+    });
     // The folder itself must be readable.
     cfg.views.path = "/nonexistent/similaripy-views".into();
     let e = App::new(model(), cfg).err().unwrap();
@@ -2238,15 +2216,16 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
             let items: Vec<i64> = (0..rng.below(40))
                 .map(|_| 1000 + rng.below(N + 5) as i64 * 7)
                 .collect();
-            let name = ["", "even", "head", "both"][case % 4];
+            let names = VIEW_SETS[case % 4];
             let cut = len.saturating_sub(20);
             let used = &ids[cut..];
-            let m = core_view(&reference, name, &files);
+            let (m, rest) = core_views(&reference, names, &files);
+            let rest: Vec<&Model> = rest.iter().collect();
             let req = similaripy_core::serve::ScoreRequest {
                 ids: used,
                 weights: weights.as_deref().map(|w| &w[cut..]),
                 items: &items,
-                ..Default::default()
+                views: &rest,
             };
             let want = python_score(&m, &req);
             let known = reference.item_ids().unwrap();
@@ -2256,11 +2235,7 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
                 truncated: cut as u64,
                 unknown,
             };
-            let views: Vec<String> = [name]
-                .into_iter()
-                .filter(|n| !n.is_empty())
-                .map(String::from)
-                .collect();
+            let views: Vec<String> = names.iter().map(|n| n.to_string()).collect();
             let body = serde_json::json!({
                 "history": ids, "weights": weights, "ids": items, "views": views,
             })
@@ -2583,12 +2558,21 @@ fn openapi_spec_matches_the_server() {
         // Answers: every key in the spec and every required one answered.
         let full = r#"{"history": [1000, 1007, 5], "weights": [1, 2, 3], "k": 3,
             "exclude_history": true, "include": null, "exclude": [1014], "sorted": true,
-            "views": ["both", "even"]}"#;
+            "views": ["head", "even"]}"#;
         let answers = [
             (
                 "/v1/recommend",
                 "200",
                 post_to_with(addr, "/v1/recommend", full, &[]).await,
+            ),
+            (
+                "/v1/views",
+                "200",
+                (
+                    StatusCode::OK,
+                    Default::default(),
+                    get_text(addr, "/v1/views").await,
+                ),
             ),
             (
                 "/v1/score",
@@ -2613,7 +2597,8 @@ fn openapi_spec_matches_the_server() {
         for (path, status, (st, _, text)) in answers {
             assert_eq!(st.as_str(), status, "{path}: {text}");
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            spec.check(spec.schema(path, "post", Some(status)), &v, path);
+            let method = if path == "/v1/views" { "get" } else { "post" };
+            spec.check(spec.schema(path, method, Some(status)), &v, path);
         }
         let v: serde_json::Value = serde_json::from_str(&get_text(addr, "/config").await).unwrap();
         spec.check(spec.schema("/config", "get", Some("200")), &v, "/config");
@@ -2633,6 +2618,7 @@ fn openapi_spec_matches_the_server() {
             ("/health", "get"),
             ("/ready", "get"),
             ("/metrics", "get"),
+            ("/v1/views", "get"),
         ];
         let mut in_spec = std::collections::BTreeSet::new();
         for (path, item) in spec.0["paths"].as_object().unwrap() {
@@ -2648,7 +2634,7 @@ fn openapi_spec_matches_the_server() {
         for (path, method) in NOT_SERVED_YET {
             let path = path.replace("{name}", "even");
             let body = (method == "post").then(|| Bytes::from_static(b"{}"));
-            if method == "post" || (method == "get" && path != "/v1/views") {
+            if method == "post" || method == "get" {
                 let mut c = connect(addr).await.unwrap();
                 let (_, h, _) = send_with(&mut c, &path, body, &[]).await.unwrap();
                 assert_eq!(h["grpc-status"], "12", "{method} {path}");
@@ -2658,12 +2644,10 @@ fn openapi_spec_matches_the_server() {
 }
 
 /// The contract's routes the server doesn't answer yet (lane B): batch (B6),
-/// `GET /v1/views` as records (B3a: today it answers the folder's shape), the
-/// write address (B4).
-const NOT_SERVED_YET: [(&str, &str); 7] = [
+/// the write address (B4).
+const NOT_SERVED_YET: [(&str, &str); 6] = [
     ("/v1/recommend_batch", "post"),
     ("/v1/score_batch", "post"),
-    ("/v1/views", "get"),
     ("/v1/views/{name}", "put"),
     ("/v1/views/{name}", "patch"),
     ("/v1/views/{name}", "delete"),
