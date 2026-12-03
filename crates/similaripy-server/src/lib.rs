@@ -10,8 +10,9 @@
 //! preface); a request runs to completion on the thread that read it, its
 //! `Worker` used synchronously from a `thread_local`. JSON and gRPC run the
 //! same `App::run`: same limits, cut and answers. Named views: a request's
-//! `view` ANDed with its `views`; the model and its views are one serving
-//! state behind one swappable pointer. Hardening: header-read timeouts,
+//! `views`, ANDed; the model and its views are one serving state behind one
+//! swappable pointer. A request's defaults are Python's (`k` 10, `sorted`
+//! true, `exclude_history` true), never a deployment's. Hardening: header-read timeouts,
 //! graceful shutdown (`serve`'s `shutdown`).
 
 use std::cell::{Cell, RefCell};
@@ -93,17 +94,16 @@ enum Code {
     /// The body couldn't be read (not its size, not its time).
     BadBody,
     KOverMax,
-    /// A score request over `limits.max_items`.
-    ItemsOverMax,
+    /// A score request with more `ids` than `limits.max_items`.
+    IdsOverMax,
     /// Over `max_history` under `history_policy = reject`.
     HistoryOverMax,
     UnknownView,
     /// More than `MAX_VIEWS` names in a request's `views`.
     TooManyViews,
-    /// Rejected by the worker: its only request checks are the weights'
-    /// (length, finite; test `edge_rejections`; recommend and score); a cut
-    /// history's weights of the wrong length and weights over `MAX_WEIGHT`
-    /// are rejected at the edge.
+    /// Weights the core refuses (`Reason::Weights`: length, finite; test
+    /// `edge_rejections`; recommend and score); a cut history's weights of
+    /// the wrong length and weights over `MAX_WEIGHT` are rejected at the edge.
     BadWeights,
     BodyTimeout,
     BodyTooLarge,
@@ -116,7 +116,7 @@ impl Code {
             Code::BadJson => "bad_json",
             Code::BadBody => "bad_body",
             Code::KOverMax => "k_over_max",
-            Code::ItemsOverMax => "items_over_max",
+            Code::IdsOverMax => "ids_over_max",
             Code::HistoryOverMax => "history_over_max",
             Code::UnknownView => "unknown_view",
             Code::TooManyViews => "too_many_views",
@@ -149,6 +149,22 @@ impl Code {
 
 /// A request with no answer: its `Code` and a message for people.
 struct Fail(Code, String);
+
+impl From<Error> for Fail {
+    /// The core's kinds a request can meet as their client codes; anything
+    /// else is a server error (`internal`, logged).
+    fn from(e: Error) -> Self {
+        let code = match &e {
+            Error::Request(Reason::Weights, _) => Code::BadWeights,
+            Error::Request(Reason::TooManyViews, _) => Code::TooManyViews,
+            Error::Request(Reason::UnknownView, _) => Code::UnknownView,
+            // The view-change kinds (ViewName, ViewKind, ViewUpdate) come
+            // from the write routes, not a request; ViewFile is a store fault.
+            _ => Code::Internal,
+        };
+        Fail(code, e.to_string())
+    }
+}
 
 /// `message` cut to `MAX_MESSAGE` bytes (at a char boundary), "..." marking a cut.
 fn short(mut message: String) -> String {
@@ -396,9 +412,8 @@ impl App {
     /// A history (whole, with its weights) through the edge checks, the
     /// history cap and this thread's worker (`call`, given the kept ids and
     /// weights, the request's `views` and the reused outputs), over the model
-    /// of `view` (None or "": the whole model) ANDed with the
-    /// named `views` (at most `MAX_VIEWS`); `encode` turns the answer
-    /// into the response while the worker's buffers are borrowed.
+    /// ANDed with the named `views` (at most `MAX_VIEWS`); `encode` turns
+    /// the answer into the response while the worker's buffers are borrowed.
     #[allow(clippy::too_many_arguments)]
     fn run<T>(
         &self,
@@ -406,7 +421,7 @@ impl App {
         (e, p): (Endpoint, Proto),
         history: &[i64],
         weights: Option<&[f32]>,
-        (view, views): (Option<&str>, &[String]),
+        views: &[String],
         call: impl FnOnce(
             &mut Worker,
             &Model,
@@ -451,16 +466,7 @@ impl App {
                 };
                 Fail(Code::UnknownView, e)
             };
-            let (model, view, served) = match view {
-                None | Some("") => (&state.model, None, None),
-                Some(name) => match state.views.get_key_value(name) {
-                    Some((name, v)) => match &v.model {
-                        Some(model) => (model, Some(name.as_str()), Some(&v.served)),
-                        None => return Err(unknown(name, Some(v))),
-                    },
-                    None => return Err(unknown(name, None)),
-                },
-            };
+            let model = &state.model;
             // On the stack: no allocation for a request with views.
             let mut extra = [&state.model; MAX_VIEWS];
             for (slot, name) in extra.iter_mut().zip(views) {
@@ -517,32 +523,25 @@ impl App {
             // This request's counts: the worker's counters, before vs after.
             let d = since(stats, before);
             let history = History {
-                sent: n as u64,
+                given: n as u64,
                 truncated: cut as u64,
                 unknown: d.ids - d.known_ids,
             };
             match r {
                 Ok(()) => {
                     let t = THREAD.get();
-                    if let Some(c) = served {
-                        c[t].add();
-                    }
                     for name in views {
                         state.views[name].served[t].add();
                     }
                     Ok(encode(&Answer {
                         ids,
                         scores,
-                        view,
                         views,
                         history,
                         compute,
                     }))
                 }
-                Err(e @ Error::Request(Reason::Weights, _)) => {
-                    Err(Fail(Code::BadWeights, e.to_string()))
-                }
-                Err(e) => Err(Fail(Code::Internal, e.to_string())),
+                Err(e) => Err(e.into()),
             }
         })
     }
@@ -555,7 +554,7 @@ impl App {
         m: &metrics::Thread,
         p: Proto,
         q: &Request,
-        view: (Option<&str>, &[String]),
+        views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
         let k_max = self.cfg.limits.k_max;
@@ -591,10 +590,10 @@ impl App {
             w.recommend(model, &req, ids, scores)
         };
         let at = (Endpoint::Recommend, p);
-        self.run(m, at, q.ids, q.weights, view, call, encode)
+        self.run(m, at, q.ids, q.weights, views, call, encode)
     }
 
-    /// The scores of `items` (at most `limits.max_items`) for a history:
+    /// The scores of `ids` (at most `limits.max_items`) for a history:
     /// `run` with `Worker::score`.
     #[allow(clippy::too_many_arguments)]
     fn score<T>(
@@ -604,15 +603,15 @@ impl App {
         history: &[i64],
         weights: Option<&[f32]>,
         items: &[i64],
-        view: (Option<&str>, &[String]),
+        views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
         let max = self.cfg.limits.max_items;
         if items.len() > max {
             m.bad_request();
             return Err(Fail(
-                Code::ItemsOverMax,
-                format!("{} items > max_items = {max}", items.len()),
+                Code::IdsOverMax,
+                format!("{} ids > max_items = {max}", items.len()),
             ));
         }
         let call =
@@ -626,7 +625,7 @@ impl App {
                 w.score(model, &req, scores)
             };
         let at = (Endpoint::Score, p);
-        self.run(m, at, history, weights, view, call, encode)
+        self.run(m, at, history, weights, views, call, encode)
     }
 
     fn recommend_json(
@@ -640,24 +639,24 @@ impl App {
         let req = Request {
             ids: &q.history,
             weights: weights.as_deref(),
-            k: q.k.unwrap_or(self.cfg.defaults.k),
+            k: q.k.unwrap_or(default_k()),
             exclude_history: q.exclude_history,
             include: q.include.as_deref(),
             exclude: q.exclude.as_deref(),
-            sorted: q.sorted.unwrap_or(self.cfg.defaults.sorted),
+            sorted: q.sorted.unwrap_or(default_sorted()),
             ..Default::default()
         };
         let views = q.views.as_deref().unwrap_or_default();
-        self.recommend(m, Proto::Json, &req, (q.view.as_deref(), views), |a| {
+        self.recommend(m, Proto::Json, &req, views, |a| {
             let reply = Reply {
-                items: Items(a.ids, a.scores),
+                ids: a.ids,
+                scores: a.scores,
                 model: ModelInfo {
                     name: &self.cfg.model.name,
                 },
                 request_id,
                 k: req.k,
                 sorted: req.sorted,
-                view: a.view,
                 views: a.views,
                 history: a.history,
             };
@@ -679,8 +678,8 @@ impl App {
             Proto::Json,
             &q.history,
             w,
-            &q.items,
-            (q.view.as_deref(), q.views.as_deref().unwrap_or_default()),
+            &q.ids,
+            q.views.as_deref().unwrap_or_default(),
             |a| {
                 let reply = ScoreReply {
                     scores: a.scores,
@@ -688,7 +687,6 @@ impl App {
                         name: &self.cfg.model.name,
                     },
                     request_id,
-                    view: a.view,
                     views: a.views,
                     history: a.history,
                 };
@@ -707,23 +705,21 @@ impl App {
             ids: &q.history,
             // proto3: an empty list is not sent; unweighted
             weights: (!q.weights.is_empty()).then_some(&q.weights[..]),
-            k: q.k.map_or(self.cfg.defaults.k, |k| k as usize),
+            k: q.k.map_or(default_k(), |k| k as usize),
             exclude_history: q.exclude_history.unwrap_or(default_exclude_history()),
             include: q.include.as_ref().map(|l| &l.ids[..]),
             exclude: (!q.exclude.is_empty()).then_some(&q.exclude[..]),
-            sorted: q.sorted.unwrap_or(self.cfg.defaults.sorted),
+            sorted: q.sorted.unwrap_or(default_sorted()),
             ..Default::default()
         };
         // One copy of the answer; prost's default codec encodes it
-        let view = (q.view.as_deref(), &q.views[..]);
-        self.recommend(m, Proto::Grpc, &req, view, |a| pb::RecommendResponse {
+        self.recommend(m, Proto::Grpc, &req, &q.views, |a| pb::RecommendResponse {
             ids: a.ids.to_vec(),
             scores: a.scores.to_vec(),
             model: Some(self.model_info()),
             request_id: request_id.to_string(),
             k: req.k as u32, // <= k_max: checked in recommend
             sorted: req.sorted,
-            view: a.view.map(String::from),
             views: a.views.to_vec(),
             history: Some(a.history.into()),
         })
@@ -736,13 +732,11 @@ impl App {
         request_id: &str,
     ) -> Result<pb::ScoreResponse, Fail> {
         let weights = (!q.weights.is_empty()).then_some(&q.weights[..]);
-        let view = (q.view.as_deref(), &q.views[..]);
-        self.score(m, Proto::Grpc, &q.history, weights, &q.items, view, |a| {
+        self.score(m, Proto::Grpc, &q.history, weights, &q.ids, &q.views, |a| {
             pb::ScoreResponse {
                 scores: a.scores.to_vec(),
                 model: Some(self.model_info()),
                 request_id: request_id.to_string(),
-                view: a.view.map(String::from),
                 views: a.views.to_vec(),
                 history: Some(a.history.into()),
             }
@@ -789,10 +783,9 @@ impl App {
     }
 }
 
-/// `POST /v1/recommend`'s body; defaults = Python's `SparseKNN.recommend`, but
-/// `k` and `sorted` absent = `defaults.k` and `defaults.sorted`.
-/// Unknown fields are an error (a typo like "weight" would otherwise serve
-/// unweighted).
+/// `POST /v1/recommend`'s body; defaults = Python's `SparseKNN.recommend`
+/// (the core's `Request::default()`). Unknown fields are an error (a typo
+/// like "weight" would otherwise serve unweighted).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
@@ -801,6 +794,8 @@ struct Query {
     #[serde(default)]
     /// f64 as sent, rounded to f32 after (numpy's two steps).
     weights: Option<Vec<f64>>,
+    /// Absent or null = the default (as `sorted`; `exclude_history` takes
+    /// no null).
     #[serde(default)]
     k: Option<usize>,
     #[serde(default = "default_exclude_history")]
@@ -811,11 +806,7 @@ struct Query {
     exclude: Option<Vec<i64>>,
     #[serde(default)]
     sorted: Option<bool>,
-    /// Absent, null or "" = the whole model.
-    #[serde(default)]
-    view: Option<String>,
-    /// More named views, ANDed with `view` (at most `MAX_VIEWS`); absent or
-    /// null = none.
+    /// Named views, ANDed (at most `MAX_VIEWS`); absent or null = none.
     #[serde(default)]
     views: Option<Vec<String>>,
 }
@@ -838,7 +829,6 @@ pub fn proto_from_json(body: &[u8]) -> Result<pb::RecommendRequest, serde_json::
         include: q.include.map(|ids| pb::IdList { ids }),
         exclude: q.exclude.unwrap_or_default(),
         sorted: q.sorted,
-        view: q.view,
         views: q.views.unwrap_or_default(),
         history: q.history,
     })
@@ -852,11 +842,8 @@ struct ScoreQuery {
     history: Vec<i64>,
     #[serde(default)]
     weights: Option<Vec<f64>>,
-    /// The items to score, in the answer's order.
-    items: Vec<i64>,
-    /// As `Query`'s.
-    #[serde(default)]
-    view: Option<String>,
+    /// The ids to score, in the answer's order.
+    ids: Vec<i64>,
     /// As `Query`'s.
     #[serde(default)]
     views: Option<Vec<String>>,
@@ -893,17 +880,23 @@ struct Cut<'a> {
     weights: Option<&'a [f32]>,
 }
 
-/// `exclude_history` when a JSON request leaves it out: the core's default.
+/// A request's defaults when it leaves a field out: the core's (Python's).
+fn default_k() -> usize {
+    Request::default().k
+}
+
 fn default_exclude_history() -> bool {
     Request::default().exclude_history
+}
+
+fn default_sorted() -> bool {
+    Request::default().sorted
 }
 
 /// A served answer, borrowed from the worker's buffers.
 struct Answer<'a> {
     ids: &'a [i64],
     scores: &'a [f32],
-    /// The view's name; None = the whole model.
-    view: Option<&'a str>,
     /// The request's `views`, as sent.
     views: &'a [String],
     history: History,
@@ -914,7 +907,7 @@ struct Answer<'a> {
 /// `max_history`, not in the model among the rest (per occurrence).
 #[derive(Serialize, Clone, Copy)]
 struct History {
-    sent: u64,
+    given: u64,
     truncated: u64,
     unknown: u64,
 }
@@ -922,46 +915,45 @@ struct History {
 impl From<History> for pb::History {
     fn from(h: History) -> Self {
         pb::History {
-            sent: h.sent,
+            given: h.given,
             truncated: h.truncated,
             unknown: h.unknown,
         }
     }
 }
 
-/// `POST /v1/recommend`'s answer: the items, then the request's context.
+/// `POST /v1/recommend`'s answer: the ids and their scores (Python's two
+/// arrays), then the request's context.
 #[derive(Serialize)]
 struct Reply<'a> {
-    items: Items<'a>,
+    ids: &'a [i64],
+    scores: &'a [f32],
     model: ModelInfo<'a>,
     request_id: &'a str,
     k: usize,
     sorted: bool,
-    view: Option<&'a str>,
     views: &'a [String],
     history: History,
 }
 
-/// `POST /v1/score`'s answer: the scores in the items' order, then the
+/// `POST /v1/score`'s answer: the scores in the ids' order, then the
 /// request's context (as `Reply`'s).
 #[derive(Serialize)]
 struct ScoreReply<'a> {
     scores: &'a [f32],
     model: ModelInfo<'a>,
     request_id: &'a str,
-    view: Option<&'a str>,
     views: &'a [String],
     history: History,
 }
 
-/// `Reply` without its items: the context `Reply::body` writes through serde.
+/// `Reply` without its lists: the context `Reply::body` writes through serde.
 #[derive(Serialize)]
 struct ReplyTail<'a> {
     model: &'a ModelInfo<'a>,
     request_id: &'a str,
     k: usize,
     sorted: bool,
-    view: Option<&'a str>,
     views: &'a [String],
     history: History,
 }
@@ -1013,52 +1005,60 @@ impl Reply<'_> {
             .into_response()
     }
 
-    /// The same bytes as `serde_json::to_vec(self)`: the items written
+    /// The same bytes as `serde_json::to_vec(self)`: the two lists written
     /// straight into one reserved buffer, the context through serde. serde's
-    /// writer checks the Vec and calls `memmove` per token: 46.5 ns per item
-    /// vs 21.5 here (microbenchmark); saturated JSON server +14%
-    /// req/s at k 100, +37% at k 2000. Checked against serde
+    /// writer checks the Vec and calls `memmove` per token: at k 2000 20.0 ns
+    /// per id + score vs 13.7 here (microbenchmark, lane B window #1; the
+    /// 1-list objects body it replaced: 27.8 vs 14.6). Checked against serde
     /// on every answer in debug builds and by `reply_body_is_serde_json_bytes`.
     fn body(&self) -> Vec<u8> {
-        const HEAD: &[u8] = b"{\"items\":[";
-        // Per item: {"id": (6) + <= 20 digits + ,"score": (9) + <= 24 (zmij's whole buffer) + }, (2)
-        const ITEM: usize = 6 + 20 + 9 + 24 + 2;
+        const HEAD: &[u8] = b"{\"ids\":[";
+        const MID: &[u8] = b"],\"scores\":[";
+        // Per id: <= 20 digits + a comma; per score: <= 24 (zmij's whole buffer) + a comma.
+        const ID: usize = 21;
+        const SCORE: usize = 25;
         // Every field by name: a new one is a compile error here, not a silent drop.
         let Reply {
-            items,
+            ids,
+            scores,
             model,
             request_id,
             k,
             sorted,
-            view,
             views,
             history,
         } = self;
-        let (ids, scores) = (items.0, items.1);
-        let mut v: Vec<u8> = Vec::with_capacity(HEAD.len() + ids.len() * ITEM + 256);
+        let n = HEAD.len() + MID.len() + ids.len() * ID + scores.len() * SCORE + 256;
+        let mut v: Vec<u8> = Vec::with_capacity(n);
         v.extend_from_slice(HEAD);
         let (mut ib, mut fb) = (itoa::Buffer::new(), zmij::Buffer::new());
-        // SAFETY: capacity covers HEAD + ITEM per item; each item writes at most ITEM bytes.
+        // SAFETY: capacity covers both heads, ID bytes per id and SCORE per
+        // score; each writes at most that.
         unsafe {
             let mut p = v.as_mut_ptr().add(v.len());
             let start = p;
-            for (&id, &score) in ids.iter().zip(scores) {
-                p.cast::<[u8; 6]>().write(*b"{\"id\":");
-                p = p.add(6);
+            for &id in ids.iter() {
                 p = p.add(put(p, ib.format(id).as_bytes()));
-                p.cast::<[u8; 9]>().write(*b",\"score\":");
-                p = p.add(9);
+                p.write(b',');
+                p = p.add(1);
+            }
+            let n = p.offset_from(start) as usize - usize::from(p != start); // the last comma
+            v.set_len(v.len() + n);
+            v.extend_from_slice(MID);
+            let mut p = v.as_mut_ptr().add(v.len());
+            let start = p;
+            for &score in scores.iter() {
                 let text = if score.is_finite() {
                     fb.format_finite(score)
                 } else {
                     "null"
                 };
                 p = p.add(put(p, text.as_bytes()));
-                p.cast::<[u8; 2]>().write(*b"},");
-                p = p.add(2);
+                p.write(b',');
+                p = p.add(1);
             }
-            let n = p.offset_from(start) as usize - usize::from(p != start); // the last comma
-            v.set_len(HEAD.len() + n);
+            let n = p.offset_from(start) as usize - usize::from(p != start);
+            v.set_len(v.len() + n);
         }
         v.push(b']');
         let tail = ReplyTail {
@@ -1066,7 +1066,6 @@ impl Reply<'_> {
             request_id,
             k: *k,
             sorted: *sorted,
-            view: *view,
             views,
             history: *history,
         };
@@ -1081,21 +1080,6 @@ impl Reply<'_> {
 #[derive(Serialize)]
 struct ModelInfo<'a> {
     name: &'a str,
-}
-
-/// `[{"id": .., "score": ..}, ..]` straight from the two arrays.
-struct Items<'a>(&'a [i64], &'a [f32]);
-
-impl Serialize for Items<'_> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Item {
-            id: i64,
-            score: f32,
-        }
-        let items = self.0.iter().zip(self.1);
-        s.collect_seq(items.map(|(&id, &score)| Item { id, score }))
-    }
 }
 
 /// The client's id if it is 1-128 printable ASCII bytes (no spaces), else a
@@ -1338,6 +1322,23 @@ impl pb::recommender_server::Recommender for Grpc {
         r: tonic::Request<pb::ScoreRequest>,
     ) -> Result<tonic::Response<pb::ScoreResponse>, tonic::Status> {
         self.call(r, Endpoint::Score, App::score_grpc)
+    }
+
+    // ponytail: in the contract (lane C builds on it), served from B6
+    async fn recommend_batch(
+        &self,
+        _: tonic::Request<pb::RecommendBatchRequest>,
+    ) -> Result<tonic::Response<pb::RecommendBatchResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented(
+            "RecommendBatch: not served yet",
+        ))
+    }
+
+    async fn score_batch(
+        &self,
+        _: tonic::Request<pb::ScoreBatchRequest>,
+    ) -> Result<tonic::Response<pb::ScoreBatchResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("ScoreBatch: not served yet"))
     }
 }
 
@@ -1799,38 +1800,38 @@ mod body_tests {
             ids.push(ids.len() as i64);
         }
         let names = ["even".to_string(), "in \"stock\"".to_string()];
-        for (n, view, views, name) in [
-            (0, None, &[][..], "m"),
-            (1, Some("v"), &names[..], "a\"b\n"),
-            (ids.len(), None, &names[..1], "model"),
+        for (n, views, name) in [
+            (0, &[][..], "m"),
+            (1, &names[..], "a\"b\n"),
+            (ids.len(), &names[..1], "model"),
         ] {
             let r = Reply {
-                items: Items(&ids[..n], &scores[..n.min(scores.len())]),
+                ids: &ids[..n],
+                scores: &scores[..n.min(scores.len())],
                 model: ModelInfo { name },
                 request_id: "id-1",
                 k: n,
                 sorted: true,
-                view,
                 views,
                 history: History {
-                    sent: 3,
+                    given: 3,
                     truncated: 1,
                     unknown: 2,
                 },
             };
             assert_eq!(r.body(), serde_json::to_vec(&r).unwrap(), "n = {n}");
         }
-        // ids longer than scores: as serde's zip
+        // lists of other lengths: each as given
         let r = Reply {
-            items: Items(&[1], &[]),
+            ids: &[1],
+            scores: &[],
             model: ModelInfo { name: "m" },
             request_id: "x",
             k: 1,
             sorted: false,
-            view: None,
             views: &[],
             history: History {
-                sent: 0,
+                given: 0,
                 truncated: 0,
                 unknown: 0,
             },

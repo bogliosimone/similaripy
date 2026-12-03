@@ -1,18 +1,26 @@
-// The server's gRPC contract (server plan S4 P1, S5b). The same requests and
-// answers as `POST /v1/recommend` and `POST /v1/score` (JSON), with the same
-// defaults and limits.
+// The server's gRPC contract (server plan S4 P1, S5b; API 1.0). The same
+// requests and answers as `POST /v1/recommend`, `/v1/score`,
+// `/v1/recommend_batch` and `/v1/score_batch` (JSON), with the same defaults
+// and limits. The defaults belong to the request (Python's), never to a
+// deployment.
 // The request id: `x-request-id` metadata in (kept if 1-128 printable ASCII
 // bytes, else generated) and out, and in the answer. Field numbers are never
-// reused.
+// reused: a removed field's number and name are reserved.
 syntax = "proto3";
 
 package similaripy.v1;
 
 service Recommender {
   rpc Recommend(RecommendRequest) returns (RecommendResponse);
-  // The scores of given items for one history (e.g. a ranker's feature for
+  // The scores of given ids for one history (e.g. a ranker's feature for
   // other retrievers' candidates): the same bits as Recommend's score.
   rpc Score(ScoreRequest) returns (ScoreResponse);
+  // Several histories with shared options (at most `limits.max_batch`, more =
+  // INVALID_ARGUMENT, x-error-code batch_over_max); answer u = Recommend's
+  // answer for history u. Not served yet: UNIMPLEMENTED.
+  rpc RecommendBatch(RecommendBatchRequest) returns (RecommendBatchResponse);
+  // As RecommendBatch, for Score. Not served yet: UNIMPLEMENTED.
+  rpc ScoreBatch(ScoreBatchRequest) returns (ScoreBatchResponse);
 }
 
 // A list whose presence matters: absent = no filter, empty = nothing.
@@ -22,11 +30,13 @@ message IdList {
 
 // Unknown fields are ignored (protobuf's rule; JSON rejects them).
 message RecommendRequest {
+  reserved 8;
+  reserved "view";
   // The user's history, oldest -> newest; unknown ids are ignored.
   repeated int64 history = 1;
   // One per history id; empty = unweighted (proto3 can't tell empty from absent).
   repeated float weights = 2;
-  // Default 10.
+  // Default 10, at most `limits.k_max` (more = INVALID_ARGUMENT, k_over_max).
   optional uint32 k = 3;
   // Default true.
   optional bool exclude_history = 4;
@@ -35,29 +45,25 @@ message RecommendRequest {
   repeated int64 exclude = 6;
   // Default true: by score, descending.
   optional bool sorted = 7;
-  // A named view (`GET /v1/views`): absent or "" = the whole model; an
-  // unknown name or a view that failed to load = INVALID_ARGUMENT. ANDed with
-  // include / exclude.
-  optional string view = 8;
-  // More named views, ANDed with `view` (absent or "": none)
-  // and include / exclude: an item must be allowed by every one. At most 8
-  // (more = INVALID_ARGUMENT, x-error-code too_many_views); an unknown name =
-  // INVALID_ARGUMENT (unknown_view).
+  // Named views (`GET /v1/views`), ANDed with each other and with include /
+  // exclude: an item must be allowed by every one. At most 8 (more =
+  // INVALID_ARGUMENT, x-error-code too_many_views); an unknown name or a view
+  // that failed to load = INVALID_ARGUMENT (unknown_view).
   repeated string views = 9;
 }
 
 // Fixed-width ids: encoding them is a copy (varint int64 cost 7 us more at
 // k 2000). The rest is the request's context, as in the JSON answer.
 message RecommendResponse {
+  reserved 7;
+  reserved "view";
   repeated sfixed64 ids = 1;
   repeated float scores = 2;
   ModelInfo model = 3;
   string request_id = 4;
-  // The k and sorted used (defaults applied).
+  // The k and sorted used (the request's, or its defaults).
   uint32 k = 5;
   bool sorted = 6;
-  // The view used; absent = the whole model.
-  optional string view = 7;
   History history = 8;
   // The request's views, as sent.
   repeated string views = 9;
@@ -69,40 +75,102 @@ message ModelInfo {
   string name = 1;
 }
 
-// The request's history ids: `sent` = as sent; `truncated` = the oldest cut
+// The request's history ids: `given` = as sent; `truncated` = the oldest cut
 // past `limits.max_history`; `unknown` = ids the model doesn't have among
 // the rest (per occurrence; ignored).
 message History {
-  uint64 sent = 1;
+  uint64 given = 1;
   uint64 truncated = 2;
   uint64 unknown = 3;
 }
 
 // Unknown fields are ignored (protobuf's rule; JSON rejects them).
 message ScoreRequest {
+  reserved 4;
+  reserved "view";
   // As RecommendRequest's (cut past `limits.max_history` the same way).
   repeated int64 history = 1;
   // One per history id; empty = unweighted.
   repeated float weights = 2;
-  // The items to score, at most `limits.max_items` (more = INVALID_ARGUMENT,
-  // never cut); duplicates are scored again.
-  repeated int64 items = 3;
-  // As RecommendRequest's: the view's excluded items score 0.
-  optional string view = 4;
-  // As RecommendRequest's: an item any of them excludes scores 0.
+  // The ids to score, at most `limits.max_items` (more = INVALID_ARGUMENT,
+  // ids_over_max, never cut); duplicates are scored again.
+  repeated int64 ids = 3;
+  // As RecommendRequest's: an id any of them excludes scores 0.
   repeated string views = 5;
 }
 
 message ScoreResponse {
-  // One per requested item, in its order: 0 for an item the model doesn't
-  // have (or has no column for) or the view excludes; zero and negative
-  // scores as they are.
+  reserved 4;
+  reserved "view";
+  // One per requested id, in its order: 0 for an id the model doesn't have
+  // (or has no column for) or a view excludes; zero and negative scores as
+  // they are.
   repeated float scores = 1;
   ModelInfo model = 2;
   string request_id = 3;
-  // The view used; absent = the whole model.
-  optional string view = 4;
   History history = 5;
   // The request's views, as sent.
   repeated string views = 6;
+}
+
+// One history of a batch: per history, the data; the options are the batch's.
+message RecommendQuery {
+  repeated int64 history = 1;
+  // As RecommendRequest's.
+  repeated float weights = 2;
+}
+
+// RecommendRequest's options, shared by every query (one mask for include /
+// exclude per call, one picture of the views). No queries = no answers.
+message RecommendBatchRequest {
+  repeated RecommendQuery queries = 1;
+  optional uint32 k = 2;
+  optional bool exclude_history = 3;
+  IdList include = 4;
+  repeated int64 exclude = 5;
+  optional bool sorted = 6;
+  repeated string views = 7;
+}
+
+// One query's answer: Recommend's lists and history numbers.
+message RecommendAnswer {
+  repeated sfixed64 ids = 1;
+  repeated float scores = 2;
+  History history = 3;
+}
+
+// One answer per query, in order; the context once.
+message RecommendBatchResponse {
+  repeated RecommendAnswer queries = 1;
+  ModelInfo model = 2;
+  string request_id = 3;
+  uint32 k = 4;
+  bool sorted = 5;
+  repeated string views = 6;
+}
+
+message ScoreQuery {
+  repeated int64 history = 1;
+  repeated float weights = 2;
+  // As ScoreRequest's.
+  repeated int64 ids = 3;
+}
+
+// As RecommendBatchRequest: the views shared by every query. No queries = no
+// answers.
+message ScoreBatchRequest {
+  repeated ScoreQuery queries = 1;
+  repeated string views = 2;
+}
+
+message ScoreAnswer {
+  repeated float scores = 1;
+  History history = 2;
+}
+
+message ScoreBatchResponse {
+  repeated ScoreAnswer queries = 1;
+  ModelInfo model = 2;
+  string request_id = 3;
+  repeated string views = 4;
 }

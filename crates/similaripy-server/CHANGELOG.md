@@ -12,12 +12,21 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 (saved format 1).
 
 - `POST /v1/recommend` (JSON) and gRPC `similaripy.v1.Recommender/Recommend`
-  on one port: same answers as Python's `SparseKNN.recommend` (ids and
-  `float32` scores), plus the request's context (model name, request id, k,
-  sorted, view, views, history counts).
-- `POST /v1/score` (JSON) and gRPC `Score`: the scores of given items for
+  on one port: same answers as Python's `SparseKNN.recommend` (two lists,
+  `ids` and `float32` `scores`, as Python's two arrays), plus the request's
+  context (model name, request id, k, sorted, views, history counts `given`,
+  `truncated`, `unknown`). The request's defaults are Python's (`k` 10,
+  `sorted` true, `exclude_history` true), never a deployment's.
+- `POST /v1/score` (JSON) and gRPC `Score`: the scores of given `ids` for
   one history (a ranker's feature), the same bits as Python's
-  `SparseKNN.score`; at most `limits.max_items` items (default 10000).
+  `SparseKNN.score`; at most `limits.max_items` ids (default 10000).
+- In the contract, served by later 1.0 changes: `POST /v1/recommend_batch`,
+  `/v1/score_batch` and gRPC `RecommendBatch` / `ScoreBatch` (UNIMPLEMENTED
+  until then); the view writes on `views.write_addr` (`PUT`, `PATCH`,
+  `DELETE`, `GET /v1/views/{name}`); `GET /v1/views` as a list of records.
+  Their error codes (`batch_over_max`, `bad_view_name`, `bad_view_kind`,
+  `bad_view_update`, `views_over_max`, `unauthorized`, `write_busy`,
+  `store_error`, `not_found`) come with them.
 - An OpenAPI 3.1 spec of the JSON endpoints (`openapi.json`, in the release
   archive beside `recommender.proto`) and `server.example.toml` (every config
   key with its default, commented).
@@ -33,11 +42,9 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `timeouts.header_read` is a 408 (JSON) or `CANCELLED` (gRPC), `body_timeout`;
   weights over 1e30 in magnitude are `bad_weights`; error messages cut to 256
   bytes.
-- `defaults.k`, `defaults.sorted` (default `false`: candidate generation,
-  unlike Python's `recommend`; `true` = best first).
 - Errors as JSON `{"error": {"code", "message", "request_id"}}` (413 and 408
   included), `code` a fixed string (`bad_json`, `k_over_max`,
-  `items_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`,
+  `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`,
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata. One stderr line per server
   error.
@@ -46,9 +53,9 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   stable within 1.x and lives in the core: `similaripy_core::serve::view_file`
   reads it and writes it atomically; dot-files and other names ignored,
   symlinks followed, `NAME.meta.json` reserved, at most `views.max_views`,
-  default 1024). Picked per request (`view`, plus up to 8 more in `views`,
-  all ANDed), ANDed with the request's include / exclude; a request without
-  `view` uses the whole model (no default view); `GET /v1/views`.
+  default 1024). Named per request (up to 8 in `views`, all ANDed), ANDed
+  with the request's include / exclude; a request without `views` uses the
+  whole model (no default view); `GET /v1/views`.
 - Views follow the folder without a restart: it is scanned every
   `views.reload_interval` seconds (default 10, 0 = off): a new name is
   added, a changed file rebuilds its view (a rename or a swapped symlink, as

@@ -4,7 +4,7 @@
     "title": "similaripy-server",
     "version": "1.0.0",
     "summary": "Item-KNN recommendations and scores from a SparseKNN model (experimental).",
-    "description": "The JSON endpoints of similaripy-server. gRPC (same requests, defaults, limits and answers) is defined in `recommender.proto`, shipped beside this file. The `/v1` contract only grows within 1.x: new fields and endpoints may come, none change or go. Requests reject unknown fields (a typo is a `bad_json` error).",
+    "description": "The JSON endpoints of similaripy-server. gRPC (same requests, defaults, limits and answers) is defined in `recommender.proto`, shipped beside this file. A request's defaults are Python's (`k` 10, `sorted` true, `exclude_history` true), never a deployment's. Two addresses: every instance serves the request routes on `server.addr`; the writer (the instance with `views.write_addr`) also serves the view writes on that address only (JSON only, the `SIMILARIPY_VIEWS_TOKEN` bearer token on every call when set). A route is not served on the other address (404 `not_found`). The `/v1` contract only grows within 1.x: new fields and endpoints may come, none change or go. Requests reject unknown fields (a typo is a `bad_json` error).",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -21,7 +21,7 @@
       "post": {
         "operationId": "recommend",
         "summary": "Top-k items for one history",
-        "description": "Fields and defaults as Python's `SparseKNN.recommend`, except `k`, `sorted` and `view` (the server's `defaults.*` keys). A history over `limits.max_history` follows `limits.history_policy`.",
+        "description": "Fields and defaults as Python's `SparseKNN.recommend`. A history over `limits.max_history` follows `limits.history_policy`.",
         "parameters": [
           {
             "$ref": "#/components/parameters/RequestId"
@@ -47,7 +47,7 @@
         },
         "responses": {
           "200": {
-            "description": "The items, then the request's context.",
+            "description": "The ids and their scores, then the request's context.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -65,7 +65,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `bad_body`, `k_over_max`).",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`).",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -130,8 +130,8 @@
     "/v1/score": {
       "post": {
         "operationId": "score",
-        "summary": "Scores of given items for one history",
-        "description": "The item-KNN score of each item for the history (e.g. a ranker's feature for other retrievers' candidates): the same bits as `/v1/recommend`'s score of that item and as Python's `SparseKNN.score`. No top-k, no threshold, history items included. 0 for an item the model doesn't have (or has no column for, e.g. outside a trimmed build's candidates) or the view excludes. The history is cut as `/v1/recommend`'s; over `limits.max_items` items is an error (`items_over_max`), never cut.",
+        "summary": "Scores of given ids for one history",
+        "description": "The item-KNN score of each id for the history (e.g. a ranker's feature for other retrievers' candidates): the same bits as `/v1/recommend`'s score of that id and as Python's `SparseKNN.score`. No top-k, no threshold, history ids included. 0 for an id the model doesn't have (or has no column for, e.g. outside a trimmed build's candidates) or a view excludes. The history is cut as `/v1/recommend`'s; more `ids` than `limits.max_items` is an error (`ids_over_max`), never cut.",
         "parameters": [
           {
             "$ref": "#/components/parameters/RequestId"
@@ -150,7 +150,7 @@
                   20,
                   30
                 ],
-                "items": [
+                "ids": [
                   40,
                   50,
                   60
@@ -179,7 +179,255 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `bad_body`, `items_over_max`).",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`).",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "`body_timeout`: the body didn't arrive within `timeouts.header_read`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`body_too_large`: the body is over `limits.max_body_bytes`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: a server error (also logged to stderr with the request id).",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/recommend_batch": {
+      "post": {
+        "operationId": "recommend_batch",
+        "summary": "Several histories, shared options",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecommendBatchRequest"
+              },
+              "example": {
+                "queries": [
+                  {
+                    "history": [
+                      10,
+                      20,
+                      30
+                    ],
+                    "weights": [
+                      1.0,
+                      0.5,
+                      0.25
+                    ]
+                  },
+                  {
+                    "history": [
+                      42
+                    ]
+                  }
+                ],
+                "k": 3
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One answer per query, then the call's context.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Server-Timing": {
+                "$ref": "#/components/headers/ServerTiming"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecommendBatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`); one bad query fails the whole call.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "`body_timeout`: the body didn't arrive within `timeouts.header_read`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`body_too_large`: the body is over `limits.max_body_bytes`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: a server error (also logged to stderr with the request id).",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/score_batch": {
+      "post": {
+        "operationId": "score_batch",
+        "summary": "Scores for several histories, shared views",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScoreBatchRequest"
+              },
+              "example": {
+                "queries": [
+                  {
+                    "history": [
+                      10,
+                      20,
+                      30
+                    ],
+                    "ids": [
+                      40,
+                      50,
+                      60
+                    ]
+                  },
+                  {
+                    "history": [
+                      42
+                    ],
+                    "ids": [
+                      40
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One answer per query, then the call's context.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              },
+              "Server-Timing": {
+                "$ref": "#/components/headers/ServerTiming"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScoreBatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`); one bad query fails the whole call.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -243,18 +491,324 @@
     },
     "/v1/views": {
       "get": {
-        "operationId": "views",
-        "summary": "The named views",
+        "operationId": "list_views",
+        "summary": "The views (both addresses)",
+        "security": [
+          {
+            "viewsToken": []
+          },
+          {}
+        ],
+        "description": "On the request address no token is needed; on the write address the token guards it as every call there.",
         "responses": {
           "200": {
-            "description": "The default view, the model's items, and per view what it allows and its files' known ids.",
+            "description": "Every view's record and its last read error on this instance.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Views"
+                  "$ref": "#/components/schemas/ViewList"
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/views/{name}": {
+      "servers": [
+        {
+          "url": "http://{write_addr}",
+          "description": "The writer's own address (`views.write_addr`).",
+          "variables": {
+            "write_addr": {
+              "default": "127.0.0.1:8081"
+            }
+          }
+        }
+      ],
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,64}$"
+          },
+          "description": "The view's name: 1-64 of a-z 0-9 _ - (else 400 `bad_view_name`)."
+        }
+      ],
+      "put": {
+        "operationId": "set_view",
+        "summary": "Replace a view whole (create it if new)",
+        "security": [
+          {
+            "viewsToken": []
+          },
+          {}
+        ],
+        "description": "Python's `set_view`: the store gets the ids as given. The same kind and set of ids as the stored view = no change, no write, `version` stays. Over a bad or unreadable file it succeeds (the repair): `version` = the held one + 1, or 1. A change whose only effect is on ids the model doesn't know is still a change here (the store keeps them), unlike in process.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetView"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The view's record after the call, and the call's numbers.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A client error: `bad_json`, `bad_body`, `bad_view_name`, `bad_view_kind`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/StoreError"
+          },
+          "404": {
+            "description": "`not_found`: no such route on this address.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteRefused"
+          },
+          "413": {
+            "$ref": "#/components/responses/ViewBodyTooLarge"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "update_view",
+        "summary": "Add ids to and remove ids from a view, in one step",
+        "security": [
+          {
+            "viewsToken": []
+          },
+          {}
+        ],
+        "description": "Python's `update_view`: the writer reads the view's file, applies the change and writes a whole new file. No change (empty lists, ids already there or not there) = no write, `version` stays. The view's file unreadable = 503 `store_error`, nothing changed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateView"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The view's record after the call, and the call's numbers.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewChange"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A client error: `bad_json`, `bad_body`, `bad_view_name`, `bad_view_update` (an id in `add` and `remove`; the view at the last `version`).",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ViewNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/StoreError"
+          },
+          "408": {
+            "$ref": "#/components/responses/BodyTimeout"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteRefused"
+          },
+          "413": {
+            "$ref": "#/components/responses/ViewBodyTooLarge"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "delete_view",
+        "summary": "Remove a view",
+        "security": [
+          {
+            "viewsToken": []
+          },
+          {}
+        ],
+        "description": "Python's `delete_view`. The other instances drop it within two `views.reload_interval`.",
+        "responses": {
+          "204": {
+            "description": "Removed.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_view_name`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ViewNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/WriteRefused"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/StoreError"
+          }
+        }
+      },
+      "get": {
+        "operationId": "get_view",
+        "summary": "A view's ids and kind",
+        "security": [
+          {
+            "viewsToken": []
+          },
+          {}
+        ],
+        "description": "Python's `get_view`: the ids the model knows (from the view's mask), and its kind.",
+        "responses": {
+          "200": {
+            "description": "What `PUT` takes.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewIds"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`bad_view_name`.",
+            "headers": {
+              "x-request-id": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/ViewNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/StoreError"
           }
         }
       }
@@ -403,7 +957,8 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Items to return, at most `limits.k_max`; absent or null = `defaults.k`."
+            "description": "Items to return, at most `limits.k_max`; absent or null = 10.",
+            "default": 10
           },
           "exclude_history": {
             "type": "boolean",
@@ -437,14 +992,8 @@
               "boolean",
               "null"
             ],
-            "description": "Best first (true) or in no order; absent or null = `defaults.sorted`."
-          },
-          "view": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "A named view (`GET /v1/views`); absent, null or `\"\"` = the whole model. An unknown name or a view that failed to load = 400 `unknown_view`."
+            "description": "Best first (true) or in no order (cheaper at large k); absent or null = true.",
+            "default": true
           },
           "views": {
             "type": [
@@ -455,7 +1004,7 @@
               "type": "string"
             },
             "maxItems": 8,
-            "description": "More named views, ANDed with `view` (absent or `\"\"`: none), `include` and `exclude`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); absent or null = none."
+            "description": "Named views (`GET /v1/views`), ANDed with each other and with `include` and `exclude`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); an unknown name or a view that failed to load = 400 `unknown_view`; absent or null = none."
           }
         }
       },
@@ -464,7 +1013,7 @@
         "additionalProperties": false,
         "required": [
           "history",
-          "items"
+          "ids"
         ],
         "properties": {
           "history": {
@@ -485,20 +1034,13 @@
             },
             "description": "As `/v1/recommend`'s."
           },
-          "items": {
+          "ids": {
             "type": "array",
             "items": {
               "type": "integer",
               "format": "int64"
             },
-            "description": "The items to score, at most `limits.max_items`; duplicates are scored again."
-          },
-          "view": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "As `/v1/recommend`'s: the view's excluded items score 0."
+            "description": "The ids to score, at most `limits.max_items` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
           },
           "views": {
             "type": [
@@ -509,29 +1051,38 @@
               "type": "string"
             },
             "maxItems": 8,
-            "description": "As `/v1/recommend`'s: an item any of them excludes scores 0."
+            "description": "As `/v1/recommend`'s: an id any of them excludes scores 0."
           }
         }
       },
       "RecommendResponse": {
         "type": "object",
         "required": [
-          "items",
+          "ids",
+          "scores",
           "model",
           "request_id",
           "k",
           "sorted",
-          "view",
           "views",
           "history"
         ],
         "properties": {
-          "items": {
+          "ids": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Item"
+              "type": "integer",
+              "format": "int64"
             },
-            "description": "Best first when sorted."
+            "description": "The recommended ids, best first when sorted (Python's first array)."
+          },
+          "scores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Their scores, in the same order (float32 values; Python's second array)."
           },
           "model": {
             "$ref": "#/components/schemas/ModelInfo"
@@ -541,18 +1092,11 @@
           },
           "k": {
             "type": "integer",
-            "description": "The k used (default applied)."
+            "description": "The k used (the request's, or 10)."
           },
           "sorted": {
             "type": "boolean",
-            "description": "The sorted used (default applied)."
-          },
-          "view": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The view used; null = the whole model."
+            "description": "The sorted used (the request's, or true)."
           },
           "views": {
             "type": "array",
@@ -572,7 +1116,6 @@
           "scores",
           "model",
           "request_id",
-          "view",
           "views",
           "history"
         ],
@@ -583,20 +1126,13 @@
               "type": "number",
               "format": "float"
             },
-            "description": "One per requested item, in its order (float32 values); 0 for an item the model doesn't have (or has no column for) or the view excludes."
+            "description": "One per requested id, in its order (float32 values); 0 for an id the model doesn't have (or has no column for) or a view excludes."
           },
           "model": {
             "$ref": "#/components/schemas/ModelInfo"
           },
           "request_id": {
             "type": "string"
-          },
-          "view": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The view used; null = the whole model."
           },
           "views": {
             "type": "array",
@@ -607,23 +1143,6 @@
           },
           "history": {
             "$ref": "#/components/schemas/History"
-          }
-        }
-      },
-      "Item": {
-        "type": "object",
-        "required": [
-          "id",
-          "score"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "score": {
-            "type": "number",
-            "format": "float"
           }
         }
       },
@@ -642,13 +1161,13 @@
       "History": {
         "type": "object",
         "required": [
-          "sent",
+          "given",
           "truncated",
           "unknown"
         ],
         "description": "The request's history ids.",
         "properties": {
-          "sent": {
+          "given": {
             "type": "integer",
             "description": "As sent."
           },
@@ -698,99 +1217,6 @@
           }
         }
       },
-      "Views": {
-        "type": "object",
-        "required": [
-          "items",
-          "views"
-        ],
-        "properties": {
-          "items": {
-            "type": "integer",
-            "description": "The model's items."
-          },
-          "views": {
-            "type": "object",
-            "additionalProperties": {
-              "$ref": "#/components/schemas/ViewInfo"
-            }
-          }
-        }
-      },
-      "ViewInfo": {
-        "type": "object",
-        "required": [
-          "allowed",
-          "include",
-          "exclude",
-          "error"
-        ],
-        "properties": {
-          "allowed": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "description": "Items the view allows (of the model's `items`); null = the view failed to load and isn't served (`error`)."
-          },
-          "include": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/FileInfo"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "exclude": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/FileInfo"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The last failed read of this view's files (null: none); with `allowed` set the view still serves the files as described here."
-          }
-        }
-      },
-      "FileInfo": {
-        "type": "object",
-        "required": [
-          "file",
-          "ids",
-          "known",
-          "modified"
-        ],
-        "properties": {
-          "file": {
-            "type": "string"
-          },
-          "ids": {
-            "type": "integer",
-            "description": "Distinct ids in the file."
-          },
-          "known": {
-            "type": "integer",
-            "description": "Of which the model has."
-          },
-          "modified": {
-            "type": [
-              "number",
-              "null"
-            ],
-            "description": "The file's modification time when read (Unix seconds; null if the file system has none): an edit is served once this changes."
-          }
-        }
-      },
       "Config": {
         "type": "object",
         "description": "The config keys (docs: Running the server, Configuration).",
@@ -798,7 +1224,6 @@
           "model",
           "server",
           "limits",
-          "defaults",
           "timeouts",
           "views"
         ],
@@ -885,21 +1310,10 @@
               },
               "max_connections": {
                 "type": "integer"
-              }
-            }
-          },
-          "defaults": {
-            "type": "object",
-            "required": [
-              "k",
-              "sorted"
-            ],
-            "properties": {
-              "k": {
-                "type": "integer"
               },
-              "sorted": {
-                "type": "boolean"
+              "max_batch": {
+                "type": "integer",
+                "description": "The most queries per batch request. Sent once the batch routes are served (absent before)."
               }
             }
           },
@@ -942,6 +1356,615 @@
             }
           }
         }
+      },
+      "RecommendQuery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "history"
+        ],
+        "description": "One history of a batch: the data is per query, the options are the batch's.",
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The user's history, oldest first; ids the model doesn't have are ignored."
+          },
+          "weights": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "description": "One finite weight per history id; absent or null = all 1.0."
+          }
+        }
+      },
+      "RecommendBatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queries"
+        ],
+        "properties": {
+          "queries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecommendQuery"
+            },
+            "description": "At most `limits.max_batch` (more = 400 `batch_over_max`); `[]` = an answer with no queries."
+          },
+          "k": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Items to return, at most `limits.k_max`; absent or null = 10. Shared by every query.",
+            "default": 10
+          },
+          "exclude_history": {
+            "type": "boolean",
+            "default": true,
+            "description": "Never return the history's items. Shared by every query."
+          },
+          "include": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Only these items can be returned; absent or null = every item, `[]` = none. Shared by every query."
+          },
+          "exclude": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Never these items. Shared by every query."
+          },
+          "sorted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Best first (true) or in no order (cheaper at large k); absent or null = true. Shared by every query.",
+            "default": true
+          },
+          "views": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "description": "Named views (`GET /v1/views`), ANDed with each other and with `include` and `exclude`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); an unknown name or a view that failed to load = 400 `unknown_view`; absent or null = none. Shared by every query."
+          }
+        }
+      },
+      "RecommendAnswer": {
+        "type": "object",
+        "required": [
+          "ids",
+          "scores",
+          "history"
+        ],
+        "description": "Query u's answer: the single `/v1/recommend` answer for history u.",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The recommended ids, best first when sorted (Python's first array)."
+          },
+          "scores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "Their scores, in the same order (float32 values; Python's second array)."
+          },
+          "history": {
+            "$ref": "#/components/schemas/History"
+          }
+        }
+      },
+      "RecommendBatchResponse": {
+        "type": "object",
+        "required": [
+          "queries",
+          "model",
+          "request_id",
+          "k",
+          "sorted",
+          "views"
+        ],
+        "properties": {
+          "queries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecommendAnswer"
+            },
+            "description": "One per query, in order."
+          },
+          "model": {
+            "$ref": "#/components/schemas/ModelInfo"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "k": {
+            "type": "integer",
+            "description": "The k used (the request's, or 10)."
+          },
+          "sorted": {
+            "type": "boolean",
+            "description": "The sorted used (the request's, or true)."
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The request's `views`, as sent (`[]`: none)."
+          }
+        }
+      },
+      "ScoreQuery": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "history",
+          "ids"
+        ],
+        "properties": {
+          "history": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "As `/v1/recommend`'s."
+          },
+          "weights": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            },
+            "description": "As `/v1/recommend`'s."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The ids to score, at most `limits.max_items` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
+          }
+        }
+      },
+      "ScoreBatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "queries"
+        ],
+        "properties": {
+          "queries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScoreQuery"
+            },
+            "description": "At most `limits.max_batch` (more = 400 `batch_over_max`); `[]` = an answer with no queries."
+          },
+          "views": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "description": "As `/v1/score`'s. Shared by every query."
+          }
+        }
+      },
+      "ScoreAnswer": {
+        "type": "object",
+        "required": [
+          "scores",
+          "history"
+        ],
+        "description": "Query u's answer: the single `/v1/score` answer for history u.",
+        "properties": {
+          "scores": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "float"
+            },
+            "description": "One per requested id, in its order (float32 values); 0 for an id the model doesn't have (or has no column for) or a view excludes."
+          },
+          "history": {
+            "$ref": "#/components/schemas/History"
+          }
+        }
+      },
+      "ScoreBatchResponse": {
+        "type": "object",
+        "required": [
+          "queries",
+          "model",
+          "request_id",
+          "views"
+        ],
+        "properties": {
+          "queries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScoreAnswer"
+            },
+            "description": "One per query, in order."
+          },
+          "model": {
+            "$ref": "#/components/schemas/ModelInfo"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "views": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The request's `views`, as sent (`[]`: none)."
+          }
+        }
+      },
+      "ViewRecord": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "version",
+          "modified",
+          "known",
+          "allowed",
+          "error"
+        ],
+        "description": "A view's numbers (not its ids). A view this instance never loaded: only `name` and `error` set, the rest null.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "include",
+              "exclude",
+              null
+            ],
+            "description": "The view's kind."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "1 when created, + 1 at each change; with `modified`, names this state of the view."
+          },
+          "modified": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The time of that change on the writer's clock, UTC with microseconds (`2026-12-02T10:07:03.123456Z`): compare it exactly."
+          },
+          "known": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Distinct ids of the view's list that the model has."
+          },
+          "allowed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Items the view lets through, of those that can be recommended."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last failed read of the view's file on this instance (null: none); with the numbers set, the view still serves the state they describe."
+          }
+        }
+      },
+      "ViewList": {
+        "type": "object",
+        "required": [
+          "views"
+        ],
+        "properties": {
+          "views": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ViewRecord"
+            },
+            "description": "By name; `[]` when there are none."
+          }
+        }
+      },
+      "ViewChange": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "version",
+          "modified",
+          "known",
+          "allowed",
+          "given",
+          "unknown"
+        ],
+        "description": "The view's record after the call, and the numbers for the ids of that call (as passed, duplicates counted).",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "include",
+              "exclude"
+            ],
+            "description": "The view's kind."
+          },
+          "version": {
+            "type": "integer",
+            "description": "1 when created, + 1 at each change; with `modified`, names this state of the view."
+          },
+          "modified": {
+            "type": "string",
+            "description": "The time of that change on the writer's clock, UTC with microseconds (`2026-12-02T10:07:03.123456Z`): compare it exactly."
+          },
+          "known": {
+            "type": "integer",
+            "description": "Distinct ids of the view's list that the model has."
+          },
+          "allowed": {
+            "type": "integer",
+            "description": "Items the view lets through, of those that can be recommended."
+          },
+          "given": {
+            "type": "integer",
+            "description": "Ids in the call (`ids`, or `add` + `remove`)."
+          },
+          "unknown": {
+            "type": "integer",
+            "description": "Of which the model doesn't have (kept in the store all the same)."
+          }
+        }
+      },
+      "SetView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ids",
+          "kind"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The view's whole list, as given (ids the model doesn't have are kept in the store)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "include",
+              "exclude"
+            ],
+            "description": "`include` = only these ids can be recommended; `exclude` = never these. Required, no default."
+          }
+        }
+      },
+      "UpdateView": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Ids to add to the view's list; absent or null = none."
+          },
+          "remove": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Ids to remove from it; absent or null = none. An id in both = 400 `bad_view_update`."
+          }
+        }
+      },
+      "ViewIds": {
+        "type": "object",
+        "required": [
+          "ids",
+          "kind"
+        ],
+        "description": "What `PUT` takes: the ids of the view's list that the model knows, and its kind.",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "include",
+              "exclude"
+            ],
+            "description": "`include` = only these ids can be recommended; `exclude` = never these. Required, no default."
+          }
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "`unauthorized`: the token is missing or wrong (every call on the write address when `SIMILARIPY_VIEWS_TOKEN` is set). Answered before the body is read, with `Connection: close`.",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ViewNotFound": {
+        "description": "`unknown_view` (no view by this name), or `not_found` (no such route on this address).",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "`internal`: a server error (logged).",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "StoreError": {
+        "description": "`store_error`: the views store failed; nothing changed.",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "BodyTimeout": {
+        "description": "`body_timeout`: the body didn't arrive within `timeouts.header_read`.",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "WriteRefused": {
+        "description": "`write_busy` (another write is running: refused before its body is read, with `Connection: close`), or `views_over_max` (a new name past `views.max_views`).",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ViewBodyTooLarge": {
+        "description": "`body_too_large`: the body is over the view writes' own limit; answered with `Connection: close`, the rest not read.",
+        "headers": {
+          "x-request-id": {
+            "$ref": "#/components/headers/RequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "viewsToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "`SIMILARIPY_VIEWS_TOKEN`, read at start; when set, every call on the write address needs it (compared in constant time). It guards against mistakes: it travels in clear on plain HTTP."
       }
     }
   }

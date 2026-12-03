@@ -36,18 +36,10 @@ history_policy = "truncate"
 # A larger request body is rejected (JSON 413, gRPC OUT_OF_RANGE): about 100k
 # ids per MiB in JSON; raise it for a large include.
 max_body_bytes = 1048576
-# A score request with more items is rejected, never cut.
+# A score request with more ids is rejected, never cut.
 max_items = 10000
 # Open connections; at the cap new ones wait (OS backlog) until one closes.
 max_connections = 1024
-
-[defaults]
-# What a request gets for a field it doesn't send.
-# k (at most limits.k_max): e.g. 500 for candidate generation.
-k = 10
-# false = the same items in no order (retrieval: a ranker re-scores them),
-# cheaper at large k; true = best first (Python's order).
-sorted = false
 
 [timeouts]
 # Seconds a connection has to send a request's headers (and a JSON body: else

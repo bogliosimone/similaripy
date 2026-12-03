@@ -37,13 +37,13 @@ similaripy-server --model models/v3
 Ask for recommendations:
 
 ```bash
-curl -s 127.0.0.1:8080/v1/recommend -d '{"history": [10, 20], "k": 3, "sorted": true}'
+curl -s 127.0.0.1:8080/v1/recommend -d '{"history": [10, 20], "k": 3}'
 ```
 
 ```json
-{"items":[{"id":30,"score":1.0},{"id":40,"score":0.25}],"model":{"name":"v3"},
- "request_id":"8480bc835112df61-0-0","k":3,"sorted":true,"view":null,
- "history":{"sent":2,"truncated":0,"unknown":0}}
+{"ids":[30,40],"scores":[1.0,0.25],"model":{"name":"v3"},
+ "request_id":"8480bc835112df61-0-0","k":3,"sorted":true,"views":[],
+ "history":{"given":2,"truncated":0,"unknown":0}}
 ```
 
 Same answer as `SparseKNN.load_model("models/v3").recommend([10, 20], k=3)`: same
@@ -148,10 +148,8 @@ and meaning: copy it and edit.
 | `limits.max_history` | `1000` | History ids a request uses (Python has no cap). |
 | `limits.history_policy` | `truncate` | A longer history: `truncate` (keep the last `max_history` ids) or `reject` ([History](#history)). |
 | `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include` (about 100k ids per MiB in JSON). |
-| `limits.max_items` | `10000` | A score request with more items is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
+| `limits.max_items` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
 | `limits.max_connections` | `1024` | Open connections (1 to 1000000). At the cap, new ones wait in the OS backlog until one closes (the open ones keep their file descriptors). An idle gRPC channel keeps its slot: size it for your clients' channels plus probes. |
-| `defaults.k` | `10` | `k` of a request that doesn't send it (at most `limits.k_max`): e.g. `500` for candidate generation. |
-| `defaults.sorted` | `false` | `sorted` of a request that doesn't send it ([Sorted or not](#sorted-or-not)); `true` = Python's order. |
 | `timeouts.header_read` | `30` | Seconds a connection has to send a request's headers, and a request its body (JSON: 408; gRPC: `CANCELLED`, `x-error-code` `body_timeout`). Also the idle time after which an HTTP/1.1 keep-alive connection is closed. |
 | `timeouts.drain_delay` | `0` | After SIGTERM: seconds still accepting connections with `/ready` answering 503 ([Shutdown](#shutdown)). |
 | `timeouts.shutdown_grace` | `10` | Then seconds for open requests to finish. |
@@ -171,27 +169,36 @@ The JSON endpoints are also an OpenAPI 3.1 spec,
 (also in the release archive): import it into a client generator or Postman,
 or open it in [Swagger Editor](https://editor.swagger.io) to browse it.
 
+The spec also declares routes later 1.0 changes serve (not served yet; gRPC
+`RecommendBatch` / `ScoreBatch` answer `UNIMPLEMENTED`): the
+batch routes `POST /v1/recommend_batch` and `/v1/score_batch`, the view
+writes on `views.write_addr` (`PUT`, `PATCH`, `DELETE`, `GET
+/v1/views/{name}`) and `GET /v1/views` as a list of records. One difference
+from Python's views there: a write whose only effect is on ids the model
+doesn't know is still a change (the store keeps those ids, and the view's
+`version` goes up); in process it is no change. Answers are the same.
+
 ### `POST /v1/recommend` (JSON)
 
 Fields and defaults as Python's
-[`recommend`](api/serving.md), except `k`, `sorted` and `view` (the
-server's defaults):
+[`recommend`](api/serving.md) (the defaults belong to the request, never to
+a deployment):
 
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `history` | (required) | The user's history, oldest first; ids the model doesn't have are ignored. |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
-| `k` | `defaults.k` (`10`) | Items to return (at most `limits.k_max`); `null` = the default. |
+| `k` | `10` | Items to return (at most `limits.k_max`); `null` = the default. |
 | `exclude_history` | `true` | Never return the history's items. |
 | `include` | every item | Only these items can be returned. |
 | `exclude` | none | Never these items. |
-| `sorted` | `defaults.sorted` | Best first (`true`) or in no particular order. |
-| `view` | none (the whole model) | A named view ([Views](#views)); `""` = none. |
-| `views` | none | More named views, ANDed with `view` ([Views](#views)); at most 8. |
+| `sorted` | `true` | Best first (`true`) or in no particular order ([Sorted or not](#sorted-or-not)); `null` = the default. |
+| `views` | none (the whole model) | Named views, ANDed ([Views](#views)); at most 8. |
 
-The answer: `items` (best first when sorted), then the request's context:
-which `model` answered, the `request_id`, the `k`, `sorted` and `view` used
-(defaults applied; `view` null = the whole model), the `views` as sent, and `history` counts ([History](#history)).
+The answer: `ids` and `scores`, Python's two arrays (best first when sorted),
+then the request's context: which `model` answered, the `request_id`, the `k`
+and `sorted` used (defaults applied), the `views` as sent, and `history`
+counts ([History](#history)).
 
 Headers:
 
@@ -202,7 +209,7 @@ Headers:
 
 ### `POST /v1/score` (JSON)
 
-The scores of given items for one history, as Python's
+The scores of given ids for one history, as Python's
 [`score`](api/serving.md): the item-KNN score of each candidate other
 retrievers found, as a feature for a ranker. The same bits as
 `/v1/recommend`'s score of that item; no top-k, no threshold, history items
@@ -212,19 +219,18 @@ included.
 |-------|---------|---------|
 | `history` | (required) | As `/v1/recommend`'s (cut past `limits.max_history` the same way). |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
-| `items` | (required) | The items to score, at most `limits.max_items`; duplicates are scored again. |
-| `view` | none (the whole model) | A named view: its excluded items score 0. |
-| `views` | none | More named views, as `/v1/recommend`'s: an item any of them excludes scores 0. |
+| `ids` | (required) | The ids to score, at most `limits.max_items`; duplicates are scored again. |
+| `views` | none | Named views, as `/v1/recommend`'s: an id any of them excludes scores 0. |
 
 ```bash
-curl -s 127.0.0.1:8080/v1/score -d '{"history": [10, 20], "items": [30, 40, 99]}'
+curl -s 127.0.0.1:8080/v1/score -d '{"history": [10, 20], "ids": [30, 40, 99]}'
 ```
 
-The answer: `scores`, one per item in the request's order (0 for an item the
+The answer: `scores`, one per id in the request's order (0 for an id the
 model doesn't have, has no column for, e.g. outside a trimmed build's
-candidates, or the view excludes), then the request's context:
-`model`, `request_id`, `view`, `views` and `history` counts, as `/v1/recommend`'s. The
-same headers and errors as `/v1/recommend`, plus `items_over_max`.
+candidates, or a view excludes), then the request's context:
+`model`, `request_id`, `views` and `history` counts, as `/v1/recommend`'s. The
+same headers and errors as `/v1/recommend`, plus `ids_over_max`.
 
 ### Errors
 
@@ -242,9 +248,9 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 |--------|--------|------|
 | 400 | `bad_json` | Not valid JSON, an unknown or missing field, a wrong type |
 | 400 | `k_over_max` | `k` > `limits.k_max` |
-| 400 | `items_over_max` | More score `items` than `limits.max_items` |
+| 400 | `ids_over_max` | More score `ids` than `limits.max_items` |
 | 400 | `history_over_max` | A history over `max_history` with `history_policy = reject` |
-| 400 | `unknown_view` | A `view` (or a name in `views`) with no such view, or a view that failed to load (the message has its error) |
+| 400 | `unknown_view` | A name in `views` with no such view, or a view that failed to load (the message has its error) |
 | 400 | `too_many_views` | More than 8 names in `views` |
 | 400 | `bad_weights` | Weights of the wrong length, not finite, or over 1e30 in magnitude |
 | 400 | `bad_body` | The body couldn't be read (e.g. malformed chunked encoding) |
@@ -307,15 +313,13 @@ differently.
 
 ### Sorted or not
 
-The server's default is unsorted (`defaults.sorted = false`), unlike Python's
-`recommend`: its main use is candidate generation, where a ranker re-scores
-the candidates anyway. `sorted: false` returns the same items and scores in
-no particular order and saves the final sort: 19-50% of the compute at `k` ≥
-1000 (JSON +8..+13% requests/s at `k` 1000-2000). The order is fixed for a
-given model and server config, but can change with `server.block_size` or
-`server.threads`. To use the answer's first N items as a top N, send
-`"sorted": true` (or set `defaults.sorted = true`); the answer's `sorted`
-says which order it has.
+A request is sorted by default, as Python's `recommend`. For candidate
+generation, where a ranker re-scores the candidates anyway, send
+`"sorted": false`: the same items and scores in no particular order, without
+the final sort: 19-50% of the compute at `k` ≥ 1000 (JSON +8..+13%
+requests/s at `k` 1000-2000). The order is fixed for a given model and server
+config, but can change with `server.block_size` or `server.threads`. The
+answer's `sorted` says which order it has.
 
 ### Dislikes
 
@@ -341,9 +345,9 @@ The history is used oldest → newest, at most `limits.max_history` ids:
 - `reject`: a longer history is a 400 / `INVALID_ARGUMENT`.
 
 An empty history (a new user) is not an error: the answer has no items
-(`"items": []`; `/v1/score`: all scores 0). Fall back to something else, e.g. popular items.
+(`"ids": []`; `/v1/score`: all scores 0). Fall back to something else, e.g. popular items.
 
-Each answer counts its history: `sent` (ids sent), `truncated` (cut) and
+Each answer counts its history: `given` (ids sent), `truncated` (cut) and
 `unknown` (ids the model doesn't have, among the rest: ignored). A high
 `unknown` rate usually means a client sends ids from another catalogue or
 model version.
@@ -351,7 +355,7 @@ model version.
 ## Views
 
 A view is a named set of items that can be recommended (e.g. "in stock in
-Italy"): the server-side form of [`model.view`](serving.md#availability),
+Italy"): the server-side form of [`set_view`](serving.md#availability),
 one bit per item, S shared. Views come from one folder, `views.dir`: each
 view is one or two files named after it, one integer id per line
 (`np.savetxt(path, ids, fmt="%d")`).
@@ -382,17 +386,16 @@ Ids the model doesn't have are ignored: the start-up log and `GET /v1/views`
 show how many ids of each file the model knows (a file in the wrong id
 space reads "0 known").
 
-A request picks one view with `"view": "in_stock"`. Without one (or with
-`"view": ""`) it gets the whole model, as `SparseKNN.recommend` does: there
-is no default view. An unknown name is a 400 `unknown_view`; so is a view
+A request names views with `"views": ["in_stock"]`. Without any it gets the
+whole model, as `SparseKNN.recommend` does: there is no default view. An unknown name is a 400 `unknown_view`; so is a view
 whose files failed to load at start (the message has the error; `GET
 /v1/views` lists it with `allowed: null`). The request's own `include` /
 `exclude` apply on top (AND): a request can narrow a view, never widen it.
 Example: view `in_stock` = items 1-1000, request `"include": [5, 7, 2000]` →
 candidates 5 and 7 (2000 is not in stock).
 
-`"views": ["no_adult", "eu"]` adds more views: an item must be allowed by
-`view` (if any) and by every one of them, so several rules combine per
+`"views": ["no_adult", "eu"]` names more views: an item must be allowed by
+every one of them, so several rules combine per
 request without a view for each combination. At most 8 names (more: 400
 `too_many_views`), by design: every view past the second adds a test per
 candidate, so a combination that needs more is cheaper precomputed as one
@@ -514,7 +517,7 @@ starts from it, never from another pod.
 Cost (Yambda 500M, one thread): a request without a view pays nothing; a
 broad view (90% of the items) about +3% CPU per request; a narrow one (10%)
 +10-14% at `k` 100 and +3% at `k` 2000, as more candidates are checked
-against it. `view` plus one name in `views` (two masks) costs what one view
+against it. Two names in `views` (two masks) cost what one view
 costs; three or more masks pay a test per mask for each candidate (+15-50%
 per request vs the same rules as one view): for a combination served often,
 write it as one view.
@@ -588,11 +591,11 @@ at least one of its files does.
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
 | `threads`, `block_size`, `items`, `active_items` | Gauges: the setup |
 | `requests_total{thread}` | Requests computed, per thread |
-| `bad_requests_total` | Requests rejected before compute (JSON body: parse, unreadable, 408, 413; `k`, score `items`, history, view, weights of a cut history) |
+| `bad_requests_total` | Requests rejected before compute (JSON body: parse, unreadable, 408, 413; `k`, score `ids`, history, views, weights of a cut history) |
 | `errors_total` | Requests the model rejected (weights) |
 | `truncated_total` | Histories cut to `max_history` |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
-| `view_requests_total{view}` | Requests per named view, `view` and each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
+| `view_requests_total{view}` | Requests per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
 | `view_reloads_total` | Folder scans that added, rebuilt or removed a view ([Updating views](#updating-views)) |
 | `view_reload_errors_total{view}` | Changes to a view's files that failed to read (it kept its previous ids, or isn't served if it had none) |
 | `view_last_reload_timestamp_seconds` | Unix time of the last scan that changed a view, 0 = none since start: alert when it gets older than your update period |
