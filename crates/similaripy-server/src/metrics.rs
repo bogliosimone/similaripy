@@ -263,7 +263,7 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         );
     }
     let help =
-        "View scans that added, rebuilt or removed a view (views.dir, views.reload_interval).";
+        "View scans that added, rebuilt or removed a view (views.path, views.reload_interval).";
     head(&mut o, "view_reloads_total", "counter", help);
     let _ = writeln!(
         o,

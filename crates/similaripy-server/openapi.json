@@ -131,7 +131,7 @@
       "post": {
         "operationId": "score",
         "summary": "Scores of given ids for one history",
-        "description": "The item-KNN score of each id for the history (e.g. a ranker's feature for other retrievers' candidates): the same bits as `/v1/recommend`'s score of that id and as Python's `SparseKNN.score`. No top-k, no threshold, history ids included. 0 for an id the model doesn't have (or has no column for, e.g. outside a trimmed build's candidates) or a view excludes. The history is cut as `/v1/recommend`'s; more `ids` than `limits.max_items` is an error (`ids_over_max`), never cut.",
+        "description": "The item-KNN score of each id for the history (e.g. a ranker's feature for other retrievers' candidates): the same bits as `/v1/recommend`'s score of that id and as Python's `SparseKNN.score`. No top-k, no threshold, history ids included. 0 for an id the model doesn't have (or has no column for, e.g. outside a trimmed build's candidates) or a view excludes. The history is cut as `/v1/recommend`'s; more `ids` than `limits.max_ids` is an error (`ids_over_max`), never cut.",
         "parameters": [
           {
             "$ref": "#/components/parameters/RequestId"
@@ -957,7 +957,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Items to return, at most `limits.k_max`; absent or null = 10.",
+            "description": "Items to return, at most `limits.max_k`; absent or null = 10.",
             "default": 10
           },
           "exclude_history": {
@@ -1040,7 +1040,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The ids to score, at most `limits.max_items` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
+            "description": "The ids to score, at most `limits.max_ids` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
           },
           "views": {
             "type": [
@@ -1212,7 +1212,7 @@
         "example": {
           "error": {
             "code": "k_over_max",
-            "message": "k = 5000 > k_max = 2000",
+            "message": "k = 5000 > max_k = 2000",
             "request_id": "abc-1"
           }
         }
@@ -1281,15 +1281,15 @@
           "limits": {
             "type": "object",
             "required": [
-              "k_max",
+              "max_k",
               "max_history",
               "history_policy",
               "max_body_bytes",
-              "max_items",
+              "max_ids",
               "max_connections"
             ],
             "properties": {
-              "k_max": {
+              "max_k": {
                 "type": "integer"
               },
               "max_history": {
@@ -1305,7 +1305,7 @@
               "max_body_bytes": {
                 "type": "integer"
               },
-              "max_items": {
+              "max_ids": {
                 "type": "integer"
               },
               "max_connections": {
@@ -1339,12 +1339,12 @@
           "views": {
             "type": "object",
             "required": [
-              "dir",
+              "path",
               "reload_interval",
               "max_views"
             ],
             "properties": {
-              "dir": {
+              "path": {
                 "type": "string"
               },
               "reload_interval": {
@@ -1405,7 +1405,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "Items to return, at most `limits.k_max`; absent or null = 10. Shared by every query.",
+            "description": "Items to return, at most `limits.max_k`; absent or null = 10. Shared by every query.",
             "default": 10
           },
           "exclude_history": {
@@ -1559,7 +1559,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The ids to score, at most `limits.max_items` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
+            "description": "The ids to score, at most `limits.max_ids` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
           }
         }
       },

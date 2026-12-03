@@ -50,17 +50,16 @@ pub struct ServerConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct Limits {
     /// A larger k is rejected (400 / INVALID_ARGUMENT).
-    pub k_max: usize,
+    pub max_k: usize,
     /// History ids a request uses; a longer history follows `history_policy`.
-    /// Default 1000: Python has no cap, so offline evaluation and the server
-    /// agree on all but the longest histories.
+    /// 0 (the default) = no cap, as Python: a protection to opt into.
     pub max_history: usize,
     pub history_policy: HistoryPolicy,
     /// A larger request body is rejected (JSON 413, gRPC OUT_OF_RANGE).
     pub max_body_bytes: usize,
-    /// A score request with more items is rejected (400 / INVALID_ARGUMENT),
+    /// A score request with more ids is rejected (400 / INVALID_ARGUMENT),
     /// never cut: a ranker would get features for some candidates only.
-    pub max_items: usize,
+    pub max_ids: usize,
     /// Open connections; at the cap new ones wait in the OS backlog until one
     /// closes (keeps fds for the open ones: no EMFILE at the accept).
     pub max_connections: usize,
@@ -102,7 +101,7 @@ pub struct Timeouts {
 #[serde(deny_unknown_fields, default)]
 pub struct Views {
     /// The views' folder; "" = no views. Must be readable at start.
-    pub dir: PathBuf,
+    pub path: PathBuf,
     /// Seconds between scans of the folder: a new view is added, a changed
     /// file (contents, or a renamed / symlinked new file in its place)
     /// rebuilds its view, a view whose files are gone for two scans in a row
@@ -133,14 +132,24 @@ impl Default for ServerConfig {
     }
 }
 
+impl Limits {
+    /// The oldest ids cut from a history of `n` ids: none without a cap.
+    pub fn history_cut(&self, n: usize) -> usize {
+        match self.max_history {
+            0 => 0,
+            m => n.saturating_sub(m),
+        }
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            k_max: 2000,
-            max_history: 1000,
+            max_k: 2000,
+            max_history: 0,
             history_policy: HistoryPolicy::Truncate,
             max_body_bytes: crate::BODY_LIMIT,
-            max_items: 10_000,
+            max_ids: 10_000,
             max_connections: 1024,
         }
     }
@@ -149,7 +158,7 @@ impl Default for Limits {
 impl Default for Views {
     fn default() -> Self {
         Self {
-            dir: PathBuf::new(),
+            path: PathBuf::new(),
             reload_interval: 10.0,
             max_views: 1024,
         }
@@ -218,14 +227,14 @@ impl Config {
         Ok(())
     }
 
-    /// `max_body_bytes`, `max_items` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
+    /// `max_body_bytes`, `max_ids` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
     /// panics past 2^61); `parse` and `App::new` both call it.
     pub fn check_limits(&self) -> Result<(), String> {
         if self.limits.max_body_bytes == 0 {
             return Err("limits.max_body_bytes must be >= 1".into());
         }
-        if self.limits.max_items == 0 {
-            return Err("limits.max_items must be >= 1".into());
+        if self.limits.max_ids == 0 {
+            return Err("limits.max_ids must be >= 1".into());
         }
         if !(1..=1_000_000).contains(&self.limits.max_connections) {
             return Err("limits.max_connections must be 1 to 1000000".into());
@@ -255,13 +264,12 @@ pub fn version() -> String {
 }
 
 /// Short flags from before the config file, kept for scripts.
-const ALIASES: [(&str, &str); 6] = [
+const ALIASES: [(&str, &str); 5] = [
     ("--model", "model.path"),
     ("--addr", "server.addr"),
     ("--threads", "server.threads"),
     ("--block-size", "server.block_size"),
     ("--max-history", "limits.max_history"),
-    ("--k-max", "limits.k_max"),
 ];
 
 /// The config from `args` (without the program name) and `env` (only
@@ -489,7 +497,7 @@ mod tests {
     #[test]
     fn defaults_then_file_then_env_then_flags() {
         let f = file(
-            "[model]\npath = \"/m\"\n[limits]\nk_max = 1\nmax_history = 1\nmax_body_bytes = 1\n",
+            "[model]\npath = \"/m\"\n[limits]\nmax_k = 1\nmax_history = 1\nmax_body_bytes = 1\n",
         );
         let env = [
             ("SIMILARIPY_LIMITS__MAX_HISTORY", "2"),
@@ -497,17 +505,14 @@ mod tests {
         ];
         let flags = ["--config", &f.0, "--limits.max_body_bytes", "3"];
         let c = cfg(&flags, &env).unwrap();
-        assert_eq!(c.limits.k_max, 1); // file over default
+        assert_eq!(c.limits.max_k, 1); // file over default
         assert_eq!(c.limits.max_history, 2); // env over file
         assert_eq!(c.limits.max_body_bytes, 3); // flag over env over file
         assert_eq!(c.limits.history_policy, HistoryPolicy::Truncate); // default
         assert_eq!(c.server, ServerConfig::default());
         // Without the file: the default under env.
-        assert_eq!(cfg(&["--model", "/m"], &env).unwrap().limits.k_max, 2000);
-        assert_eq!(
-            cfg(&["--model", "/m"], &[]).unwrap().limits.max_history,
-            1000
-        );
+        assert_eq!(cfg(&["--model", "/m"], &env).unwrap().limits.max_k, 2000);
+        assert_eq!(cfg(&["--model", "/m"], &[]).unwrap().limits.max_history, 0);
     }
 
     #[test]
@@ -524,11 +529,11 @@ mod tests {
                 block_size: BlockSize::Size(64),
             },
             limits: Limits {
-                k_max: 7,
+                max_k: 7,
                 max_history: 8,
                 history_policy: HistoryPolicy::Reject,
                 max_body_bytes: 4096,
-                max_items: 9,
+                max_ids: 9,
                 max_connections: 11,
             },
             timeouts: Timeouts {
@@ -537,7 +542,7 @@ mod tests {
                 shutdown_grace: 0.25,
             },
             views: Views {
-                dir: "2026".into(),
+                path: "2026".into(),
                 reload_interval: 2.0,
                 max_views: 12,
             },
@@ -549,18 +554,18 @@ mod tests {
             ("server.addr", "0.0.0.0:9"),
             ("server.threads", "3"),
             ("server.block_size", "64"),
-            ("limits.k_max", "7"),
+            ("limits.max_k", "7"),
             ("limits.max_history", "8"),
             ("limits.history_policy", "reject"),
             ("limits.max_body_bytes", "4096"),
-            ("limits.max_items", "9"),
+            ("limits.max_ids", "9"),
             ("limits.max_connections", "11"),
             ("timeouts.header_read", "2.5"),
             // an integer for a float key
             ("timeouts.drain_delay", "5"),
             ("timeouts.shutdown_grace", "0.25"),
             // a number-like path stays a string
-            ("views.dir", "2026"),
+            ("views.path", "2026"),
             ("views.reload_interval", "2"),
             ("views.max_views", "12"),
         ];
@@ -589,12 +594,27 @@ mod tests {
     }
 
     #[test]
+    fn history_cap_zero_is_none() {
+        let mut l = Limits::default();
+        assert_eq!((l.max_history, l.history_cut(1_000_000)), (0, 0));
+        l.max_history = 3;
+        assert_eq!(
+            (l.history_cut(5), l.history_cut(3), l.history_cut(0)),
+            (2, 0, 0)
+        );
+    }
+
+    #[test]
     fn unknown_keys_are_errors_naming_them() {
-        let f = file("[model]\npath = \"/m\"\n[limits]\nk_maxx = 3\n");
+        // The names before 1.0 too (renamed, never released): unknown.
+        let f = file("[model]\npath = \"/m\"\n[limits]\nk_max = 3\n");
         let e = cfg(&["--config", &f.0], &[]).unwrap_err();
-        assert!(e.contains("k_maxx") && e.contains("limits"), "{e}");
-        let e = cfg(&["--model", "/m", "--limits.k_maxx", "3"], &[]).unwrap_err();
-        assert!(e.contains("k_maxx"), "{e}");
+        assert!(e.contains("k_max") && e.contains("limits"), "{e}");
+        for old in ["--limits.k_max", "--limits.max_items", "--views.dir"] {
+            let e = cfg(&["--model", "/m", old, "3"], &[]).unwrap_err();
+            let key = old.rsplit('.').next().unwrap();
+            assert!(e.contains(&format!("unknown field `{key}`")), "{e}");
+        }
         let e = cfg(&["--model", "/m"], &[("SIMILARIPY_SERVR__ADDR", "x")]).unwrap_err();
         assert!(e.contains("servr"), "{e}");
         let e = cfg(&["--model", "/m", "--treads", "3"], &[]).unwrap_err();
@@ -609,8 +629,8 @@ mod tests {
             (c.model.path.to_str(), &c.server.addr[..]),
             (Some("2026"), "8080")
         );
-        let e = cfg(&["--model", "/m", "--k-max", "lots"], &[]).unwrap_err();
-        assert!(e.contains("limits.k_max"), "{e}");
+        let e = cfg(&["--model", "/m", "--limits.max_k", "lots"], &[]).unwrap_err();
+        assert!(e.contains("limits.max_k"), "{e}");
         for (v, want) in [
             ("auto", BlockSize::Auto),
             ("off", BlockSize::Off),
@@ -639,10 +659,10 @@ mod tests {
             let e = cfg(&["--model", "/m", "--limits.max_connections", v], &[]).unwrap_err();
             assert!(e.contains("max_connections"), "{e}");
         }
-        let e = cfg(&["--model", "/m", "--limits.max_items", "0"], &[]).unwrap_err();
-        assert!(e.contains("max_items"), "{e}");
+        let e = cfg(&["--model", "/m", "--limits.max_ids", "0"], &[]).unwrap_err();
+        assert!(e.contains("max_ids"), "{e}");
         // views.reload_interval: seconds; [views] holds only its keys (no
-        // [views.NAME] sections, no defaults.view: views come from views.dir)
+        // [views.NAME] sections, no defaults.view: views come from views.path)
         let e = cfg(&["--model", "/m", "--views.reload_interval", "-1"], &[]).unwrap_err();
         assert!(e.contains("views.reload_interval = -1"), "{e}");
         let e = cfg(&["--model", "/m", "--views.reload_interval", "1e-10"], &[]).unwrap_err();
@@ -706,14 +726,14 @@ mod tests {
             e.contains("SIMILARIPY_MODEL__") && e.contains("empty"),
             "{e}"
         );
-        let e = cfg(&["--model", "/m", "--limits.k_max", "x"], &[]).unwrap_err();
-        assert!(e.starts_with("--limits.k_max:"), "{e}");
+        let e = cfg(&["--model", "/m", "--limits.max_k", "x"], &[]).unwrap_err();
+        assert!(e.starts_with("--limits.max_k:"), "{e}");
     }
 
     #[test]
     fn flags_take_key_equals_value() {
-        let c = cfg(&["--model=/m", "--limits.k_max=5", "--addr=h:1"], &[]).unwrap();
-        assert_eq!((c.limits.k_max, &c.server.addr[..]), (5, "h:1"));
+        let c = cfg(&["--model=/m", "--limits.max_k=5", "--addr=h:1"], &[]).unwrap();
+        assert_eq!((c.limits.max_k, &c.server.addr[..]), (5, "h:1"));
     }
 
     #[test]
@@ -763,7 +783,7 @@ mod tests {
                 "off",
                 "--max-history",
                 "5",
-                "--k-max",
+                "--limits.max_k",
                 "6",
                 "--no-mmap",
             ],
@@ -774,11 +794,13 @@ mod tests {
             (
                 c.server.threads,
                 c.limits.max_history,
-                c.limits.k_max,
+                c.limits.max_k,
                 c.model.mmap
             ),
             (2, 5, 6, false)
         );
+        // Renamed keys keep no short form (never released): `--k-max` is gone.
+        assert!(cfg(&["--model", "/m", "--k-max", "6"], &[]).is_err());
         let none = std::iter::empty();
         assert!(matches!(
             parse(["--version".into()], none),

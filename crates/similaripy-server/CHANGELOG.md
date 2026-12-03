@@ -19,7 +19,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `sorted` true, `exclude_history` true), never a deployment's.
 - `POST /v1/score` (JSON) and gRPC `Score`: the scores of given `ids` for
   one history (a ranker's feature), the same bits as Python's
-  `SparseKNN.score`; at most `limits.max_items` ids (default 10000).
+  `SparseKNN.score`; at most `limits.max_ids` ids (default 10000).
 - In the contract, served by later 1.0 changes: `POST /v1/recommend_batch`,
   `/v1/score_batch` and gRPC `RecommendBatch` / `ScoreBatch` (UNIMPLEMENTED
   until then); the view writes on `views.write_addr` (`PUT`, `PATCH`,
@@ -35,7 +35,8 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - Config: a TOML file, `SIMILARIPY_<SECTION>__<KEY>` env vars and
   `--section.key` flags; `--print-config`, `GET /config`; an unknown key is a
   start-up error.
-- Limits: `k_max`, `max_history` with `history_policy` truncate or reject,
+- Limits: `max_k`, `max_history` (default 0: no cap, as Python) with
+  `history_policy` truncate or reject,
   `max_body_bytes` (default 1 MiB, JSON and gRPC), `max_connections`
   (default 1024; more wait in the OS backlog); at most 64 HTTP/2 streams per
   connection and 16 KB of headers; a request body not received within
@@ -48,7 +49,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata. One stderr line per server
   error.
-- Named views from one folder, `views.dir`: `NAME.include.txt` and / or
+- Named views from one folder, `views.path`: `NAME.include.txt` and / or
   `NAME.exclude.txt`, one id per line, full-line `#` comments (the format is
   stable within 1.x and lives in the core: `similaripy_core::serve::view_file`
   reads it and writes it atomically; dot-files and other names ignored,

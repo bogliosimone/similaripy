@@ -83,7 +83,7 @@ fn config(threads: usize) -> Config {
     // Several blocks here, one block in the Python reference: same bits.
     c.server.block_size = BlockSize::Size(16);
     c.limits.max_history = 20;
-    c.limits.k_max = 50;
+    c.limits.max_k = 50;
     c.model.name = "knn-test".into();
     c
 }
@@ -343,7 +343,7 @@ fn edge_rejections() {
                 r#"{"history": [1000], "k": 51}"#,
                 400,
                 "k_over_max",
-                "k_max",
+                "max_k",
             ),
             // The pre-1.0 name: a clear error, never an empty history.
             (r#"{"ids": [1000]}"#, 400, "bad_json", "unknown field `ids`"),
@@ -584,7 +584,7 @@ fn grpc_errors_are_status_codes() {
                     ..Default::default()
                 },
                 "k_over_max",
-                "k_max",
+                "max_k",
             ),
             (
                 RecommendRequest {
@@ -750,6 +750,29 @@ async fn post_to_with(
     let body = Some(Bytes::from(body.to_string()));
     let (status, h, b) = send_with(&mut c, path, body, headers).await.unwrap();
     (status, h, String::from_utf8(b.to_vec()).unwrap())
+}
+
+#[test]
+fn no_history_cap_by_default() {
+    // The shipped limits: max_history 0 = the whole history, as Python;
+    // 1500 ids (past the warm-up's 1000), nothing cut.
+    let mut cfg = config(1);
+    cfg.limits.max_history = Config::default().limits.max_history;
+    let addr = start(cfg, false);
+    let ids: Vec<i64> = (0..1500).map(|i| 1000 + 7 * (i % (N as i64 + 3))).collect();
+    let body = serde_json::json!({ "history": ids, "k": 7 }).to_string();
+    block_on(async {
+        let (status, text) = post(addr, &body).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let got: Reply = serde_json::from_str(&text).unwrap();
+        assert_eq!((got.history.given, got.history.truncated), (1500, 0));
+        let req = Request {
+            ids: &ids,
+            k: 7,
+            ..Default::default()
+        };
+        assert_eq!(got.answer(), python(&model(), &req));
+    });
 }
 
 #[test]
@@ -942,7 +965,7 @@ fn lines(ids: impl IntoIterator<Item = i64>) -> String {
     ids.into_iter().map(|i| format!("{i}\n")).collect()
 }
 
-/// A views folder (`views.dir`) in the temp dir, removed on drop.
+/// A views folder (`views.path`) in the temp dir, removed on drop.
 struct ViewsDir(std::path::PathBuf);
 
 impl Drop for ViewsDir {
@@ -995,7 +1018,7 @@ fn views_config(threads: usize) -> (Config, ViewsDir) {
     d.write("both.include.txt", &even);
     d.write("both.exclude.txt", &head);
     let mut c = config(threads);
-    c.views.dir = d.0.clone();
+    c.views.path = d.0.clone();
     (c, d)
 }
 
@@ -1596,7 +1619,7 @@ fn view_reload_follows_a_configmap_symlink_swap() {
     symlink("..v1", dir.path("..data")).unwrap();
     symlink(format!("..data/{EVEN_FILE}"), dir.path(EVEN_FILE)).unwrap();
     let mut cfg = config(1);
-    cfg.views.dir = dir.0.clone();
+    cfg.views.path = dir.0.clone();
     cfg.views.reload_interval = 0.0;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let addr = start_app(&app);
@@ -1631,7 +1654,7 @@ fn core_written_view_files_load_in_the_server() {
         ),
     );
     let mut cfg = config(1);
-    cfg.views.dir = dir.0.clone();
+    cfg.views.path = dir.0.clone();
     cfg.views.reload_interval = 0.0;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let addr = start_app(&app);
@@ -1817,9 +1840,12 @@ fn view_folder_rules_at_start() {
         .collect();
     assert_eq!(names, ["both", "even"]);
     // The folder itself must be readable.
-    cfg.views.dir = "/nonexistent/similaripy-views".into();
+    cfg.views.path = "/nonexistent/similaripy-views".into();
     let e = App::new(model(), cfg).err().unwrap();
-    assert!(e.contains("views.dir /nonexistent/similaripy-views"), "{e}");
+    assert!(
+        e.contains("views.path /nonexistent/similaripy-views"),
+        "{e}"
+    );
 }
 
 // ---- hardening ----
@@ -2287,7 +2313,7 @@ fn score_equals_recommend_scores() {
 #[test]
 fn score_presence_rules_errors_and_metrics() {
     let mut cfg = config(1);
-    cfg.limits.max_items = 3;
+    cfg.limits.max_ids = 3;
     let addr = start(cfg, false);
     block_on(async {
         let ok = |text: &str| serde_json::from_str::<ScoreReply>(text).unwrap();
@@ -2336,7 +2362,7 @@ fn score_presence_rules_errors_and_metrics() {
             (
                 r#"{"history": [1000], "ids": [1, 2, 3, 4]}"#,
                 "ids_over_max",
-                "4 ids > max_items = 3",
+                "4 ids > max_ids = 3",
             ),
             (
                 r#"{"history": [1000, 1007], "weights": [1], "ids": [1]}"#,

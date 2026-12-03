@@ -1,5 +1,5 @@
 //! Named views: each a core `Model::view` of the served model (S shared, one
-//! bit per item), read from the `views.dir` folder: `NAME.include.txt` (the
+//! bit per item), read from the `views.path` folder: `NAME.include.txt` (the
 //! items it allows; absent: all) and / or `NAME.exclude.txt` (the items it
 //! removes), one id per line. Each scan adds new names, rebuilds the views
 //! whose files changed, shares the others (`Arc`, same model only) and
@@ -171,11 +171,11 @@ pub fn scan(
     same_model: bool,
     threads: usize,
 ) -> Result<Option<Rebuilt>, String> {
-    let dir = &cfg.dir;
+    let dir = &cfg.path;
     let mut skipped_lines = vec![];
     // Stamped before the reads: a write during them is a change next time.
     let mut now = list(dir, &mut seen.bad, &mut skipped_lines)
-        .map_err(|e| format!("views.dir {}: {e}", dir.display()))?;
+        .map_err(|e| format!("views.path {}: {e}", dir.display()))?;
     // A file gone since the last scan stays one more scan (A15).
     let mut missing = BTreeSet::new();
     for (name, was) in &seen.views {
@@ -419,7 +419,7 @@ mod tests {
         std::fs::write(dir.join("a.include.txt"), "10\n").unwrap();
         std::fs::write(dir.join("b.exclude.txt"), "20\n").unwrap();
         let cfg = crate::config::Views {
-            dir: dir.clone(),
+            path: dir.clone(),
             ..Default::default()
         };
         let (base, mut seen) = (model(), Seen::default());
