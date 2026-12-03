@@ -517,7 +517,10 @@ impl ViewTable {
                 return Ok(v.record(name));
             };
             let Some(version) = old.map_or(Some(1), |v| v.version.checked_add(1)) else {
-                return invalid(format!("view {name:?}: version {} is the last", u64::MAX));
+                return refused(
+                    Reason::ViewUpdate,
+                    format!("view {name:?}: version {} is the last", u64::MAX),
+                );
             };
             let modified = Modified::next(cur.last)?;
             let view = View {

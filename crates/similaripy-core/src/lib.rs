@@ -42,7 +42,8 @@ pub enum Reason {
     ViewName,
     /// A view kind other than include / exclude.
     ViewKind,
-    /// An update with the same id in `add` and `remove`.
+    /// A change the view can't take: an update with the same id in `add`
+    /// and `remove`, or a view already at the last `version`.
     ViewUpdate,
     /// A view file (`serve::view_file::ViewFile`) that is not one: another
     /// format, a bad header, cut.

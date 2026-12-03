@@ -56,6 +56,11 @@ fn round_trips_at_the_edges() {
         };
         assert_eq!(ViewFile::decode(&f.encode()).unwrap(), f);
     }
+    // Numbers with a `+` or leading zeros read as their value (documented).
+    let loose = "similaripy-view 1\nkind include\nversion +042\n\
+                 modified 2026-12-02T10:07:03.123456Z\ncount 03\n+5\n-0\n007\n";
+    let f = ViewFile::decode(loose.as_bytes()).unwrap();
+    assert_eq!((f.version, f.ids), (42, vec![5, 0, 7]));
     // More ids than `count`: refused as fewer are.
     let text = String::from_utf8(file(Kind::Include, vec![1]).encode()).unwrap() + "2\n";
     assert!(refused(text.as_bytes()).contains("count 1, 2 ids"));

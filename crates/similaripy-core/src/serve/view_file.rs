@@ -234,7 +234,8 @@ impl ViewFile {
         let modified = Modified::parse(modified)
             .map_err(|_| bad(4, "modified: YYYY-MM-DDTHH:MM:SS.ffffffZ"))?;
         let count: usize = count.parse().map_err(|_| bad(5, "count: an integer"))?;
-        // Every id line takes 2 bytes or more: a huge `count` allocates nothing.
+        // Every id line takes 2 bytes or more: a huge `count` reserves at most
+        // 4x the file (8 bytes per id), never more.
         let mut ids = Vec::with_capacity(count.min(bytes.len() / 2));
         for (i, l) in lines.enumerate() {
             ids.push(l.parse().map_err(|_| bad(6 + i, "not an integer id"))?);
