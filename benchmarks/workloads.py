@@ -278,13 +278,17 @@ def serve_cases(URM, opts):
     trim = {}
     if opts["candidates"]:  # the N most popular items (entries per column of S): a smaller catalogue on real data
         counts = np.bincount(S.indices, minlength=S.shape[0])
-        trim["candidate_items"] = np.argsort(-counts, kind="stable")[: opts["candidates"]]
+        trim[compat.CANDIDATES] = np.argsort(-counts, kind="stable")[: opts["candidates"]]
     rec = _loaded(
         SparseKNN(S, **io, **trim, **compat.block_size_kwargs(opts["block_size"])), opts["load"], opts["block_size"]
     )
     n_active = compat.serving_n_active(rec)
     info = {"model": opts["model"], "model_k": opts["model_k"], "s_nnz": int(S.nnz), "n_active": n_active}
-    info |= {"block_size": opts["block_size"], "item_order": io.get("item_order"), "transpose": opts["transpose"]}
+    info |= {
+        "block_size": opts["block_size"],
+        "item_order": next(iter(io.values()), None),
+        "transpose": opts["transpose"],
+    }
     info["candidates"] = opts["candidates"]
     info["load"] = opts["load"]
     if cached:
@@ -344,15 +348,15 @@ def serve_cases(URM, opts):
 
 
 def _loaded(model, how, block_size):
-    """`model` as timed: as built, or saved to a temp dir removed at exit and loaded back with `SparseKNN.load`
+    """`model` as timed: as built, or saved to a temp dir removed at exit and loaded back with `SparseKNN.load_model`
     (mapped or read: the production path, whose arrays are `Buf::Mapped` / owned), with the build's `block_size`
     (a runtime setting, not saved: W1)."""
     if how == "build":
         return model
     tmp = Path(tempfile.mkdtemp(prefix="similaripy-bench-")) / "model"
     atexit.register(shutil.rmtree, tmp.parent, ignore_errors=True)
-    model.save(tmp)
-    return type(model).load(tmp, mmap=how == "mmap", **compat.load_block_size_kwargs(block_size))
+    getattr(model, compat.SAVE)(tmp)
+    return getattr(type(model), compat.LOAD)(tmp, mmap=how == "mmap", **compat.load_block_size_kwargs(block_size))
 
 
 def _save_tmp(S):

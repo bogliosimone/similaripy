@@ -1,6 +1,6 @@
 # 💾 Saved model format
 
-`SparseKNN.save(path)` writes a plain directory: a few `.npy` files plus
+`SparseKNN.save_model(path)` writes a plain directory: a few `.npy` files plus
 `meta.json`. Any tool that reads numpy files and JSON can read a saved model,
 and this page is the contract. It describes format `1`.
 
@@ -20,7 +20,7 @@ model/
 ```
 
 - `meta.json` is written last: a directory without it is an incomplete save
-  (`load` refuses it).
+  (`load_model` refuses it).
 - Files and `meta.json` keys a reader doesn't know are ignored (see
   [Compatibility rules](#compatibility-rules)).
 
@@ -29,15 +29,15 @@ model/
 A model has two kinds of item ids:
 
 - **Original ids** `0 .. n_cols - 1`: the columns of the `S` the model was
-  built from. With `item_ids`, item `c` is called `item_ids[c]` in requests and
-  answers; without, it is called `c`.
+  built from. With ids (`SparseKNN(S, ids=...)`, saved as `item_ids.npy`),
+  item `c` is called `item_ids[c]` in requests and answers; without, it is called `c`.
 - **Internal ids** `0 .. n_items - 1`: the model's own layout (its
-  `item_order`). `item_columns[i]` is the original id of internal item `i`.
+  `layout`). `item_columns[i]` is the original id of internal item `i`.
 
 Original items that `item_columns` doesn't list were dropped at build: the
 model doesn't know them (ignored in a history, never recommended). Internal
 items that never appear as a neighbour (`col`) can be in a history but are
-never recommended (items outside `candidate_items`). The order of
+never recommended (items outside `candidate_ids`). The order of
 internal ids also breaks ties: of two items with exactly the same score, the
 lower internal id comes first.
 
@@ -101,7 +101,7 @@ from similaripy.serving import SparseKNN
 # A small model to read back (any saved model works the same)
 S = sp.random(50, 50, density=0.1, random_state=0, format="csr", dtype=np.float32)
 path = Path(tempfile.mkdtemp()) / "model"
-SparseKNN(S, item_ids=np.arange(50) * 10).save(path)
+SparseKNN(S, ids=np.arange(50) * 10).save_model(path)
 
 meta = json.loads((path / "meta.json").read_text())
 assert meta["kind"] == "SparseKNN" and meta["format"] <= 1
@@ -130,7 +130,7 @@ def recommend(history, k=10):
 
 
 ids, scores = recommend([30, 70, 120], k=5)
-want_ids, want_scores = SparseKNN.load(path).recommend([30, 70, 120], k=5)
+want_ids, want_scores = SparseKNN.load_model(path).recommend([30, 70, 120], k=5)
 assert np.array_equal(ids, want_ids) and np.allclose(scores, want_scores)
 ```
 
@@ -155,4 +155,4 @@ changes a saved model: with `mmap=True`, changing a file that a process has
 mapped is undefined behaviour. Save each version to its own directory and
 switch what the workers load (see [Saving and loading](serving.md#saving-and-loading)).
 Another tool writing this format should do the same, write `meta.json` last,
-and keep to the dtypes and invariants above: `load` checks all of them.
+and keep to the dtypes and invariants above: `load_model` checks all of them.

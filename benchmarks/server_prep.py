@@ -9,11 +9,12 @@ Usage (from the repo root):
     cargo run --release -p similaripy-server --bin loadgen -- --requests OUT/requests-c200-k100.jsonl
 
 Writes, in OUT:
-  model/          SparseKNN(S).save: S = the serve workload's model (cosine, k=100), from the bench cache (--model-cache)
+  model/          SparseKNN(S).save_model: S = the serve workload's model (cosine, k=100), from the bench cache
+                  (--model-cache)
   requests-c{CAP}-k{K}.jsonl  per --caps x --ks: one /v1/recommend body per line: a random user's URM row, capped like
                   the serve workload (CAP random items; keep it <= the server's --max-history, or the server cuts it),
                   k, exclude_history, sorted (the server's default is unsorted); every other request with float64 weights (the same users and weights for every k)
-  expected-c{CAP}-k{K}.jsonl  SparseKNN.load(OUT/model).recommend of the first --check requests: ids + score bits
+  expected-c{CAP}-k{K}.jsonl  SparseKNN.load_model(OUT/model).recommend of the first --check requests: ids + score bits
 """
 
 import argparse
@@ -46,9 +47,9 @@ def main():
     S, _ = workloads._serve_model(URM, opts)
     args.out.mkdir(parents=True, exist_ok=True)
     if not (args.out / "model").exists():  # a rerun keeps it: expected-*.jsonl are computed from what is there
-        SparseKNN(S).save(args.out / "model")
+        getattr(SparseKNN(S), compat.SAVE)(args.out / "model")
 
-    rec = SparseKNN.load(args.out / "model")  # what the server loads
+    rec = getattr(SparseKNN, compat.LOAD)(args.out / "model")  # what the server loads
     for cap in args.caps:
         rng = np.random.default_rng(args.seed)
         users = rng.choice(URM.shape[0], size=args.requests)

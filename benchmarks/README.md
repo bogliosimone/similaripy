@@ -64,7 +64,7 @@ python benchmarks/compare.py benchmarks/bench_results/before_*.json benchmarks/b
   - `concurrent`: a loaded server, `--callers` Python threads sending single `recommend` calls at once, makespan + per-request µs p50/p99 + CPU µs per request, the default block size vs one block; histories per `--concurrent-caps` (default `none` = full; a capped case is `concurrent_default_cap{X}_c{C}`).
   - `build`: `SparseKNN(S)` time and peak memory in a fresh process (S saved to a temp file first). Peak memory is `phys_footprint` (see below), not the `ru_maxrss` of reports before D75: not comparable with them.
 
-  `--item-order` builds every model in that `item_order` (default: `SIMILARIPY_BENCH_ITEM_ORDER`, else not passed: the library's, so a base without it still runs; set on such a base: an error); `--transpose` serves `SparseKNN(S.T)`; `--candidates N` trims every model to the N most popular items (`candidate_items`: a smaller catalogue on real data). `--load mmap` / `--load read` times every model saved and loaded back (`SparseKNN.load(mmap=True / False)`, the production path; default `build`: as built).
+  `--item-order` builds every model in that `layout` (default: `SIMILARIPY_BENCH_ITEM_ORDER`, else not passed: the library's, so a base without it still runs; set on such a base: an error); `--transpose` serves `SparseKNN(S.T)`; `--candidates N` trims every model to the N most popular items (`candidate_ids`: a smaller catalogue on real data). `--load mmap` / `--load read` times every model saved and loaded back (`SparseKNN.load_model(mmap=True / False)`, the production path; default `build`: as built).
 
   Serving times the core batch call through private API (`compat.py`, the one place to edit if it changes).
 

@@ -8,10 +8,11 @@ switch), `similaripy.serving`, `similaripy.preprocessing`; v1 builds before D115
 lack `SparseKNN(item_order=)`, builds before W1 `SparseKNN.load(block_size=)`
 (they saved it with the model), builds before the rename call it `ItemKNN`, builds before D129
 spell `exclude_history` as `exclude_seen`, builds before lane A's A3 take per-user include /
-exclude lists in the core batch call (5 arguments, shared lists after: 2). Its similarity
-signatures match v1 by name; it defaults to verbose=True and
-format_output='coo' (the harness always passes both) and spells the library's
-block size 0 (v1: 'auto'), so 'auto' is left out of the call.
+exclude lists in the core batch call (5 arguments, shared lists after: 2), builds before A5 spell
+`layout`, `candidate_ids`, `save_model` / `load_model` as `item_order`, `candidate_items`,
+`save` / `load`. Its similarity signatures match v1 by name; it defaults to verbose=True and
+format_output='coo' (the harness always passes both) and spells the library's block size 0
+(v1: 'auto'), so 'auto' is left out of the call.
 """
 
 import importlib.util
@@ -37,9 +38,15 @@ if HAS_SERVING:
 
     # The serving class: `SparseKNN`, `ItemKNN` before the rename (pre-1.0 bases).
     SparseKNN = getattr(_serving, "SparseKNN", None) or _serving.ItemKNN
-    HAS_ITEM_ORDER = "item_order" in inspect.signature(SparseKNN).parameters
+    _params = inspect.signature(SparseKNN).parameters
+    # A5 (rule 19): `layout` / `candidate_ids`; `item_order` (D115) / `candidate_items` before; no layout before D115.
+    LAYOUT = next((n for n in ("layout", "item_order") if n in _params), None)
+    CANDIDATES = "candidate_ids" if "candidate_ids" in _params else "candidate_items"
+    # A5: `save_model` / `load_model`, `save` / `load` before.
+    SAVE = "save_model" if hasattr(SparseKNN, "save_model") else "save"
+    LOAD = "load_model" if hasattr(SparseKNN, "load_model") else "load"
     # W1: the block size is a runtime setting that `load` takes; older builds saved it with the model.
-    HAS_LOAD_BLOCK_SIZE = "block_size" in inspect.signature(SparseKNN.load).parameters
+    HAS_LOAD_BLOCK_SIZE = "block_size" in inspect.signature(getattr(SparseKNN, LOAD)).parameters
     # D129: `exclude_history`, `exclude_seen` before the rename.
     EXCLUDE_HISTORY = (
         "exclude_history" if "exclude_history" in inspect.signature(SparseKNN.recommend).parameters else "exclude_seen"
@@ -49,8 +56,8 @@ if HAS_SERVING:
 
     NO_BATCH_RULES = (None,) * (5 if "no_include" in inspect.signature(_core.ServeModel.batch).parameters else 2)
 else:
-    SparseKNN = EXCLUDE_HISTORY = NO_BATCH_RULES = None
-    HAS_ITEM_ORDER = HAS_LOAD_BLOCK_SIZE = False
+    SparseKNN = EXCLUDE_HISTORY = NO_BATCH_RULES = LAYOUT = CANDIDATES = SAVE = LOAD = None
+    HAS_LOAD_BLOCK_SIZE = False
 
 
 def phase_times():
@@ -68,19 +75,19 @@ def set_column_order(order):
 
 
 def load_block_size_kwargs(block_size):
-    """`SparseKNN.load`'s block_size (W1) as `block_size_kwargs`; {} for a build that saved it with the model."""
+    """`SparseKNN.load_model`'s block_size (W1) as `block_size_kwargs`; {} for a build that saved it with the model."""
     return block_size_kwargs(block_size) if HAS_LOAD_BLOCK_SIZE else {}
 
 
 def item_order_kwargs(order):
-    """SparseKNN's item_order (D115) when set, else SIMILARIPY_BENCH_ITEM_ORDER (one wheel as two A/B sides: the x86
-    kit sets it per side); None = the library default, left out of the call (a base without it)."""
+    """SparseKNN's layout (`item_order` before A5, D115) when set, else SIMILARIPY_BENCH_ITEM_ORDER (one wheel as
+    two A/B sides: the x86 kit sets it per side); None = the library default, left out of the call (a base without it)."""
     order = order or os.environ.get("SIMILARIPY_BENCH_ITEM_ORDER") or None
     if order is None:
         return {}
-    if not HAS_ITEM_ORDER:
-        raise ValueError("--item-order: this build's SparseKNN has no item_order")
-    return {"item_order": order}
+    if LAYOUT is None:
+        raise ValueError("--item-order: this build's SparseKNN has no layout")
+    return {LAYOUT: order}
 
 
 def block_size_kwargs(block_size):

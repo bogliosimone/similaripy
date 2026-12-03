@@ -62,7 +62,7 @@ def test_urm_small_example_feeds_sparseknn():
     assert user_ids.tolist() == [3, 7, 9] and item_ids.tolist() == [5, 42, 100]
     assert URM.toarray().tolist() == [[1, 0, 1], [0, 1, 2], [1, 0, 0]]
     # feeds SparseKNN in the original item ids
-    rec = sim.serving.SparseKNN(sim.cosine(URM.T, k=5), item_ids=item_ids)
+    rec = sim.serving.SparseKNN(sim.cosine(URM.T, k=5), ids=item_ids)
     assert rec.recommend([100], k=3)[0].tolist() == [42, 5]  # cosine 2/sqrt(5) > 1/sqrt(10)
 
 
@@ -139,7 +139,7 @@ def test_to_histories_feeds_recommend_batch():
     users, items = rng.integers(0, 40, 800), rng.choice(np.arange(100, 160) * 7, 800)
     t = rng.integers(0, 99, 800)
     URM, _, item_ids = interactions_to_urm(users, items, rng.random(800) * time_decay(t, reference=99, scale=20))
-    model = sim.serving.SparseKNN(sim.cosine(URM.T, k=20), item_ids=item_ids)
+    model = sim.serving.SparseKNN(sim.cosine(URM.T, k=20), ids=item_ids)
     histories, weights = urm_to_histories(URM, item_ids=item_ids)
     assert len(histories) == URM.shape[0]
     for u in range(URM.shape[0]):  # each user's row, as ids (batch == single: test_serve)
@@ -214,7 +214,7 @@ def test_interactions_to_histories():
     rng = np.random.default_rng(2)
     users, items, w = rng.integers(0, 30, 900), rng.integers(0, 50, 900), rng.random(900).astype(np.float32)
     URM, _, item_ids = interactions_to_urm(users, items, w)
-    model = sim.serving.SparseKNN(sim.cosine(URM.T, k=10).T, item_ids=item_ids)
+    model = sim.serving.SparseKNN(sim.cosine(URM.T, k=10).T, ids=item_ids)
     _, histories, weights = interactions_to_histories(users, items, w)
     a = model.recommend_batch(histories, weights=weights, k=5)
     hb, wb = urm_to_histories(URM, item_ids=item_ids)

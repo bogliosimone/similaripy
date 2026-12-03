@@ -15,10 +15,10 @@ from similaripy.serving import SparseKNN
 
 # offline: compute S, build the model, save it
 S = sim.cosine(URM.T, k=100)
-SparseKNN(S.T, item_ids=item_ids).save("models/v3")
+SparseKNN(S.T, ids=item_ids).save_model("models/v3")
 
 # online, in each worker: load (mmap: one copy of S shared by every process)
-model = SparseKNN.load("models/v3")
+model = SparseKNN.load_model("models/v3")
 ids, scores = model.recommend(history, k=20)       # history: your item ids
 ```
 
@@ -36,14 +36,14 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `model = SparseKNN(S)` | Constructor: builds the model from a square item-item matrix S. |
 | `model.recommend(history)` | The top-k items for one history: `(ids, scores)`. |
 | `model.recommend_batch(histories)` | `recommend` for a list of histories, in parallel: two lists, one array per user. |
-| `model.score(history, items)` | The scores of the given items for one history, in your order: e.g. ranking features. |
-| `model.score_batch(histories, items)` | `score` for a list of histories, in parallel: one array per user. |
+| `model.score(history, ids)` | The scores of the given ids for one history, in your order: e.g. ranking features. |
+| `model.score_batch(histories, ids)` | `score` for a list of histories, in parallel: one array per user. |
 | `model.set_view(name, ids, kind=)` | Creates or replaces a named view: a list of items, `"include"` (only these) or `"exclude"` (all but these), named per call in `views=`. |
 | `model.update_view(name, add=, remove=)` | Adds and removes items of a view in one change. |
 | `model.delete_view(name)`, `model.get_view(name)`, `model.list_views()` | Removes a view; its ids and kind; every view's record (version, last change, counts). |
-| `model.save(path)` | Writes the model to a directory. |
-| `model = SparseKNN.load(path)` | Class method: a saved model, memory-mapped by default. |
-| `model.item_ids` | Property: the id of each item (column of S). |
+| `model.save_model(path)` | Writes the model to a directory. |
+| `model = SparseKNN.load_model(path)` | Class method: a saved model, memory-mapped by default. |
+| `model.ids` | Property: the id of each item (column of S). |
 
 ## Parameters
 
@@ -52,10 +52,10 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | Parameter | Description |
 |-----------|-------------|
 | `S` | Square sparse item-item matrix, e.g. `sim.cosine(URM.T, k=100)` or its transpose (see [Orientation of S](#orientation-of-s)). |
-| `item_ids` | One unique int64 id per item (column of S); histories, results and rules use them. `None` = S's column indices. String ids: [Ids](preprocessing.md#ids). *(default: `None`)* |
-| `candidate_items` | Only these items can ever be recommended; the others are dropped from the model (histories still use them). The model is laid out for the candidates only: its score array covers just them. Changing it means a rebuild. *(default: `None` = all)* |
-| `item_order` | How items are laid out in memory: speed only, the results are the same up to the order of exactly tied scores and float rounding in the last digits. `'auto'` = the library's choice for recommender catalogues (today `'clustered'`; it may change between versions). `'clustered'`: the most popular items first, the rest grouped by their most popular neighbour (fewer cache misses on large catalogues: −8..−17% latency on a 3M-item catalogue, neutral at 85k). `'popularity'`: the items with the most entries in their column of S first. `'original'`: S's own column order (usually slower; can help when S's ids already group similar items). Exactly tied scores follow the layout: under `'clustered'` the more popular item wins among the most popular ones, otherwise the order is unspecified. Fixed at build, saved with the model. *(default: `'auto'`)* |
-| `block_size` | As in the similarity functions: `'auto'`, `None` (no blocking) or an int > 0. Same results at any value. `'auto'` sizes a single request for a busy server (every core sharing its L2 cache at work): blocking is faster under concurrent requests, `None` for a lone request on an idle machine (e.g. one request at a time per process). A setting of this process, not of the model: pickled, not saved (`load` takes its own). *(default: `'auto'`)* |
+| `ids` | One unique int64 id per item (column of S); histories, results and rules use them. `None` = S's column indices. String ids: [Ids](preprocessing.md#ids). *(default: `None`)* |
+| `candidate_ids` | Only these items can ever be recommended; the others are dropped from the model (histories still use them). The model is laid out for the candidates only: its score array covers just them. Changing it means a rebuild. *(default: `None` = all)* |
+| `layout` | How items are laid out in memory: speed only, the results are the same up to the order of exactly tied scores and float rounding in the last digits. `'auto'` = the library's choice for recommender catalogues (today `'clustered'`; it may change between versions). `'clustered'`: the most popular items first, the rest grouped by their most popular neighbour (fewer cache misses on large catalogues: −8..−17% latency on a 3M-item catalogue, neutral at 85k). `'popularity'`: the items with the most entries in their column of S first. `'original'`: S's own column order (usually slower; can help when S's ids already group similar items). Exactly tied scores follow the layout: under `'clustered'` the more popular item wins among the most popular ones, otherwise the order is unspecified. Fixed at build, saved with the model. *(default: `'auto'`)* |
+| `block_size` | As in the similarity functions: `'auto'`, `None` (no blocking) or an int > 0. Same results at any value. `'auto'` sizes a single request for a busy server (every core sharing its L2 cache at work): blocking is faster under concurrent requests, `None` for a lone request on an idle machine (e.g. one request at a time per process). A setting of this process, not of the model: pickled, not saved (`load_model` takes its own). *(default: `'auto'`)* |
 | `num_threads` | Threads for the build. `0` = all cores. *(default: `0`)* |
 
 **`recommend(history, ...)`, `recommend_batch(histories, ...)`**
@@ -72,12 +72,12 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `sorted` | Best first; `False` skips the final sort (a few % faster at k in the thousands); the order is then unspecified and can differ between calls. *(default: `True`)* |
 | `num_threads` | Batch only. `0` = all cores (one shared pool), `n` = `n` threads. *(default: `0`)* |
 
-**`score(history, items, ...)`, `score_batch(histories, items, ...)`**
+**`score(history, ids, ...)`, `score_batch(histories, ids, ...)`**
 
 | Parameter | Description |
 |-----------|-------------|
 | `history`, `weights`, `views`, `num_threads` | As in `recommend` / `recommend_batch`; an item a view excludes scores 0.0. |
-| `items` | The item ids to score; duplicates are scored again. In batch: a list with one array per user. |
+| `ids` | The item ids to score; duplicates are scored again. In batch: a list with one array per user. |
 
 ## Single and batch recommendation
 
@@ -103,7 +103,7 @@ Example: batch recommendations from an interaction log, in chunks for millions o
 from similaripy.preprocessing import interactions_to_urm, urm_to_histories
 
 URM, user_ids, item_ids = interactions_to_urm(log.user, log.item)   # repeats summed
-model = SparseKNN(sim.cosine(URM.T, k=100).T, item_ids=item_ids)
+model = SparseKNN(sim.cosine(URM.T, k=100).T, ids=item_ids)
 
 histories, weights = urm_to_histories(URM, item_ids=item_ids)   # your ids per user
 chunk = 100_000
@@ -130,10 +130,10 @@ feats = model.score_batch(histories, candidates_per_user, weights=ws)   # many u
 
 # 0.0 means no evidence, an unknown item or one outside the model's availability;
 # to tell unknown items apart (e.g. a missing value for a tree ranker):
-feat = np.where(np.isin(candidates, model.item_ids), feat, np.nan)
+feat = np.where(np.isin(candidates, model.ids), feat, np.nan)
 ```
 
-Availability at the model level holds: items outside `candidate_items` or
+Availability at the model level holds: items outside `candidate_ids` or
 outside a view in `views` score 0.0. There is no per-call `include` / `exclude`.
 Compute the training features with the same views you serve. Cost: about a
 `recommend` call without the top-k (the accumulation over the history
@@ -145,7 +145,7 @@ Three levels, from permanent to per request, combined with **AND**:
 
 | Level | How | Cost | Use for |
 |-------|-----|------|---------|
-| Build | `SparseKNN(S, candidate_items=ids)` | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
+| Build | `SparseKNN(S, candidate_ids=ids)` | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
 | View | `model.set_view(name, ids, kind="include")`, then `views=[name]` per call | one bit per item, kept in the model | rules shared by many requests that change during the day (region, stock, package) |
 | Call | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
 
@@ -155,7 +155,7 @@ Example:
 
 ```python
 # Build, per model version: only the active items can be recommended
-model = SparseKNN(S.T, item_ids=item_ids, candidate_items=active_items)
+model = SparseKNN(S.T, ids=item_ids, candidate_ids=active_items)
 
 # Views, set once and changed while the model serves: one per country, one per package, the stock
 # (names: 1-64 of a-z 0-9 _ -, e.g. country codes in lower case)
@@ -186,20 +186,20 @@ model.update_view("out-of-stock", add=[item_7], remove=[item_9])
   its own layout.
 - **Tip:** for items that are never available, if S can be recomputed, pass
   `target_cols` when computing S: each item then keeps `k` neighbours that can
-  all be recommended, while `candidate_items` and the rules only remove
+  all be recommended, while `candidate_ids` and the rules only remove
   neighbours from its top-k.
 
 ## Saving and loading
 
-`save(path)` writes a directory; `SparseKNN.load(path)` reads it back and checks
-it before use. The views are not saved: set them after `load`.
+`save_model(path)` writes a directory; `SparseKNN.load_model(path)` reads it back
+and checks it before use. The views are not saved: set them after `load_model`.
 
 | Option | Description |
 |--------|-------------|
-| `load(path, mmap=True)` | Maps the files read-only: one copy shared by every worker process. *(default)* |
-| `load(path, mmap=False)` | Reads the files into memory, e.g. on a network file system (NFS). |
-| `load(path, block_size=...)` | As `SparseKNN`'s `block_size`: how this process runs requests, so not saved. *(default: `'auto'`)* |
-| `save(path)` | Writes into a new (or empty) directory; refuses a non-empty one. |
+| `load_model(path, mmap=True)` | Maps the files read-only: one copy shared by every worker process. *(default)* |
+| `load_model(path, mmap=False)` | Reads the files into memory, e.g. on a network file system (NFS). |
+| `load_model(path, block_size=...)` | As `SparseKNN`'s `block_size`: how this process runs requests, so not saved. *(default: `'auto'`)* |
+| `save_model(path)` | Writes into a new (or empty) directory; refuses a non-empty one. |
 
 - **A saved model is never changed**: save each version to its own directory
   (e.g. `models/v4`) and switch what the workers load (a config value, or a
@@ -207,15 +207,15 @@ it before use. The views are not saved: set them after `load`.
   truncating a file that a process has loaded is undefined behaviour (a crash
   or wrong results), not an error; `mmap=False` reads the files once.
 - **Load files you trust**: a corrupted file is an error, but sizes aren't capped.
-- **Pickle vs save/load**: a `SparseKNN` pickles with its views (multiprocessing,
+- **Pickle vs `save_model` / `load_model`**: a `SparseKNN` pickles with its views (multiprocessing,
   joblib, Ray), but only to the same similaripy version, and every pickle is a
   full copy of S. Each copy then changes its own views.
-  For storage, deploys and big models, pass the path and `SparseKNN.load` it in
+  For storage, deploys and big models, pass the path and `SparseKNN.load_model` it in
   each worker: one memory-mapped copy shared by all of them.
 
 A saved model is a plain directory of `.npy` files plus `meta.json`, readable
-with `np.load` ([format spec](saved-format.md)). The model is saved as built: its `item_order` and
-`candidate_items` come with it (`load` has no such options). A model saved by a newer format is a clear "upgrade
+with `np.load` ([format spec](saved-format.md)). The model is saved as built: its `layout` and
+`candidate_ids` come with it (`load_model` has no such options). A model saved by a newer format is a clear "upgrade
 similaripy" error.
 
 ## Orientation of S
@@ -244,13 +244,13 @@ Nothing in `SparseKNN` is specific to items: it serves any square sparse KNN
 graph over one set of ids. The "items" are the graph's nodes, a history is a
 set of nodes, and `recommend` returns the nodes closest to it.
 
-- **Lookalike users**: `SparseKNN(sim.cosine(URM, k=100), item_ids=user_ids)`
+- **Lookalike users**: `SparseKNN(sim.cosine(URM, k=100), ids=user_ids)`
   (user-user); the history is a seed audience, the answer its lookalikes.
-- **More like this**: `SparseKNN(sim.cosine(sim.normalization.bm25(DTM), k=50), item_ids=doc_ids)`
+- **More like this**: `SparseKNN(sim.cosine(sim.normalization.bm25(DTM), k=50), ids=doc_ids)`
   over a document-term matrix (one row per document); the history is one
   document, or the ones a user read.
 
-`item_ids` and `candidate_items` then name the nodes (users, documents).
+`ids` and `candidate_ids` then name the nodes (users, documents).
 
 ## Use cases
 
@@ -260,7 +260,7 @@ A server that answers many users, one `recommend` per request:
 
 - **Share one model across threads.** `recommend` releases the GIL, so threads
   run requests in parallel (free-threaded Python too). Across worker
-  processes, `load` with `mmap=True` shares one copy of S.
+  processes, `load_model` with `mmap=True` shares one copy of S.
 - **Forked workers are fine** (gunicorn `--preload`, Celery prefork,
   `multiprocessing` with `fork`): load or compute in the parent, then fork.
   A forked child gets new threads for parallel calls (thread pools don't
@@ -293,7 +293,7 @@ from similaripy.preprocessing import rank_decay
 from similaripy.serving import SparseKNN
 
 app = FastAPI()
-model = SparseKNN.load("models/v3")    # mmap: one copy of S for every worker process
+model = SparseKNN.load_model("models/v3")    # mmap: one copy of S for every worker process
 
 
 @app.get("/recommend/{user_id}")

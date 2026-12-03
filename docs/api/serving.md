@@ -14,6 +14,6 @@
             - delete_view
             - get_view
             - list_views
-            - save
-            - load
-            - item_ids
+            - save_model
+            - load_model
+            - ids

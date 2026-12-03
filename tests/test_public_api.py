@@ -71,17 +71,16 @@ SIGNATURES = {
     "preprocessing.rank_decay": "(users=None, *, scale, timestamps=None, shape='exponential', exponent=None)",
     "preprocessing.time_decay": "(timestamps, *, reference, scale, shape='exponential', exponent=None, users=None)",
     "preprocessing.urm_to_histories": "(URM, *, item_ids=None)",
-    "SparseKNN.__init__": "(self, S, *, item_ids=None, candidate_items=None, item_order='auto', block_size='auto', "
-    "num_threads=0)",
-    "SparseKNN.load": "(path, *, mmap=True, block_size='auto')",
+    "SparseKNN.__init__": "(self, S, *, ids=None, candidate_ids=None, layout='auto', block_size='auto', num_threads=0)",
+    "SparseKNN.load_model": "(path, *, mmap=True, block_size='auto')",
     "SparseKNN.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
     "views=None, sorted=True)",
     "SparseKNN.recommend_batch": "(self, histories, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
     "views=None, "
     "sorted=True, num_threads=0)",
-    "SparseKNN.save": "(self, path)",
-    "SparseKNN.score": "(self, history, items, *, weights=None, views=None)",
-    "SparseKNN.score_batch": "(self, histories, items, *, weights=None, views=None, num_threads=0)",
+    "SparseKNN.save_model": "(self, path)",
+    "SparseKNN.score": "(self, history, ids, *, weights=None, views=None)",
+    "SparseKNN.score_batch": "(self, histories, ids, *, weights=None, views=None, num_threads=0)",
     "SparseKNN.delete_view": "(self, name)",
     "SparseKNN.get_view": "(self, name)",
     "SparseKNN.list_views": "(self)",
@@ -109,4 +108,4 @@ def test_public_signatures():
         if (n == "__init__" or not n.startswith("_")) and callable(getattr(K, n))
     }
     assert {k: _signature(f) for k, f in found.items()} == SIGNATURES
-    assert [n for n, v in vars(K).items() if isinstance(v, property)] == ["item_ids"]
+    assert [n for n, v in vars(K).items() if isinstance(v, property)] == ["ids"]
