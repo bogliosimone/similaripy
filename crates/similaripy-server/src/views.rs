@@ -1,9 +1,12 @@
 //! Named views: the core `ViewTable` of the served model, filled from the
 //! views store (`views.path`, design rule 14): one file per view,
-//! `NAME.view` (the core's `ViewFile`). Each check lists the store once and
-//! reads the first `HEAD` bytes of every view file; equal to the bytes
-//! held = unchanged (the header names the view's state: rule 18), else the
-//! whole file is read, decoded and installed. A bad file keeps the view it
+//! `NAME.view` (the core's `ViewFile`), in a folder or under an S3 prefix.
+//! Each check lists the store once. A folder: the first `HEAD` bytes of
+//! every view file are read; equal to the bytes held (and the same size) =
+//! unchanged (the header names the view's state: rule 18). S3: the
+//! listing's size + ETag (a hash of the content) say it, no read (LB10: one
+//! LIST page per 1000 views, no GET when nothing changed). Else the whole
+//! file is read, decoded and installed. A bad file keeps the view it
 //! had (listed with its `error`), a name gone two checks in a row is
 //! removed, a read error is retried once (an NFS `ESTALE`) before it counts.
 
@@ -14,8 +17,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
+use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
-use object_store::{ObjectStore, ObjectStoreExt};
+use object_store::prefix::PrefixStore;
+use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use similaripy_core::serve::view_file::{ViewFile, valid_name};
 use similaripy_core::serve::views::{View, ViewTable};
 
@@ -29,17 +34,51 @@ pub const SUFFIX: &str = ".view";
 /// change, so equal first bytes = the same state.
 const HEAD: u64 = 192;
 
-/// The views store: a folder (`LocalFileSystem`); S3 comes in B3b.
-pub type Store = Arc<dyn ObjectStore>;
+/// The views store: a folder, or an S3 prefix.
+pub struct Store {
+    inner: Arc<dyn ObjectStore>,
+    /// S3: a change is seen in the listing (size + ETag), not by reading.
+    by_listing: bool,
+}
 
-/// The store at `path` (it must exist and be a folder).
+/// The store at `path`: `s3://BUCKET[/PREFIX]` (credentials, region and an
+/// endpoint from the `AWS_*` environment: keys, web identity, ECS / EKS,
+/// instance role), else a folder that must exist.
 pub fn open(path: &Path) -> Result<Store, String> {
     let fail = |e: &dyn std::fmt::Display| format!("views.path {}: {e}", path.display());
+    if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix("s3://")) {
+        let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
+        let s3 = AmazonS3Builder::from_env()
+            .with_bucket_name(bucket)
+            .build()
+            .map_err(|e| fail(&e))?;
+        let prefix = prefix.trim_matches('/');
+        let inner: Arc<dyn ObjectStore> = match prefix {
+            "" => Arc::new(s3),
+            p => Arc::new(PrefixStore::new(s3, p)),
+        };
+        return Ok(Store {
+            inner,
+            by_listing: true,
+        });
+    }
     if !path.is_dir() {
         return Err(fail(&"not a readable folder"));
     }
     let fs = LocalFileSystem::new_with_prefix(path).map_err(|e| fail(&e))?;
-    Ok(Arc::new(fs))
+    Ok(Store {
+        inner: Arc::new(fs),
+        by_listing: false,
+    })
+}
+
+/// What tells a file's state without reading it on S3: its ETag (or, from
+/// a store without one, its last-modified time).
+fn listed(meta: &ObjectMeta) -> Bytes {
+    match &meta.e_tag {
+        Some(t) => Bytes::from(t.clone()),
+        None => Bytes::from(meta.last_modified.to_rfc3339()),
+    }
 }
 
 /// Per view name, beside the table: requests per server thread, failed
@@ -90,10 +129,10 @@ pub type Sides = BTreeMap<String, Arc<Side>>;
 /// What the reader knows of the store between checks.
 #[derive(Default)]
 pub struct Reader {
-    /// Per view file read: its size, its first `HEAD` bytes and whether
-    /// they belong to a bad file (a good one is in the table). The size too:
-    /// a file read while written in place (cut, so bad) then finished has
-    /// the same first bytes.
+    /// Per view file read: its size, its first `HEAD` bytes (S3: its ETag)
+    /// and whether they belong to a bad file (a good one is in the table).
+    /// The size too: a file read while written in place (cut, so bad) then
+    /// finished has the same first bytes.
     held: BTreeMap<String, (u64, Bytes, bool)>,
     /// Names absent on the last check, still served: absent on the next
     /// one too = gone (an `rm` + `cp` sync never drops a view).
@@ -128,7 +167,7 @@ pub struct Checked {
 /// One check of `store` into `table`; `sides` gets the names listed (and
 /// loses those removed). Err: the store didn't list (nothing changed).
 pub async fn check(
-    store: &dyn ObjectStore,
+    store: &Store,
     cfg: &crate::config::Views,
     table: &ViewTable,
     sides: &mut Sides,
@@ -139,6 +178,7 @@ pub async fn check(
         changed: false,
         lines: vec![],
     };
+    let (by_listing, store) = (store.by_listing, &*store.inner);
     let listing = twice(|| store.list_with_delimiter(None))
         .await
         .map_err(|e| format!("views.path {}: {e}", cfg.path.display()))?;
@@ -195,6 +235,7 @@ pub async fn check(
         let at = &meta.location;
         // A 0-byte file reads as empty (no range past its end): a bad file.
         let head = match meta.size {
+            _ if by_listing => Ok(listed(meta)),
             0 => Ok(Bytes::new()),
             n => twice(|| store.get_range(at, 0..n.min(HEAD))).await,
         };
@@ -221,7 +262,9 @@ pub async fn check(
             }
             continue;
         }
-        let whole = match meta.size <= HEAD {
+        // ponytail: S3: a put between the listing and this read installs the
+        // newer state under the older ETag: the next check reads it once more.
+        let whole = match meta.size <= HEAD && !by_listing {
             true => Ok(head.clone()),
             false => twice(|| async { store.get(at).await?.bytes().await }).await,
         };

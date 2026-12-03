@@ -156,3 +156,40 @@ jobs:
 
     - name: Run tests
       run: cargo test --workspace
+
+  views-s3:
+    # The server's views store on S3 (B3b, LB17): the reader against a local
+    # S3-compatible server. The keys are throwaway values for this container.
+    name: Server views store on S3 (RustFS)
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ci-views
+      AWS_SECRET_ACCESS_KEY: ci-views-not-a-secret
+      AWS_REGION: us-east-1
+      AWS_ENDPOINT: http://127.0.0.1:9000
+      AWS_ALLOW_HTTP: "true"
+      SIMILARIPY_TEST_S3: s3://views/ci
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install the pinned toolchain
+      uses: ./.github/actions/rust-toolchain
+
+    - name: Start RustFS and make the bucket
+      run: |
+        docker run -d --name rustfs -p 9000:9000 \
+          -e RUSTFS_ACCESS_KEY="$AWS_ACCESS_KEY_ID" -e RUSTFS_SECRET_KEY="$AWS_SECRET_ACCESS_KEY" \
+          rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
+        for i in $(seq 60); do
+          aws --endpoint-url "$AWS_ENDPOINT" s3 mb s3://views && break
+          sleep 1
+        done
+        aws --endpoint-url "$AWS_ENDPOINT" s3 ls s3://views || { docker logs rustfs; exit 1; }
+
+    - name: The store test on S3
+      run: cargo test -p similaripy-server --test store
+
+    - name: RustFS logs
+      if: failure()
+      run: docker logs rustfs

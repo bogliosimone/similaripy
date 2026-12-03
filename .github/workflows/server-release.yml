@@ -3,8 +3,8 @@
 # run) builds the binaries, smoke-tests them, pushes the image to GHCR and makes
 # a GitHub pre-release. A Release made here with the workflow's token starts no
 # other workflow (pypi-publish.yml also skips `server-v*` releases).
-# On PRs that touch the server's inputs: the Linux binaries and the image are
-# built and smoke-tested, nothing is pushed or released.
+# On PRs that touch the server's inputs: the Linux and macOS binaries and the
+# image are built and smoke-tested, nothing is pushed or released.
 
 name: Server release
 
@@ -114,10 +114,9 @@ jobs:
           path: dist/${{ env.NAME }}.tar.gz
 
   macos:
-    # Tags only: macOS arm64 runners are the scarce ones (PR jobs were cancelled
-    # before running), and the Linux jobs already check the code on PRs
+    # On PRs too (build + smoke): the S3 views store's C build (aws-lc-sys)
+    # must be checked before a tag (B3b); the archive and upload are tags only
     name: macOS arm64
-    if: github.event_name == 'push'
     needs: check
     runs-on: macos-latest
     env:
@@ -138,12 +137,14 @@ jobs:
           kill $!
 
       - name: Archive
+        if: github.event_name == 'push'
         run: |
           mkdir -p "dist/$NAME"
           cp target/release/similaripy-server LICENSE crates/similaripy-server/proto/similaripy/v1/recommender.proto crates/similaripy-server/openapi.json crates/similaripy-server/server.example.toml "dist/$NAME/"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
         with:
           name: ${{ env.NAME }}
           path: dist/${{ env.NAME }}.tar.gz
@@ -152,8 +153,8 @@ jobs:
     # The Linux binaries copied into distroless/cc (nonroot): nothing is compiled
     # or emulated here, so the image runs exactly the binaries tested above
     name: Image
-    # After every binary (macOS too on tags), so a failed build never leaves a
-    # pushed image without its release; macOS is skipped on PRs, which is fine
+    # After every binary (macOS too), so a failed build never leaves a pushed
+    # image without its release
     needs: [check, linux, macos]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
