@@ -506,6 +506,14 @@ fn install_and_put_keep_later_stamps_after() {
     assert!(t.next_modified().is_err());
     assert!(t.set("c", Kind::Include, &[1]).is_err());
     assert_eq!(t.list().len(), 1);
+    // The last version (a view file's): its next change is refused, not wrapped.
+    let t = ViewTable::new(&m);
+    let (mask, ..) = t.mask_of_ids(Kind::Include, &[1]);
+    t.put("a", View::new(mask, u64::MAX, m0)).unwrap();
+    let e = t.update("a", &[2], &[]).unwrap_err();
+    assert!(e.to_string().contains("is the last"), "{e}");
+    assert_eq!(reason(Err::<(), _>(e)), Reason::ViewUpdate);
+    assert_eq!(t.list()[0].version, u64::MAX);
 }
 
 #[test]

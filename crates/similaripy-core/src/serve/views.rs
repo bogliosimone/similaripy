@@ -516,10 +516,16 @@ impl ViewTable {
                 let v = old.expect("no change needs an existing view");
                 return Ok(v.record(name));
             };
+            let Some(version) = old.map_or(Some(1), |v| v.version.checked_add(1)) else {
+                return refused(
+                    Reason::ViewUpdate,
+                    format!("view {name:?}: version {} is the last", u64::MAX),
+                );
+            };
             let modified = Modified::next(cur.last)?;
             let view = View {
                 mask,
-                version: old.map_or(1, |v| v.version + 1),
+                version,
                 modified,
             };
             let record = view.record(name);
