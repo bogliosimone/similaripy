@@ -1,4 +1,4 @@
-//! `similaripy-server --model DIR`: serves a `SparseKNN.save` directory.
+//! `similaripy-server --model DIR`: serves a `SparseKNN.save_model` directory.
 //! Logs go to stderr. Exit 0 after a SIGTERM / SIGINT shutdown, 1 on any
 //! error (config, model, bind, a second signal).
 
@@ -15,7 +15,7 @@ similaripy-server [--config FILE] [--section.key VALUE ...]
   127.0.0.1 by default; put an ingress / mesh with TLS and auth in front).
 
 Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flags.
-  --model.path DIR            a SparseKNN.save directory (required); a symlink is
+  --model.path DIR            a SparseKNN.save_model directory (required); a symlink is
                               resolved once at start (then set model.name)
   --model.mmap BOOL           map the model's files; default true
   --model.name NAME           the model name in every answer; default the directory's name
@@ -26,14 +26,12 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --limits.max_history N      default 1000
   --limits.history_policy P   truncate (keep the last max_history ids) | reject; default truncate
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
-  --limits.max_items N        reject a score request with more items; default 10000
+  --limits.max_items N        reject a score request with more ids; default 10000
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
-  --defaults.k N              a request's k when it doesn't send one (<= k_max); default 10
-  --defaults.sorted BOOL      a request's sorted when it doesn't send one; default false
   --views.dir DIR             the views' folder; default empty (no views). View NAME =
                               NAME.include.txt (allows only these ids) and / or
                               NAME.exclude.txt (never returns them), one id per line;
-                              NAME: 1-64 of a-z 0-9 _ -. A request without view: the whole model
+                              NAME: 1-64 of a-z 0-9 _ -. A request without views: the whole model
   --views.reload_interval S   seconds between scans of the folder: new / changed views are
                               served from the next request on, views gone two scans in a row
                               are removed; 0 = read at start only; default 10

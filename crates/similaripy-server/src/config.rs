@@ -19,7 +19,6 @@ pub struct Config {
     pub model: ModelConfig,
     pub server: ServerConfig,
     pub limits: Limits,
-    pub defaults: Defaults,
     pub timeouts: Timeouts,
     pub views: Views,
 }
@@ -27,7 +26,7 @@ pub struct Config {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 pub struct ModelConfig {
-    /// A `SparseKNN.save` directory (required; "" = not set).
+    /// A `SparseKNN.save_model` directory (required; "" = not set).
     pub path: PathBuf,
     /// Map the model's files instead of reading them into memory.
     pub mmap: bool,
@@ -76,18 +75,6 @@ pub enum HistoryPolicy {
     Truncate,
     /// 400 / INVALID_ARGUMENT.
     Reject,
-}
-
-/// What a request gets for a field it doesn't send.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields, default)]
-pub struct Defaults {
-    /// Python's `recommend` default; at most `limits.k_max`.
-    pub k: usize,
-    /// false: the server's main use is candidate generation, re-scored by a
-    /// ranker (saves the final sort: JSON +8..+13% req/s at k 1000-2000); true
-    /// = Python's `recommend` order, best first.
-    pub sorted: bool,
 }
 
 /// Seconds (a TOML integer or float).
@@ -155,17 +142,6 @@ impl Default for Limits {
             max_body_bytes: crate::BODY_LIMIT,
             max_items: 10_000,
             max_connections: 1024,
-        }
-    }
-}
-
-/// `k` from the core's `Request::default` (one source); `sorted` is the server's own.
-impl Default for Defaults {
-    fn default() -> Self {
-        let r = similaripy_core::serve::Request::default();
-        Self {
-            k: r.k,
-            sorted: false,
         }
     }
 }
@@ -242,14 +218,9 @@ impl Config {
         Ok(())
     }
 
-    /// `defaults.k` <= `limits.k_max`, `max_body_bytes`, `max_items` and
-    /// `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
+    /// `max_body_bytes`, `max_items` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
     /// panics past 2^61); `parse` and `App::new` both call it.
     pub fn check_limits(&self) -> Result<(), String> {
-        let (k, k_max) = (self.defaults.k, self.limits.k_max);
-        if k > k_max {
-            return Err(format!("defaults.k = {k} > limits.k_max = {k_max}"));
-        }
         if self.limits.max_body_bytes == 0 {
             return Err("limits.max_body_bytes must be >= 1".into());
         }
@@ -518,17 +489,17 @@ mod tests {
     #[test]
     fn defaults_then_file_then_env_then_flags() {
         let f = file(
-            "[model]\npath = \"/m\"\n[limits]\nk_max = 1\nmax_history = 1\n[defaults]\nk = 1\nsorted = false\n",
+            "[model]\npath = \"/m\"\n[limits]\nk_max = 1\nmax_history = 1\nmax_body_bytes = 1\n",
         );
         let env = [
             ("SIMILARIPY_LIMITS__MAX_HISTORY", "2"),
-            ("SIMILARIPY_DEFAULTS__SORTED", "true"),
+            ("SIMILARIPY_LIMITS__MAX_BODY_BYTES", "2"),
         ];
-        let flags = ["--config", &f.0, "--defaults.sorted", "false"];
+        let flags = ["--config", &f.0, "--limits.max_body_bytes", "3"];
         let c = cfg(&flags, &env).unwrap();
         assert_eq!(c.limits.k_max, 1); // file over default
         assert_eq!(c.limits.max_history, 2); // env over file
-        assert!(!c.defaults.sorted); // flag over env over file
+        assert_eq!(c.limits.max_body_bytes, 3); // flag over env over file
         assert_eq!(c.limits.history_policy, HistoryPolicy::Truncate); // default
         assert_eq!(c.server, ServerConfig::default());
         // Without the file: the default under env.
@@ -560,7 +531,6 @@ mod tests {
                 max_items: 9,
                 max_connections: 11,
             },
-            defaults: Defaults { k: 5, sorted: true },
             timeouts: Timeouts {
                 header_read: 2.5,
                 drain_delay: 5.0,
@@ -585,8 +555,6 @@ mod tests {
             ("limits.max_body_bytes", "4096"),
             ("limits.max_items", "9"),
             ("limits.max_connections", "11"),
-            ("defaults.k", "5"),
-            ("defaults.sorted", "true"),
             ("timeouts.header_read", "2.5"),
             // an integer for a float key
             ("timeouts.drain_delay", "5"),
@@ -659,9 +627,12 @@ mod tests {
         }
         let e = cfg(&["--model", "/m", "--limits.history_policy", "drop"], &[]).unwrap_err();
         assert!(e.contains("drop"), "{e}");
-        // defaults.k within k_max (whichever source set them); a body > 0
-        let e = cfg(&["--model", "/m", "--k-max", "5", "--defaults.k", "6"], &[]).unwrap_err();
-        assert!(e.contains("defaults.k = 6 > limits.k_max = 5"), "{e}");
+        // A request's defaults are its own (k 10, sorted true): no [defaults]
+        // section, in a file or as a key (a start-up error, not ignored).
+        let f = file("[model]\npath = \"/m\"\n[defaults]\nk = 5\n");
+        let e = cfg(&["--config", &f.0], &[]).unwrap_err();
+        assert!(e.contains("unknown field") && e.contains("defaults"), "{e}");
+        // A body > 0
         let e = cfg(&["--model", "/m", "--limits.max_body_bytes", "0"], &[]).unwrap_err();
         assert!(e.contains("max_body_bytes"), "{e}");
         for v in ["0", "1000001"] {
@@ -678,7 +649,11 @@ mod tests {
         assert!(e.contains("at least 0.1"), "{e}");
         let e = cfg(&["--model", "/m", "--views.reload_intervall", "5"], &[]).unwrap_err();
         assert!(e.contains("reload_intervall"), "{e}");
-        for key in ["--views.instock.include_file", "--defaults.view"] {
+        for key in [
+            "--views.instock.include_file",
+            "--defaults.k",
+            "--defaults.sorted",
+        ] {
             let e = cfg(&["--model", "/m", key, "x"], &[]).unwrap_err();
             assert!(e.contains("unknown field"), "{key}: {e}");
         }
@@ -737,16 +712,7 @@ mod tests {
 
     #[test]
     fn flags_take_key_equals_value() {
-        let c = cfg(
-            &[
-                "--model=/m",
-                "--limits.k_max=5",
-                "--defaults.k=5",
-                "--addr=h:1",
-            ],
-            &[],
-        )
-        .unwrap();
+        let c = cfg(&["--model=/m", "--limits.k_max=5", "--addr=h:1"], &[]).unwrap();
         assert_eq!((c.limits.k_max, &c.server.addr[..]), (5, "h:1"));
     }
 
@@ -799,8 +765,6 @@ mod tests {
                 "5",
                 "--k-max",
                 "6",
-                "--defaults.k",
-                "6",
                 "--no-mmap",
             ],
             &[],
@@ -820,13 +784,9 @@ mod tests {
             parse(["--version".into()], none),
             Ok(Cli::Version)
         ));
-        // `--print-config` prints the core's k (the Python signatures
-        // are checked against the same in test_serve.py) and the server's own
-        // sorted default: false (retrieval), Python's is true.
-        let d = similaripy_core::serve::Request::default();
+        // The defaults belong to the request, not the config: no `[defaults]`.
         let toml = cfg(&["--model", "/m"], &[]).unwrap().to_toml();
-        assert!(toml.contains(&format!("\nk = {}\n", d.k)), "{toml}");
-        assert!(toml.contains("\nsorted = false\n"), "{toml}");
+        assert!(!toml.contains("[defaults]"), "{toml}");
         let args = ["--print-config", "--model", "/m"].map(String::from);
         assert!(matches!(
             parse(args, std::iter::empty()),

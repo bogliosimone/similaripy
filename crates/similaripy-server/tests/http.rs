@@ -85,18 +85,7 @@ fn config(threads: usize) -> Config {
     c.limits.max_history = 20;
     c.limits.k_max = 50;
     c.model.name = "knn-test".into();
-    // Answers compared in Python's order; the shipped default (false) is
-    // checked by `defaults_when_not_sent` and `context_and_history_counts`.
-    c.defaults.sorted = true;
     c
-}
-
-/// `config` with the shipped request defaults.
-fn config_shipped_defaults(threads: usize) -> Config {
-    Config {
-        defaults: Config::default().defaults,
-        ..config(threads)
-    }
 }
 
 /// A server on a free loopback port (its threads live until the test
@@ -126,21 +115,14 @@ fn block_on<F: Future>(f: F) -> F::Output {
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Reply {
-    items: Vec<Item>,
+    ids: Vec<i64>,
+    scores: Vec<f32>,
     model: ModelInfo,
     request_id: String,
     k: usize,
     sorted: bool,
-    view: Option<String>,
     views: Vec<String>,
     history: History,
-}
-
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-struct Item {
-    id: i64,
-    score: f32,
 }
 
 #[derive(Deserialize, Debug, PartialEq)]
@@ -152,7 +134,7 @@ struct ModelInfo {
 #[derive(Deserialize, Debug, PartialEq, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 struct History {
-    sent: u64,
+    given: u64,
     truncated: u64,
     unknown: u64,
 }
@@ -191,7 +173,9 @@ fn grpc_code(e: &tonic::Status) -> &str {
 impl Reply {
     /// (ids, score bits)
     fn answer(&self) -> (Vec<i64>, Vec<u32>) {
-        self.items.iter().map(|x| (x.id, x.score.to_bits())).unzip()
+        assert_eq!(self.ids.len(), self.scores.len(), "one score per id");
+        let bits = self.scores.iter().map(|s| s.to_bits()).collect();
+        (self.ids.clone(), bits)
     }
 }
 
@@ -272,27 +256,28 @@ fn same_ids_and_bits_as_python_recommend() {
 
 #[test]
 fn defaults_when_not_sent() {
-    // k = 10, exclude_history = true when not sent; sorted is the server's
-    // default (false): same items and scores as Python's sorted answer.
-    let addr = start(config_shipped_defaults(1), false);
+    // The request's defaults are Python's (rule 1: k 10, exclude_history and
+    // sorted true), absent or null alike: Python's answer, in its order.
+    let addr = start(config(1), false);
     let reference = model();
     let ids = [1000, 1007, 1014, 1070];
+    let req = Request {
+        ids: &ids,
+        ..Default::default()
+    };
+    let want = python(&reference, &req);
+    assert_eq!(want.0.len(), 10);
     block_on(async {
-        let (status, text) = post(addr, r#"{"history": [1000, 1007, 1014, 1070]}"#).await;
-        assert_eq!(status, StatusCode::OK, "{text}");
-        let got: Reply = serde_json::from_str(&text).unwrap();
-        assert!(!got.sorted);
-        // unsorted order depends on the block size: compare as sets
-        let set = |(ids, bits): (Vec<i64>, Vec<u32>)| {
-            let mut v: Vec<_> = ids.into_iter().zip(bits).collect();
-            v.sort_unstable();
-            v
-        };
-        let req = Request {
-            ids: &ids,
-            ..Default::default()
-        };
-        assert_eq!(set(got.answer()), set(python(&reference, &req)));
+        for body in [
+            r#"{"history": [1000, 1007, 1014, 1070]}"#,
+            r#"{"history": [1000, 1007, 1014, 1070], "k": null, "sorted": null}"#,
+        ] {
+            let (status, text) = post(addr, body).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            let got: Reply = serde_json::from_str(&text).unwrap();
+            assert!(got.sorted && got.k == 10, "{text}");
+            assert_eq!(got.answer(), want, "{body}");
+        }
     });
 }
 
@@ -656,19 +641,18 @@ fn grpc_errors_are_status_codes() {
 }
 
 #[test]
-fn config_sets_sorted_default_and_history_policy() {
+fn sorted_default_and_history_policy() {
     let mut cfg = config(1);
-    cfg.defaults.sorted = false;
     cfg.limits.history_policy = HistoryPolicy::Reject;
     let addr = start(cfg.clone(), false);
     let ids: Vec<i64> = (0..20).map(|i| 1000 + 7 * i).collect(); // = max_history
     let body = |extra: &str| format!(r#"{{"history": {ids:?}, "k": 50{extra}}}"#);
     block_on(async {
-        // `sorted` not sent = the server's default (false), both formats.
+        // `sorted` not sent = the request's default (true), both formats.
         let absent = ask_json(addr, &body("")).await;
-        assert_eq!(absent, ask_json(addr, &body(r#", "sorted": false"#)).await);
-        let sorted = ask_json(addr, &body(r#", "sorted": true"#)).await;
-        assert_ne!(absent, sorted);
+        assert_eq!(absent, ask_json(addr, &body(r#", "sorted": true"#)).await);
+        let unsorted = ask_json(addr, &body(r#", "sorted": false"#)).await;
+        assert_ne!(absent, unsorted);
         let mut c = grpc(addr).await;
         let q = RecommendRequest {
             history: ids.clone(),
@@ -676,11 +660,11 @@ fn config_sets_sorted_default_and_history_policy() {
             ..Default::default()
         };
         assert_eq!(ask(&mut c, q.clone()).await, absent);
-        let q_sorted = RecommendRequest {
-            sorted: Some(true),
+        let q_unsorted = RecommendRequest {
+            sorted: Some(false),
             ..q.clone()
         };
-        assert_eq!(ask(&mut c, q_sorted).await, sorted);
+        assert_eq!(ask(&mut c, q_unsorted).await, unsorted);
         // reject: one id past max_history is a 400 / INVALID_ARGUMENT.
         let long = [&ids[..], &[1140]].concat();
         let body = serde_json::json!({ "history": long }).to_string();
@@ -711,19 +695,18 @@ fn config_sets_sorted_default_and_history_policy() {
 }
 
 #[test]
-fn defaults_k_and_max_body_bytes() {
+fn k_default_and_max_body_bytes() {
     let mut cfg = config(1);
-    cfg.defaults.k = 3;
     cfg.limits.max_body_bytes = 200;
     let addr = start(cfg, false);
     let history = r#""history": [1000, 1007, 1014, 1070]"#;
     block_on(async {
-        // k absent or null = defaults.k, both formats; sent = as sent.
+        // k absent or null = 10 (the request's default), both formats.
         for body in [
             format!("{{{history}}}"),
             format!(r#"{{{history}, "k": null}}"#),
         ] {
-            assert_eq!(ask_json(addr, &body).await.0.len(), 3, "{body}");
+            assert_eq!(ask_json(addr, &body).await.0.len(), 10, "{body}");
         }
         let five = format!(r#"{{{history}, "k": 5}}"#);
         assert_eq!(ask_json(addr, &five).await.0.len(), 5);
@@ -732,7 +715,7 @@ fn defaults_k_and_max_body_bytes() {
             history: vec![1000, 1007, 1014, 1070],
             ..Default::default()
         };
-        assert_eq!(ask(&mut c, q).await.0.len(), 3);
+        assert_eq!(ask(&mut c, q).await.0.len(), 10);
         // A body over max_body_bytes: 413 / OUT_OF_RANGE.
         let big = format!(r#"{{"history": [{}1]}}"#, "1,".repeat(100));
         let (status, h, text) = post_with(addr, &big, &[]).await;
@@ -773,7 +756,7 @@ async fn post_to_with(
 fn context_and_history_counts() {
     // max_history 20: 25 ids sent, the oldest 5 cut (an unknown id among
     // them not counted); among the 20 used, 1420 (twice) and 5 are unknown.
-    let addr = start(config_shipped_defaults(1), false);
+    let addr = start(config(1), false);
     let mut ids: Vec<i64> = (0..17).map(|i| 1000 + 7 * i).collect();
     ids.splice(0..0, [1427, 1000, 1007, 1014, 1021]);
     ids.extend([1420, 5, 1420]);
@@ -784,13 +767,13 @@ fn context_and_history_counts() {
         assert_eq!(status, StatusCode::OK, "{text}");
         let got: Reply = serde_json::from_str(&text).unwrap();
         let history = History {
-            sent: 25,
+            given: 25,
             truncated: 5,
             unknown: 3,
         };
         assert_eq!(got.model.name, "knn-test");
         assert_eq!(got.request_id, "abc-1");
-        assert_eq!((got.k, got.sorted, &got.view), (7, false, &None));
+        assert_eq!((got.k, got.sorted, &got.views[..]), (7, false, &[][..]));
         assert_eq!(got.history, history);
         let timing = h["server-timing"].to_str().unwrap();
         assert!(timing.starts_with("compute;dur="), "{timing}");
@@ -805,25 +788,33 @@ fn context_and_history_counts() {
         let r = r.into_inner();
         assert_eq!(r.model.unwrap().name, "knn-test");
         assert_eq!(
-            (r.request_id.as_str(), r.k, r.sorted, r.view),
-            ("abc-2", 7, false, None)
+            (r.request_id.as_str(), r.k, r.sorted, r.views.len()),
+            ("abc-2", 7, false, 0)
         );
         let h = r.history.unwrap();
-        assert_eq!((h.sent, h.truncated, h.unknown), (25, 5, 3));
+        assert_eq!((h.given, h.truncated, h.unknown), (25, 5, 3));
         // Exactly max_history ids: nothing cut.
         let at_max = serde_json::json!({ "history": &ids[5..] }).to_string();
         let (_, _, text) = post_with(addr, &at_max, &[]).await;
         let got: Reply = serde_json::from_str(&text).unwrap();
         assert_eq!(
-            (got.history.sent, got.history.truncated, got.history.unknown),
+            (
+                got.history.given,
+                got.history.truncated,
+                got.history.unknown
+            ),
             (20, 0, 3)
         );
-        // Defaults applied: k 10, sorted false; nothing cut, nothing unknown.
+        // Defaults applied: k 10, sorted true; nothing cut, nothing unknown.
         let (_, _, text) = post_with(addr, r#"{"history": [1000, 1007]}"#, &[]).await;
         let got: Reply = serde_json::from_str(&text).unwrap();
-        assert_eq!((got.k, got.sorted), (10, false));
+        assert_eq!((got.k, got.sorted), (10, true));
         assert_eq!(
-            (got.history.sent, got.history.truncated, got.history.unknown),
+            (
+                got.history.given,
+                got.history.truncated,
+                got.history.unknown
+            ),
             (2, 0, 0)
         );
     });
@@ -1037,9 +1028,10 @@ fn view_answers_equal_core_view_and_and_with_include_exclude() {
             let exclude: Option<Vec<i64>> =
                 (case % 4 == 2).then(|| (0..8).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
             let name = ["", "even", "head", "both"][case % 4];
+            let views: Vec<&str> = [name].into_iter().filter(|n| !n.is_empty()).collect();
             let k = 1 + rng.below(50);
             let body = serde_json::json!({
-                "history": ids, "k": k, "include": include, "exclude": exclude, "view": name,
+                "history": ids, "k": k, "include": include, "exclude": exclude, "views": views,
             })
             .to_string();
             let want = python(
@@ -1056,23 +1048,21 @@ fn view_answers_equal_core_view_and_and_with_include_exclude() {
             assert_eq!(status, StatusCode::OK, "{text}");
             let got: Reply = serde_json::from_str(&text).unwrap();
             assert_eq!(got.answer(), want, "JSON case {case}: {body}");
-            let used = (!name.is_empty()).then(|| name.to_string());
-            assert_eq!(got.view, used, "{body}");
+            assert_eq!(got.views, views, "{body}");
             let q = proto_from_json(body.as_bytes()).unwrap();
             let r = c.recommend(q).await.unwrap().into_inner();
             let bits = r.scores.iter().map(|s| s.to_bits()).collect();
             assert_eq!((r.ids, bits), want, "gRPC case {case}: {body}");
-            assert_eq!(r.view, used);
+            assert_eq!(r.views, views);
         }
     });
 }
 
-/// `views`: the masks are `view` (absent or "": the whole model) AND every
-/// named view; names echoed in both formats;
-/// each served name counted; > MAX_VIEWS = too_many_views, an unknown name =
-/// unknown_view (neither counted as served).
+/// `views`: the masks are every named view ANDed; names echoed in both
+/// formats; each served name counted; > MAX_VIEWS = too_many_views, an
+/// unknown name = unknown_view (neither counted as served).
 #[test]
-fn views_and_with_view() {
+fn views_are_anded() {
     let (cfg, files) = views_config(2);
     let addr = start(cfg, false);
     let reference = model();
@@ -1084,25 +1074,18 @@ fn views_and_with_view() {
         for case in 0..200 {
             let len = 1 + rng.below(20);
             let ids: Vec<i64> = (0..len).map(|_| 1000 + rng.below(N) as i64 * 7).collect();
-            // view: absent, "" (both the whole model) or a name
-            let view: Option<&str> = [None, Some(""), Some("even"), Some("both")][case % 4];
-            let views: Vec<String> = (0..case % 4)
+            let views: Vec<String> = (0..case % 5)
                 .map(|_| names[rng.below(3)].to_string())
                 .collect();
             let k = 1 + rng.below(50);
-            let mut body = serde_json::json!({ "history": ids, "k": k, "views": views });
-            if let Some(v) = view {
-                body["view"] = v.into();
-            }
-            let body = body.to_string();
-            let used = view.unwrap_or("");
+            let body = serde_json::json!({ "history": ids, "k": k, "views": views }).to_string();
             let extra: Vec<Model> = views
                 .iter()
                 .map(|n| core_view(&reference, n, &files))
                 .collect();
             let extra: Vec<&Model> = extra.iter().collect();
             let want = python(
-                &core_view(&reference, used, &files),
+                &reference,
                 &Request {
                     ids: &ids,
                     k,
@@ -1114,25 +1097,20 @@ fn views_and_with_view() {
             assert_eq!(status, StatusCode::OK, "{text}");
             let got: Reply = serde_json::from_str(&text).unwrap();
             assert_eq!(got.answer(), want, "JSON case {case}: {body}");
-            let used = (!used.is_empty()).then(|| used.to_string());
-            assert_eq!((&got.view, &got.views), (&used, &views), "{body}");
+            assert_eq!(got.views, views, "{body}");
             let q = proto_from_json(body.as_bytes()).unwrap();
             let r = c.recommend(q).await.unwrap().into_inner();
             let got_bits = r.scores.iter().map(|s| s.to_bits()).collect();
             assert_eq!((r.ids, got_bits), want, "gRPC case {case}: {body}");
-            assert_eq!((r.view, r.views), (used.clone(), views.clone()));
+            assert_eq!(r.views, views);
             // score: the same masks (0 where any excludes)
             let items: Vec<i64> = (0..5).map(|_| 1000 + rng.below(N) as i64 * 7).collect();
-            let mut sbody = serde_json::json!({ "history": ids, "items": items, "views": views });
-            if let Some(v) = view {
-                sbody["view"] = v.into();
-            }
+            let sbody = serde_json::json!({ "history": ids, "ids": items, "views": views });
             let (status, _, text) = post_score(addr, &sbody.to_string()).await;
             assert_eq!(status, StatusCode::OK, "{text}");
             let got: ScoreReply = serde_json::from_str(&text).unwrap();
-            let base = core_view(&reference, view.unwrap_or(""), &files);
             let swant = python_score(
-                &base,
+                &reference,
                 &similaripy_core::serve::ScoreRequest {
                     ids: &ids,
                     items: &items,
@@ -1142,12 +1120,8 @@ fn views_and_with_view() {
             );
             assert_eq!(bits(&got.scores), swant, "score case {case}");
             assert_eq!(got.views, views);
-            // served: the view used + each listed name, per request (3 here)
-            for n in used
-                .iter()
-                .map(String::as_str)
-                .chain(views.iter().map(String::as_str))
-            {
+            // served: each listed name, per request (3 here)
+            for n in views.iter().map(String::as_str) {
                 want_served[names.iter().position(|x| *x == n).unwrap()] += 3.0;
             }
             json_ok += 1;
@@ -1168,7 +1142,7 @@ fn views_and_with_view() {
             assert_eq!((e.code(), grpc_code(&e)), (Code::InvalidArgument, code));
             let (status, h, text) = post_score(
                 addr,
-                &serde_json::json!({ "history": [1000], "items": [1000], "views": views })
+                &serde_json::json!({ "history": [1000], "ids": [1000], "views": views })
                     .to_string(),
             )
             .await;
@@ -1239,19 +1213,31 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         )
     };
     block_on(async {
-        // Absent, null and "" = the whole model (no default view).
+        // Absent, null and [] = the whole model (no default view); `view`
+        // is gone (1.0: an unknown field).
         for body in [
             r#"{"history": [1000, 1014, 1021]}"#,
-            r#"{"history": [1000, 1014, 1021], "view": null}"#,
-            r#"{"history": [1000, 1014, 1021], "view": ""}"#,
+            r#"{"history": [1000, 1014, 1021], "views": null}"#,
+            r#"{"history": [1000, 1014, 1021], "views": []}"#,
         ] {
             let (_, text) = post(addr, body).await;
             let got: Reply = serde_json::from_str(&text).unwrap();
-            assert_eq!((got.answer(), got.view), (req(&reference), None), "{body}");
+            assert_eq!(
+                (got.answer(), got.views.len()),
+                (req(&reference), 0),
+                "{body}"
+            );
         }
-        let (_, text) = post(addr, r#"{"history": [1000, 1014, 1021], "view": "even"}"#).await;
+        let (status, text) = post(addr, r#"{"history": [1000], "view": "even"}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
+        assert!(text.contains("unknown field `view`"), "{text}");
+        let (_, text) = post(
+            addr,
+            r#"{"history": [1000, 1014, 1021], "views": ["even"]}"#,
+        )
+        .await;
         let got: Reply = serde_json::from_str(&text).unwrap();
-        assert_eq!(got.view.as_deref(), Some("even"));
+        assert_eq!(got.views, ["even"]);
         assert_eq!(got.answer(), req(&core_view(&reference, "even", &files)));
         let mut c = grpc(addr).await;
         let q = RecommendRequest {
@@ -1260,18 +1246,18 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         };
         let r = c.recommend(q.clone()).await.unwrap().into_inner();
         let bits = r.scores.iter().map(|s| s.to_bits()).collect();
-        assert_eq!((r.view, (r.ids, bits)), (None, req(&reference)));
+        assert_eq!((r.views.len(), (r.ids, bits)), (0, req(&reference)));
         let even = RecommendRequest {
-            view: Some("even".into()),
+            views: vec!["even".into()],
             ..q.clone()
         };
         let r = c.recommend(even).await.unwrap().into_inner();
-        assert_eq!(r.view.as_deref(), Some("even"));
+        assert_eq!(r.views, ["even"]);
         // Unknown: 400 / INVALID_ARGUMENT, counted as a bad request; a
         // history past max_history is rejected before the cut (not counted
         // as truncated).
         let long: Vec<i64> = (0..30).map(|i| 1000 + 7 * i).collect();
-        let body = serde_json::json!({"history": long, "view": "nope"}).to_string();
+        let body = serde_json::json!({"history": long, "views": ["nope"]}).to_string();
         let (status, h, text) = post_with(addr, &body, &[]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let e = error_of(&h, &text);
@@ -1279,7 +1265,7 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         assert!(e.message.contains("unknown view \"nope\""), "{text}");
         let e = c
             .recommend(RecommendRequest {
-                view: Some("nope".into()),
+                views: vec!["nope".into()],
                 ..q
             })
             .await
@@ -1289,10 +1275,10 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         let m = get_text(addr, "/metrics").await;
         assert_eq!(
             metric(&m, "similaripy_server_bad_requests_total"),
-            Some(2.0)
+            Some(3.0)
         );
         assert_eq!(metric(&m, "similaripy_server_truncated_total"), Some(0.0));
-        // even: 1 JSON + 1 gRPC; no view, "" and unknown names aren't counted.
+        // even: 1 JSON + 1 gRPC; no views and unknown names aren't counted.
         let even = "similaripy_server_view_requests_total{view=\"even\"}";
         assert_eq!(metric(&m, even), Some(2.0), "{m}");
         let head = "similaripy_server_view_requests_total{view=\"head\"}";
@@ -1330,8 +1316,8 @@ fn swap_serves_new_views_from_the_next_request() {
     let r = router(app.clone());
     let served = app.clone();
     std::thread::spawn(move || serve(listener, served, r, std::future::pending()));
-    let body = r#"{"history": [1000, 1014, 1021], "k": 50, "view": "even"}"#;
-    let head = r#"{"history": [1000, 1014, 1021], "k": 50, "view": "head"}"#;
+    let body = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["even"]}"#;
+    let head = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["head"]}"#;
     let q = Request {
         ids: &[1000, 1014, 1021],
         k: 50,
@@ -1393,7 +1379,7 @@ fn start_app(app: &Arc<App>) -> SocketAddr {
     addr
 }
 
-const EVEN: &str = r#"{"history": [1000, 1014, 1021], "k": 50, "view": "even"}"#;
+const EVEN: &str = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["even"]}"#;
 
 /// The answer's ids are items 1000 + 7i with i of `parity` (0 even, 1 odd).
 fn all_of(ids: &[i64], parity: i64) -> bool {
@@ -1545,7 +1531,7 @@ fn view_folder_adds_and_removes_views_after_two_scans() {
         // Added: served from the next request on.
         files.write("odd.include.txt", &odd_items());
         assert!(app.reload_views());
-        let odd = r#"{"history": [1000, 1014, 1021], "k": 50, "view": "odd"}"#;
+        let odd = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["odd"]}"#;
         assert!(all_of(&ask_json(addr, odd).await.0, 1));
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
         let m = get_text(addr, "/metrics").await;
@@ -1655,7 +1641,7 @@ fn core_written_view_files_load_in_the_server() {
         k: 50,
         ..Default::default()
     };
-    let head = r#"{"history": [1000, 1014, 1021], "k": 50, "view": "head"}"#;
+    let head = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["head"]}"#;
     block_on(async {
         assert_eq!(
             ask_json(addr, EVEN).await,
@@ -1800,7 +1786,7 @@ fn view_folder_rules_at_start() {
         assert_eq!(v.views["meta"].allowed, None);
         assert_eq!(v.views["even"].allowed, Some(N / 2));
         for name in ["head", "meta"] {
-            let body = format!(r#"{{"history": [1000], "view": "{name}"}}"#);
+            let body = format!(r#"{{"history": [1000], "views": ["{name}"]}}"#);
             let (status, h, text) = post_with(addr, &body, &[]).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
             let e = error_of(&h, &text);
@@ -2187,7 +2173,6 @@ struct ScoreReply {
     scores: Vec<f32>,
     model: ModelInfo,
     request_id: String,
-    view: Option<String>,
     views: Vec<String>,
     history: History,
 }
@@ -2241,13 +2226,17 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
             let known = reference.item_ids().unwrap();
             let unknown = used.iter().filter(|i| !known.contains(i)).count() as u64;
             let history = History {
-                sent: len as u64,
+                given: len as u64,
                 truncated: cut as u64,
                 unknown,
             };
-            let view = (!name.is_empty()).then(|| name.to_string());
+            let views: Vec<String> = [name]
+                .into_iter()
+                .filter(|n| !n.is_empty())
+                .map(String::from)
+                .collect();
             let body = serde_json::json!({
-                "history": ids, "weights": weights, "items": items, "view": name,
+                "history": ids, "weights": weights, "ids": items, "views": views,
             })
             .to_string();
             let (status, h, text) = post_score(addr, &body).await;
@@ -2255,22 +2244,21 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
             assert!(h.contains_key("server-timing"));
             let got: ScoreReply = serde_json::from_str(&text).unwrap();
             assert_eq!(bits(&got.scores), want, "JSON case {case}: {body}");
-            assert_eq!((got.view, got.history), (view.clone(), history), "{body}");
+            assert_eq!((&got.views, got.history), (&views, history), "{body}");
             assert_eq!(got.request_id, h["x-request-id"].to_str().unwrap());
             assert_eq!(got.model.name, "knn-test");
             let q = ScoreRequest {
                 history: ids.clone(),
                 weights: weights.clone().unwrap_or_default(),
-                items: items.clone(),
-                view: Some(name.into()),
-                views: vec![],
+                ids: items.clone(),
+                views: views.clone(),
             };
             let r = c.score(q).await.unwrap().into_inner();
             assert_eq!(bits(&r.scores), want, "gRPC case {case}: {body}");
-            assert_eq!(r.view, view);
+            assert_eq!(r.views, views);
             let rh = r.history.unwrap();
             assert_eq!(
-                (rh.sent, rh.truncated, rh.unknown),
+                (rh.given, rh.truncated, rh.unknown),
                 (len as u64, cut as u64, unknown)
             );
         }
@@ -2287,7 +2275,7 @@ fn score_equals_recommend_scores() {
         let (ids, want) = ask_json(addr, body).await;
         assert!(ids.len() > 10);
         let body = serde_json::json!({
-            "history": [1000, 1007, 1014, 1070], "weights": [1, 0.5, 2, 0.25], "items": ids,
+            "history": [1000, 1007, 1014, 1070], "weights": [1, 0.5, 2, 0.25], "ids": ids,
         });
         let (status, _, text) = post_score(addr, &body.to_string()).await;
         assert_eq!(status, StatusCode::OK, "{text}");
@@ -2303,55 +2291,60 @@ fn score_presence_rules_errors_and_metrics() {
     let addr = start(cfg, false);
     block_on(async {
         let ok = |text: &str| serde_json::from_str::<ScoreReply>(text).unwrap();
-        // view absent / null = the whole model; weights null = unweighted;
-        // no item = no score; unknown items 0; history.unknown exact with no
-        // scorable item.
-        let (s, _, t) = post_score(addr, r#"{"history": [1000, 5], "items": []}"#).await;
+        // views absent / null = the whole model; weights null = unweighted;
+        // no id = no score; unknown ids 0; history.unknown exact with no
+        // scorable id.
+        let (s, _, t) = post_score(addr, r#"{"history": [1000, 5], "ids": []}"#).await;
         assert_eq!(s, StatusCode::OK, "{t}");
         let r = ok(&t);
         assert!(r.scores.is_empty());
-        assert_eq!((r.view, r.history.unknown), (None, 1));
+        assert_eq!((r.views.len(), r.history.unknown), (0, 1));
         let (s, _, t) = post_score(
             addr,
-            r#"{"history": [1000], "weights": null, "items": [4, 1007, 4], "view": null}"#,
+            r#"{"history": [1000], "weights": null, "ids": [4, 1007, 4], "views": null}"#,
         )
         .await;
         assert_eq!(s, StatusCode::OK, "{t}");
         assert_eq!(ok(&t).scores[0], 0.0);
         assert_eq!(ok(&t).scores[2], 0.0);
         // Empty history: all zeros.
-        let (s, _, t) = post_score(addr, r#"{"history": [], "items": [1000]}"#).await;
+        let (s, _, t) = post_score(addr, r#"{"history": [], "ids": [1000]}"#).await;
         assert_eq!((s, ok(&t).scores), (StatusCode::OK, vec![0.0]));
         // 25 ids (cut to the last 20) with 20 weights: the wrong length,
         // though it matches the kept ids (both endpoints).
         let cut_w = serde_json::json!({
             "history": (0..25).map(|i| 1000 + 7 * i).collect::<Vec<i64>>(),
-            "weights": vec![1.0; 20], "items": [1000],
+            "weights": vec![1.0; 20], "ids": [1000],
         })
         .to_string();
-        let (s, h, t) = post_with(addr, &cut_w.replace(r#""items":[1000]"#, r#""k":3"#), &[]).await;
+        let (s, h, t) = post_with(addr, &cut_w.replace(r#""ids":[1000]"#, r#""k":3"#), &[]).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{t}");
         assert_eq!(error_of(&h, &t).code, "bad_weights", "{t}");
         for (body, code, msg) in [
             (cut_w.as_str(), "bad_weights", "len(history) = 25"),
-            (r#"{"history": [1000]}"#, "bad_json", "items"),
+            (r#"{"history": [1000]}"#, "bad_json", "missing field `ids`"),
             (
-                r#"{"history": [1000], "items": [], "k": 3}"#,
+                r#"{"history": [1000], "ids": [], "k": 3}"#,
                 "bad_json",
                 "unknown field",
             ),
             (
-                r#"{"history": [1000], "items": [1, 2, 3, 4]}"#,
-                "items_over_max",
-                "max_items = 3",
+                r#"{"history": [1000], "items": [1]}"#,
+                "bad_json",
+                "unknown field `items`",
             ),
             (
-                r#"{"history": [1000, 1007], "weights": [1], "items": [1]}"#,
+                r#"{"history": [1000], "ids": [1, 2, 3, 4]}"#,
+                "ids_over_max",
+                "4 ids > max_items = 3",
+            ),
+            (
+                r#"{"history": [1000, 1007], "weights": [1], "ids": [1]}"#,
                 "bad_weights",
                 "len(weights)",
             ),
             (
-                r#"{"history": [1000], "items": [1], "view": "nope"}"#,
+                r#"{"history": [1000], "ids": [1], "views": ["nope"]}"#,
                 "unknown_view",
                 "nope",
             ),
@@ -2363,22 +2356,22 @@ fn score_presence_rules_errors_and_metrics() {
             assert!(e.message.contains(msg), "{body}: {t}");
         }
         let mut c = grpc(addr).await;
-        // gRPC: an empty weights list = unweighted; view absent = default.
+        // gRPC: an empty weights list = unweighted; no views = the whole model.
         let q = ScoreRequest {
             history: vec![1000, 1007],
-            items: vec![1014],
+            ids: vec![1014],
             ..Default::default()
         };
         let r = c.score(q).await.unwrap().into_inner();
         assert_eq!(r.scores.len(), 1);
-        assert_eq!(r.view, None);
+        assert!(r.views.is_empty());
         for (q, code) in [
             (
                 ScoreRequest {
-                    items: vec![1; 4],
+                    ids: vec![1; 4],
                     ..Default::default()
                 },
-                "items_over_max",
+                "ids_over_max",
             ),
             (
                 ScoreRequest {
@@ -2400,10 +2393,10 @@ fn score_presence_rules_errors_and_metrics() {
             // gRPC: 1 served + bad_weights.
             "similaripy_server_compute_seconds_count{endpoint=\"score\",proto=\"json\"} 4\n",
             "similaripy_server_compute_seconds_count{endpoint=\"score\",proto=\"grpc\"} 2\n",
-            "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"json\"} 9\n",
+            "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"json\"} 10\n",
             "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"grpc\"} 3\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 0\n",
-            "similaripy_server_bad_requests_total 7\n",
+            "similaripy_server_bad_requests_total 8\n",
             "similaripy_server_errors_total 2\n",
         ] {
             assert!(m.contains(line), "{line:?} not in\n{m}");
@@ -2432,7 +2425,7 @@ impl Spec {
         let op = &self.0["paths"][path][method];
         let s = match status {
             None => &op["requestBody"]["content"]["application/json"]["schema"],
-            Some(c) => &op["responses"][c]["content"]["application/json"]["schema"],
+            Some(c) => &self.resolve(&op["responses"][c])["content"]["application/json"]["schema"],
         };
         assert!(!s.is_null(), "{method} {path} {status:?} not in the spec");
         self.resolve(s)
@@ -2517,6 +2510,16 @@ async fn accepted_fields(addr: SocketAddr, path: &str) -> std::collections::BTre
 fn openapi_spec_matches_the_server() {
     let spec = Spec::load();
     assert_eq!(spec.0["openapi"], "3.1.0");
+    // Every request example fits its schema (no unknown key, every required one).
+    for (path, item) in spec.0["paths"].as_object().unwrap() {
+        for (method, op) in item.as_object().unwrap() {
+            let ex = &op["requestBody"]["content"]["application/json"]["example"];
+            if !ex.is_null() {
+                let at = format!("{method} {path} example");
+                spec.check(spec.schema(path, method, None), ex, &at);
+            }
+        }
+    }
     let (cfg, _files) = views_config(1);
     let addr = start(cfg, false);
     block_on(async {
@@ -2524,7 +2527,7 @@ fn openapi_spec_matches_the_server() {
         // each required one is required.
         for (path, minimal) in [
             ("/v1/recommend", r#"{"history": [1000]}"#),
-            ("/v1/score", r#"{"history": [1000], "items": [1007]}"#),
+            ("/v1/score", r#"{"history": [1000], "ids": [1007]}"#),
         ] {
             let s = spec.schema(path, "post", None);
             let props: std::collections::BTreeSet<String> = s["properties"]
@@ -2554,7 +2557,7 @@ fn openapi_spec_matches_the_server() {
         // Answers: every key in the spec and every required one answered.
         let full = r#"{"history": [1000, 1007, 5], "weights": [1, 2, 3], "k": 3,
             "exclude_history": true, "include": null, "exclude": [1014], "sorted": true,
-            "view": "both", "views": ["even"]}"#;
+            "views": ["both", "even"]}"#;
         let answers = [
             (
                 "/v1/recommend",
@@ -2566,7 +2569,7 @@ fn openapi_spec_matches_the_server() {
                 "200",
                 post_score(
                     addr,
-                    r#"{"history": [1000], "items": [1007], "view": "even", "views": ["head"]}"#,
+                    r#"{"history": [1000], "ids": [1007], "views": ["even", "head"]}"#,
                 )
                 .await,
             ),
@@ -2586,17 +2589,60 @@ fn openapi_spec_matches_the_server() {
             let v: serde_json::Value = serde_json::from_str(&text).unwrap();
             spec.check(spec.schema(path, "post", Some(status)), &v, path);
         }
-        for path in ["/config", "/v1/views"] {
-            let v: serde_json::Value = serde_json::from_str(&get_text(addr, path).await).unwrap();
-            spec.check(spec.schema(path, "get", Some("200")), &v, path);
-        }
+        let v: serde_json::Value = serde_json::from_str(&get_text(addr, "/config").await).unwrap();
+        spec.check(spec.schema("/config", "get", Some("200")), &v, "/config");
         // Every route in the spec answers (text ones: 200).
         for path in ["/health", "/ready", "/metrics"] {
             assert!(spec.0["paths"][path]["get"]["responses"]["200"].is_object());
             get_text(addr, path).await;
         }
+        // Every route and method of the spec: checked above, or not served
+        // yet; one of those the test client reaches falls through to tonic's
+        // fallback (gRPC UNIMPLEMENTED: grpc-status 12) until it is served
+        // (then it moves up: the list empties).
+        let checked = [
+            ("/v1/recommend", "post"),
+            ("/v1/score", "post"),
+            ("/config", "get"),
+            ("/health", "get"),
+            ("/ready", "get"),
+            ("/metrics", "get"),
+        ];
+        let mut in_spec = std::collections::BTreeSet::new();
+        for (path, item) in spec.0["paths"].as_object().unwrap() {
+            for method in item.as_object().unwrap().keys() {
+                if ["get", "post", "put", "patch", "delete"].contains(&method.as_str()) {
+                    in_spec.insert((path.as_str(), method.as_str()));
+                }
+            }
+        }
+        let listed: std::collections::BTreeSet<_> =
+            checked.iter().chain(&NOT_SERVED_YET).copied().collect();
+        assert_eq!(in_spec, listed);
+        for (path, method) in NOT_SERVED_YET {
+            let path = path.replace("{name}", "even");
+            let body = (method == "post").then(|| Bytes::from_static(b"{}"));
+            if method == "post" || (method == "get" && path != "/v1/views") {
+                let mut c = connect(addr).await.unwrap();
+                let (_, h, _) = send_with(&mut c, &path, body, &[]).await.unwrap();
+                assert_eq!(h["grpc-status"], "12", "{method} {path}");
+            }
+        }
     });
 }
+
+/// The contract's routes the server doesn't answer yet (lane B): batch (B6),
+/// `GET /v1/views` as records (B3a: today it answers the folder's shape), the
+/// write address (B4).
+const NOT_SERVED_YET: [(&str, &str); 7] = [
+    ("/v1/recommend_batch", "post"),
+    ("/v1/score_batch", "post"),
+    ("/v1/views", "get"),
+    ("/v1/views/{name}", "put"),
+    ("/v1/views/{name}", "patch"),
+    ("/v1/views/{name}", "delete"),
+    ("/v1/views/{name}", "get"),
+];
 
 #[test]
 fn oversized_bodies_get_their_413_and_the_connection_keeps_serving() {
@@ -2633,7 +2679,7 @@ fn error_messages_are_cut_to_256_bytes_json_and_grpc() {
     let addr = start(config(1), false);
     let name = "v".repeat(100_000);
     block_on(async {
-        let body = format!(r#"{{"history": [1000], "view": "{name}"}}"#);
+        let body = format!(r#"{{"history": [1000], "views": ["{name}"]}}"#);
         let (status, h, text) = post_with(addr, &body, &[]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let e = error_of(&h, &text);
@@ -2647,7 +2693,7 @@ fn error_messages_are_cut_to_256_bytes_json_and_grpc() {
         // 16 KB limit and read as a protocol error, not INVALID_ARGUMENT.
         let q = RecommendRequest {
             history: vec![1000],
-            view: Some(name),
+            views: vec![name],
             ..Default::default()
         };
         let e = grpc(addr).await.recommend(q).await.unwrap_err();

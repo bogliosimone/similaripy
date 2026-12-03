@@ -89,9 +89,7 @@ impl Client {
                 match send(c, "/v1/recommend", Some(b[i].clone())).await {
                     Ok((StatusCode::OK, body)) if read => {
                         match serde_json::from_slice::<Reply>(&body) {
-                            Ok(r) => {
-                                Sent::Ok(Some(r.items.iter().map(|x| (x.id, x.score)).unzip()))
-                            }
+                            Ok(r) => Sent::Ok(Some((r.ids, r.scores))),
                             Err(e) => Sent::Rejected(e.to_string()),
                         }
                     }
@@ -383,13 +381,8 @@ async fn step(opts: &Opts, bodies: &Arc<Bodies>, rate: f64) -> Result<Step, Stri
 
 #[derive(Deserialize)]
 struct Reply {
-    items: Vec<Item>,
-}
-
-#[derive(Deserialize)]
-struct Item {
-    id: i64,
-    score: f32,
+    ids: Vec<i64>,
+    scores: Vec<f32>,
 }
 
 #[derive(Deserialize)]
