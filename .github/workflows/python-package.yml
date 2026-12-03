@@ -158,8 +158,10 @@ jobs:
       run: cargo test --workspace
 
   views-s3:
-    # The server's views store on S3 (B3b, LB17): the reader against a local
-    # S3-compatible server. The keys are throwaway values for this container.
+    # The server's views store on S3 (B3b, B5, LB17): a reader, then a writer
+    # and two readers, against a local S3-compatible server. The keys are
+    # throwaway values for this container. RustFS is bumped by hand
+    # (Dependabot doesn't track the digest).
     name: Server views store on S3 (RustFS)
     runs-on: ubuntu-latest
     env:
@@ -187,7 +189,7 @@ jobs:
         done
         aws --endpoint-url "$AWS_ENDPOINT" s3 ls s3://views || { docker logs rustfs; exit 1; }
 
-    - name: The store test on S3
+    - name: The store tests on S3 (a reader; a writer and two readers)
       run: cargo test -p similaripy-server --test store
 
     - name: RustFS logs

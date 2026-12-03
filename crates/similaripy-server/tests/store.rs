@@ -4,21 +4,29 @@
 //! the store (as the writer will) load at start, a changed file is
 //! installed at the next check, an unchanged store installs nothing, a bad
 //! file is listed with its error, a file gone two checks in a row is
-//! removed, a swap reads every view again.
+//! removed, a swap reads every view again. A writer and two readers on one
+//! store: every write reaches both readers within two check intervals, a
+//! delete within three (gone two checks in a row).
 
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::http::{Method, StatusCode};
+use bytes::Bytes;
 
 use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::prefix::PrefixStore;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+use serde_json::Value;
 use similaripy_core::CsrView;
 use similaripy_core::serve::view_file::ViewFile;
 use similaripy_core::serve::views::{Kind, Modified};
 use similaripy_core::serve::{ItemOrder, Model};
-use similaripy_server::{App, Config};
+use similaripy_server::{App, Config, client, router, serve, serve_writes, write_router};
 
 const N: usize = 40;
 
@@ -63,36 +71,45 @@ fn line<'a>(lines: &'a [String], name: &str) -> Option<&'a String> {
         .find(|l| l.starts_with(&format!("view {name:?}:")))
 }
 
-#[test]
-fn views_follow_the_store() {
-    let unique = format!(
-        "run-{}-{}",
+/// A name no other run or test uses (a shared bucket keeps every run's
+/// prefix apart; the tests of one run go in parallel).
+fn unique(test: &str) -> String {
+    format!(
+        "run-{}-{}-{test}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_micros()
-    );
-    // The store as the test writes it, and the server's views.path.
-    let (store, path, _dir): (Arc<dyn ObjectStore>, String, Option<tempdir::Dir>) =
-        match std::env::var("SIMILARIPY_TEST_S3") {
-            Ok(url) => {
-                let url = format!("{}/{unique}", url.trim_end_matches('/'));
-                let rest = url.strip_prefix("s3://").expect("s3://BUCKET[/PREFIX]");
-                let (bucket, prefix) = rest.split_once('/').unwrap();
-                let s3 = AmazonS3Builder::from_env()
-                    .with_bucket_name(bucket)
-                    .build()
-                    .unwrap();
-                (Arc::new(PrefixStore::new(s3, prefix)), url, None)
-            }
-            Err(_) => {
-                let d = tempdir::Dir::new(&unique);
-                let fs = LocalFileSystem::new_with_prefix(&d.0).unwrap();
-                let p = d.0.display().to_string();
-                (Arc::new(fs), p, Some(d))
-            }
-        };
+    )
+}
+
+/// The store as the test writes it, the server's `views.path`, and the temp
+/// folder kept alive (when not on S3).
+fn backend(unique: &str) -> (Arc<dyn ObjectStore>, String, Option<tempdir::Dir>) {
+    match std::env::var("SIMILARIPY_TEST_S3") {
+        Ok(url) => {
+            let url = format!("{}/{unique}", url.trim_end_matches('/'));
+            let rest = url.strip_prefix("s3://").expect("s3://BUCKET[/PREFIX]");
+            let (bucket, prefix) = rest.split_once('/').unwrap();
+            let s3 = AmazonS3Builder::from_env()
+                .with_bucket_name(bucket)
+                .build()
+                .unwrap();
+            (Arc::new(PrefixStore::new(s3, prefix)), url, None)
+        }
+        Err(_) => {
+            let d = tempdir::Dir::new(unique);
+            let fs = LocalFileSystem::new_with_prefix(&d.0).unwrap();
+            let p = d.0.display().to_string();
+            (Arc::new(fs), p, Some(d))
+        }
+    }
+}
+
+#[test]
+fn views_follow_the_store() {
+    let (store, path, _dir) = backend(&unique("follow"));
     let at = |name: &str| Path::from(format!("{name}.view"));
     let even: Vec<i64> = (0..N as i64).step_by(2).map(|i| 1000 + 7 * i).collect();
     let odd: Vec<i64> = (1..N as i64).step_by(2).map(|i| 1000 + 7 * i).collect();
@@ -188,6 +205,137 @@ fn views_follow_the_store() {
             store.delete(&at(name)).await.unwrap();
         }
         store.delete(&Path::from("notes.md")).await.unwrap();
+    });
+}
+
+/// `cfg` served on a free port: (request address, the app).
+fn start(cfg: Config) -> (SocketAddr, Arc<App>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Arc::new(App::new(model(), cfg).unwrap());
+    let (r, a) = (router(app.clone()), app.clone());
+    std::thread::spawn(move || serve(listener, a, r, std::future::pending()));
+    (addr, app)
+}
+
+/// One call on a new connection: (status, JSON body or null).
+async fn call(
+    at: SocketAddr,
+    method: Method,
+    path: &str,
+    body: Option<String>,
+) -> (StatusCode, Value) {
+    let mut c = client::connect(at).await.unwrap();
+    let (s, _, b) = client::call(&mut c, method, path, body.map(Bytes::from), &[])
+        .await
+        .unwrap();
+    (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+/// A write on the write address `w`: its answer's (`version`, `modified`).
+async fn write(w: SocketAddr, method: Method, name: &str, body: String) -> (Value, Value) {
+    let (s, b) = call(w, method, &format!("/v1/views/{name}"), Some(body)).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    (b["version"].clone(), b["modified"].clone())
+}
+
+/// View `name`'s (`version`, `modified`) as `at` lists it; None: not listed.
+async fn listed(at: SocketAddr, name: &str) -> Option<(Value, Value)> {
+    let (s, b) = call(at, Method::GET, "/v1/views", None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let views = b["views"].as_array().unwrap();
+    let e = views.iter().find(|e| e["name"] == name)?;
+    Some((e["version"].clone(), e["modified"].clone()))
+}
+
+/// Each reader lists `want` for `name` within `within` of the call.
+async fn both_see(
+    readers: [SocketAddr; 2],
+    name: &str,
+    want: Option<(Value, Value)>,
+    within: Duration,
+) {
+    let end = Instant::now() + within;
+    for r in readers {
+        loop {
+            let got = listed(r, name).await;
+            if got == want {
+                break;
+            }
+            assert!(
+                Instant::now() < end,
+                "{r}: {name:?} listed as {got:?}, want {want:?} within {within:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[test]
+fn a_writer_and_two_readers() {
+    let (_, path, _dir) = backend(&unique("writer"));
+    let every = 0.5;
+    let cfg = || {
+        let mut c = Config::default();
+        c.server.threads = 1;
+        c.views.path = PathBuf::from(&path);
+        c.views.reload_interval = every;
+        c
+    };
+    let readers = [start(cfg()).0, start(cfg()).0];
+    let mut wcfg = cfg();
+    wcfg.views.write_addr = "127.0.0.1:0".into();
+    let (_, writer) = start(wcfg);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let w = l.local_addr().unwrap();
+    let (r, a) = (write_router(writer.clone()), writer.clone());
+    std::thread::spawn(move || serve_writes(l, a, r));
+
+    // A write: at the next check of each reader (one interval, plus the
+    // check); a delete: two checks absent.
+    let interval = Duration::from_secs_f64(every);
+    let (written, deleted) = (2 * interval, 3 * interval);
+    let item = |i: usize| 1000 + 7 * i as i64;
+    let json = |ids: &[i64]| serde_json::to_string(ids).unwrap();
+    let even: Vec<i64> = (0..N).step_by(2).map(item).collect();
+    let head: Vec<i64> = (0..10).map(item).collect();
+    rt().block_on(async {
+        let body = format!(r#"{{"ids": {}, "kind": "include"}}"#, json(&even));
+        let a1 = write(w, Method::PUT, "a", body).await;
+        both_see(readers, "a", Some(a1.clone()), written).await;
+        // Served, not only listed: every id each reader answers is even.
+        let req = r#"{"history": [1000, 1007, 1014], "k": 50, "views": ["a"]}"#;
+        for r in readers {
+            let (s, b) = call(r, Method::POST, "/v1/recommend", Some(req.into())).await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            let ids = b["ids"].as_array().unwrap();
+            let even_id = |i: &Value| (i.as_i64().unwrap() - 1000) / 7 % 2 == 0;
+            assert!(!ids.is_empty() && ids.iter().all(even_id), "{b}");
+        }
+
+        let body = format!(r#"{{"ids": {}, "kind": "exclude"}}"#, json(&head));
+        let b1 = write(w, Method::PUT, "b", body).await;
+        both_see(readers, "b", Some(b1), written).await;
+
+        // PATCH: a new version on both readers.
+        let body = format!(r#"{{"add": [{}], "remove": [{}]}}"#, item(1), item(0));
+        let a2 = write(w, Method::PATCH, "a", body).await;
+        assert_eq!(a2.0, 2);
+        both_see(readers, "a", Some(a2.clone()), written).await;
+        // The same set again: no write, the version and `modified` kept.
+        let mut set = even[1..].to_vec();
+        set.push(item(1));
+        let body = format!(r#"{{"ids": {}, "kind": "include"}}"#, json(&set));
+        assert_eq!(write(w, Method::PUT, "a", body).await, a2);
+
+        let (s, b) = call(w, Method::DELETE, "/v1/views/b", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
+        both_see(readers, "b", None, deleted).await;
+        assert_eq!(listed(readers[0], "a").await, Some(a2));
+
+        // Clean up the run's prefix.
+        let (s, _) = call(w, Method::DELETE, "/v1/views/a", None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
     });
 }
 
