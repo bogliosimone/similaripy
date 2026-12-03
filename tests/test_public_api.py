@@ -82,7 +82,11 @@ SIGNATURES = {
     "SparseKNN.save": "(self, path)",
     "SparseKNN.score": "(self, history, items, *, weights=None, views=None)",
     "SparseKNN.score_batch": "(self, histories, items, *, weights=None, views=None, num_threads=0)",
-    "SparseKNN.view": "(self, *, include=None, exclude=None)",
+    "SparseKNN.delete_view": "(self, name)",
+    "SparseKNN.get_view": "(self, name)",
+    "SparseKNN.list_views": "(self)",
+    "SparseKNN.set_view": "(self, name, ids, *, kind)",
+    "SparseKNN.update_view": "(self, name, *, add=None, remove=None)",
 }
 
 

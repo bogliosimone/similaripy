@@ -1,11 +1,13 @@
 """Load-then-fork: a child reuses no thread pool its parent started (their
-workers don't survive fork()). Every child runs under a timeout, so a hang
-fails the test instead of CI."""
+workers don't survive fork()), and gets its parent's views as they were at
+the fork. Every child runs under a timeout, so a hang fails the test instead
+of CI."""
 
 import multiprocessing as mp
 import os
 import signal
 import sys
+import threading
 import warnings
 
 import numpy as np
@@ -27,12 +29,13 @@ def _m():
 
 def _calls(m, model):
     """Every pool kind: the global pool, a cached pool (num_threads=2), a
-    normalization, a serving batch."""
+    normalization, a serving batch (with a view: spawn pickles the model)."""
     return [
         (sim.cosine, (m.T,), {"k": 10}),
         (sim.cosine, (m.T,), {"k": 10, "num_threads": 2}),
         (bm25, (m,), {}),
         (SparseKNN.recommend_batch, (model, HIST), {}),
+        (SparseKNN.recommend_batch, (model, HIST), {"views": ["v"]}),
     ]
 
 
@@ -47,6 +50,7 @@ def _same(a, b):
 def test_child_after_parallel_calls(method):
     m = _m()
     model = SparseKNN(sim.cosine(m.T, k=10))
+    model.set_view("v", range(0, 80, 2), kind="include")
     calls = _calls(m, model)
     expected = [f(*a, **kw) for f, a, kw in calls]  # the parent starts every pool first
     with warnings.catch_warnings():
@@ -103,3 +107,57 @@ def test_fork_of_a_fork():
         return _forked(grandchild) == 0 and grandchild()
 
     assert _forked(child) == 0
+
+
+def test_views_then_fork():
+    # the child serves its parent's views and changes its own copy
+    model = SparseKNN(sim.cosine(_m().T, k=10))
+    model.set_view("v", range(0, 80, 2), kind="include")
+    want = model.recommend_batch(HIST, views=["v"])
+    records = model.list_views()
+
+    def child():
+        same = model.list_views() == records and _same(model.recommend_batch(HIST, views=["v"]), want)
+        r = model.update_view("v", remove=range(0, 80, 4))
+        ids = np.concatenate(model.recommend_batch(HIST, views=["v"])[0])
+        return same and r["version"] == 2 and all(i % 4 == 2 for i in ids)
+
+    assert _forked(child) == 0
+    assert model.list_views() == records
+
+
+def test_fork_while_another_thread_sets_views():
+    # a fork in the middle of another thread's view changes: the child sees
+    # the views before or after one change (compare-and-swap, no lock held
+    # across the fork) and can change them itself
+    model = SparseKNN(sim.cosine(_m().T, k=10))
+    states = [range(0, 80, 2), range(1, 80, 2)]
+    model.set_view("v", states[0], kind="include")
+    want = []
+    for ids in states:
+        model.set_view("v", ids, kind="include")
+        want.append(model.recommend_batch(HIST, views=["v"]))
+    stop = threading.Event()
+
+    def writer():
+        i = 0
+        while not stop.is_set():
+            model.set_view("v", states[i % 2], kind="include")
+            i += 1
+
+    t = threading.Thread(target=writer)
+    t.start()
+    try:
+
+        def child():
+            got = model.recommend_batch(HIST, views=["v"])
+            ok = any(_same(got, w) for w in want)
+            model.set_view("v", states[0], kind="include")
+            model.set_view("w", [1], kind="exclude")
+            return ok and _same(model.recommend_batch(HIST, views=["v"]), want[0])
+
+        codes = [_forked(child) for _ in range(5)]
+    finally:
+        stop.set()
+        t.join()
+    assert codes == [0] * 5

@@ -9,7 +9,11 @@
             - recommend_batch
             - score
             - score_batch
-            - view
+            - set_view
+            - update_view
+            - delete_view
+            - get_view
+            - list_views
             - save
             - load
             - item_ids

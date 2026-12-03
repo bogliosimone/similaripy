@@ -61,7 +61,7 @@ def _same(a, b):
 def _same_parts(rec, want, n=None):
     """`rec`'s model parts == `want`'s (a model or its parts), the first `n`."""
     want = want._model.parts() if isinstance(want, SparseKNN) else want
-    for a, b in zip(rec._model.parts()[:n], want[:n]):
+    for a, b in zip(rec._model.parts()[:-1][:n], want[:-1][:n]):  # not the views: list_views()
         assert np.array_equal(a, b) if isinstance(a, np.ndarray) else a == b
 
 
@@ -101,11 +101,14 @@ def test_matches_dense_reference(signed, external, n):
             unsorted = rec.recommend(hist, weights=weights, include=include, sorted=False, **opts)
             assert sorted(zip(unsorted[0], unsorted[1].view(np.int32))) == sorted(zip(got[0], got[1].view(np.int32)))
             if include is not None:  # trimmed S == a view == the per-call include (small integers under the head: bits)
-                for other in (
-                    SparseKNN(S, item_ids=ext if external else None, candidate_items=include),
-                    rec.view(include=include),
-                ):
-                    assert _same(other.recommend(hist, weights=weights, **opts), got)
+                trimmed = SparseKNN(S, item_ids=ext if external else None, candidate_items=include)
+                assert _same(trimmed.recommend(hist, weights=weights, **opts), got)
+                rec.set_view("inc", include, kind="include")
+                assert _same(rec.recommend(hist, weights=weights, views=["inc"], **opts), got)
+            if exclude is not None:  # an exclude view == the per-call exclude
+                rec.set_view("exc", exclude, kind="exclude")
+                opts["exclude"] = None
+                assert _same(rec.recommend(hist, weights=weights, include=include, views=["exc"], **opts), got)
 
 
 def test_default_path_and_dtypes():
@@ -146,7 +149,6 @@ def test_item_ids_property():
     assert np.array_equal(ids, np.arange(100, 120)) and ids.dtype == np.int64
     with pytest.raises(ValueError):
         ids[0] = 5  # read-only
-    assert np.array_equal(rec.view(include=[105]).item_ids, ids)
 
 
 def test_unknown_ids_are_ignored():
@@ -229,71 +231,78 @@ def test_batch_from_a_user_item_matrix():
         np.testing.assert_allclose(np.sort(scores[u]), np.sort(row.data), rtol=1e-5)
 
 
-def test_view_include_exclude_and_per_call():
+def test_views_by_name_and_per_call():
     S = _S(60, False, seed=12)
     rec = SparseKNN(S)
     hist = [5, 6, 7, 8]
     full = list(rec.recommend(hist, k=60, exclude_history=False)[0])
+
+    def top(**kw):
+        return list(rec.recommend(hist, k=60, exclude_history=False, **kw)[0])
+
     a, b = list(range(0, 60, 2)), list(range(0, 60, 3))
-    va = rec.view(include=a)
-    # view include AND per-call include, minus per-call exclude
-    got = va.recommend(hist, k=60, exclude_history=False, include=b, exclude=[12])[0]
-    assert list(got) == [i for i in full if i % 6 == 0 and i != 12]
-    # a view's exclude
-    assert list(rec.view(exclude=b).recommend(hist, k=60, exclude_history=False)[0]) == [i for i in full if i % 3]
-    # a view of a view narrows (the parent's rules AND the new ones), view() keeps them
-    country = rec.view(include=range(30), exclude=[4])
-    package = country.view(include=range(10, 60, 2))
-    assert list(package.recommend(hist, k=60, exclude_history=False)[0]) == [
-        i for i in full if 10 <= i < 30 and i % 2 == 0
-    ]
-    assert list(package.view(exclude=[12]).recommend(hist, k=60, exclude_history=False)[0]) == [
-        i for i in full if 10 <= i < 30 and i % 2 == 0 and i != 12
-    ]
-    assert list(country.view().recommend(hist, k=60, exclude_history=False)[0]) == [
-        i for i in full if i < 30 and i != 4
-    ]
-    # to widen, start from the base model
-    assert list(rec.view().recommend(hist, k=60, exclude_history=False)[0]) == full
+    rec.set_view("a", a, kind="include")
+    # a view AND the per-call include, minus the per-call exclude
+    assert top(views=["a"], include=b, exclude=[12]) == [i for i in full if i % 6 == 0 and i != 12]
+    # an exclude view: every item but its own
+    rec.set_view("b", b, kind="exclude")
+    assert top(views=["b"]) == [i for i in full if i % 3]
+    # several views AND: a country, its blocked item, a package
+    rec.set_view("country", range(30), kind="include")
+    rec.set_view("blocked", [4, 12], kind="exclude")
+    rec.set_view("package", range(10, 60, 2), kind="include")
+    assert top(views=["country", "blocked", "package"]) == [i for i in full if 10 <= i < 30 and i % 2 == 0 and i != 12]
+    assert top(views=["country", "blocked"]) == [i for i in full if i < 30 and i not in (4, 12)]
+    assert top() == full  # no views named: every item
+    # a change is seen by the next call
+    rec.update_view("blocked", add=[14], remove=[12])
+    assert top(views=["country", "blocked", "package"]) == [i for i in full if 10 <= i < 30 and i % 2 == 0 and i != 14]
     # candidate_items trims for good: a view can't widen past it
     trimmed = SparseKNN(S, candidate_items=a)
-    assert set(trimmed.view().recommend(hist, k=60, exclude_history=False)[0]) <= set(a)
+    trimmed.set_view("all", range(60), kind="include")
+    assert set(trimmed.recommend(hist, k=60, exclude_history=False, views=["all"])[0]) <= set(a)
+    # only unknown ids: an include view lets nothing through, an exclude view everything
+    assert rec.set_view("none", [100, -1], kind="include")["allowed"] == 0
+    assert top(views=["none"]) == []
+    rec.set_view("none", [100, -1], kind="exclude")
+    assert top(views=["none"]) == full
 
 
 def test_views_per_call():
-    # views= ANDs more views of the same base: the same items as a view of a view
+    # views= ANDs views: the same items and score bits as one view of the combination
     S = _S(60, False, seed=13)
     rec = SparseKNN(S)
     hists = [[5, 6, 7, 8], [1, 2], []]
-    country, package, stock = rec.view(include=range(40)), rec.view(include=range(0, 60, 2)), rec.view(exclude=[10])
-    for served, views, same in (
-        (rec, [country], country),  # 1 mask
-        (country, [package], country.view(include=range(0, 60, 2))),  # 2 masks
-        (rec, [country, package, stock], country.view(include=range(0, 60, 2), exclude=[10])),  # 3: one test per mask
+    rec.set_view("country", range(40), kind="include")
+    rec.set_view("package", range(0, 60, 2), kind="include")
+    rec.set_view("stock", [10], kind="exclude")
+    rec.set_view("c-p", range(0, 40, 2), kind="include")
+    rec.set_view("c-p-s", [i for i in range(0, 40, 2) if i != 10], kind="include")
+    for views, same in (
+        (["country"], ["country"]),  # 1 mask
+        (["country", "package"], ["c-p"]),  # 2 masks
+        (["country", "package", "stock"], ["c-p-s"]),  # 3: one test per mask
     ):
         for h in hists:
-            got = served.recommend(h, k=60, include=range(30), views=views)
-            want = same.recommend(h, k=60, include=range(30))
-            np.testing.assert_array_equal(got[0], want[0])
-            np.testing.assert_array_equal(got[1], want[1])
-        ids, scores = served.recommend_batch(hists, k=60, views=views)
+            got = rec.recommend(h, k=60, include=range(30), views=views)
+            want = rec.recommend(h, k=60, include=range(30), views=same)
+            assert _same(got, want)
+        ids, scores = rec.recommend_batch(hists, k=60, views=views)
         for u, h in enumerate(hists):
-            want = same.recommend(h, k=60)
-            np.testing.assert_array_equal(ids[u], want[0])
-            np.testing.assert_array_equal(scores[u], want[1])
+            assert _same((ids[u], scores[u]), rec.recommend(h, k=60, views=same))
         items = list(range(60))
-        np.testing.assert_array_equal(served.score(hists[0], items, views=views), same.score(hists[0], items))
-        for got, want in zip(served.score_batch(hists, [items] * 3, views=views), same.score_batch(hists, [items] * 3)):
+        np.testing.assert_array_equal(rec.score(hists[0], items, views=views), rec.score(hists[0], items, views=same))
+        got_b = rec.score_batch(hists, [items] * 3, views=views)
+        for got, want in zip(got_b, rec.score_batch(hists, [items] * 3, views=same)):
             np.testing.assert_array_equal(got, want)
 
 
 def test_views_validation():
     rec = SparseKNN(_S(10, False, seed=2))
-    v = rec.view(exclude=[1])
-    for bad in (v, [1], [v, None]):
+    rec.set_view("v", [1], kind="exclude")
+    for bad in ("v", b"v", [1], ["v", None], 5):
         with pytest.raises(TypeError, match="views"):
             rec.recommend([1], views=bad)
-    other = SparseKNN(_S(10, False, seed=2)).view()  # same S, another model
     calls = (
         lambda vs: rec.recommend([1], views=vs),
         lambda vs: rec.recommend_batch([[1]], views=vs),
@@ -302,15 +311,106 @@ def test_views_validation():
     )
     for call in calls:
         with pytest.raises(ValueError, match="views"):
-            call([v] * 9)
-        with pytest.raises(ValueError, match="views"):
-            call([other])
-        call([v] * 8)
+            call(["v"] * 9)
+        with pytest.raises(ValueError, match="no view named"):
+            call(["w"])
+        with pytest.raises(ValueError, match="no view named"):
+            call(["Not a name"])
+        call(["v"] * 8)
         call([])
     # any iterable, read once (a generator isn't consumed by the type check)
     full = rec.recommend([1, 2], k=10, exclude_history=False)[0]
-    got = rec.recommend([1, 2], k=10, exclude_history=False, views=(x for x in [v]))[0]
+    got = rec.recommend([1, 2], k=10, exclude_history=False, views=(x for x in ["v"]))[0]
     assert 1 not in got and list(got) == [i for i in full if i != 1]
+
+
+def _micros(modified):
+    """A record's `modified` as an int (the text compares as the time does)."""
+    return int(np.datetime64(modified.rstrip("Z"), "us").astype(np.int64))
+
+
+def test_view_changes_records_and_versions():
+    ext = np.arange(100, 130)
+    rec = SparseKNN(_S(30, False, seed=3), item_ids=ext)  # 100: dropped; 128, 129: no column
+    assert rec.list_views() == []
+    r1 = rec.set_view("stock", [101, 102, 102, 5], kind="include")
+    assert {k: r1[k] for k in ("name", "kind", "version", "known", "allowed", "given", "unknown")} == {
+        "name": "stock",
+        "kind": "include",
+        "version": 1,
+        "known": 2,
+        "allowed": 2,
+        "given": 4,  # as passed: the duplicate counted
+        "unknown": 1,
+    }
+    assert len(r1["modified"]) == 27 and r1["modified"].endswith("Z")  # 2026-12-03T10:07:03.123456Z
+    # no change, no new version: the same kind and known ids (unknown ids aside), empty updates, ids already in
+    for same in (
+        lambda: rec.set_view("stock", [102, 101, 7], kind="include"),
+        lambda: rec.update_view("stock"),
+        lambda: rec.update_view("stock", add=[], remove=[]),
+        lambda: rec.update_view("stock", add=[101], remove=[103, 5]),
+    ):
+        r = same()
+        assert (r["version"], r["modified"]) == (1, r1["modified"])
+    assert rec.update_view("stock", add=[5], remove=[6])["unknown"] == 2
+    # a change: version + 1, a later modified
+    r2 = rec.update_view("stock", add=[103], remove=[101])
+    assert r2["version"] == 2 and r2["known"] == 2 and _micros(r2["modified"]) > _micros(r1["modified"])
+    assert rec.get_view("stock")["ids"].tolist() == [102, 103]
+    r3 = rec.set_view("stock", [102, 103], kind="exclude")  # the same ids, the other kind: a change
+    assert r3["version"] == 3 and r3["allowed"] == 25  # 27 recommendable items
+    assert [r["name"] for r in rec.list_views()] == ["stock"]
+    assert rec.list_views()[0] == {k: v for k, v in r3.items() if k not in ("given", "unknown")}
+    # delete, then create again: version 1, modified still later than any before
+    rec.delete_view("stock")
+    assert rec.list_views() == []
+    r4 = rec.set_view("stock", [102], kind="include")
+    assert r4["version"] == 1 and _micros(r4["modified"]) > _micros(r3["modified"])
+    # list by name; get_view = set_view's arguments (copy a view)
+    rec.set_view("blocked", [129, 120, 999], kind="exclude")
+    assert [r["name"] for r in rec.list_views()] == ["blocked", "stock"]
+    got = rec.get_view("blocked")
+    assert got["kind"] == "exclude" and got["ids"].tolist() == [120, 129] and got["ids"].dtype == np.int64
+    copy = rec.set_view("copy", **got)
+    assert (copy["kind"], copy["known"], copy["allowed"]) == ("exclude", 2, 26)  # 129 has no column
+    assert _same(rec.recommend([110, 111], views=["copy"]), rec.recommend([110, 111], views=["blocked"]))
+
+
+def test_view_changes_errors():
+    rec = SparseKNN(_S(10, False, seed=3))
+    rec.set_view("v", [1], kind="include")
+    for name in ("", "V", "a:b", "a" * 65, "é"):
+        for call in (
+            lambda n: rec.set_view(n, [1], kind="include"),
+            lambda n: rec.update_view(n, add=[1]),
+            rec.delete_view,
+            rec.get_view,
+        ):
+            with pytest.raises(ValueError, match="view name"):
+                call(name)
+    rec.set_view("a" * 64, [1], kind="include")  # the longest name
+    for call in (lambda: rec.update_view("w", add=[1]), lambda: rec.update_view("w"), lambda: rec.delete_view("w")):
+        with pytest.raises(ValueError, match="no view named"):
+            call()
+    with pytest.raises(ValueError, match="no view named"):
+        rec.get_view("w")
+    with pytest.raises(ValueError, match="in both"):
+        rec.update_view("v", add=[2, 3], remove=[3])
+    with pytest.raises(ValueError, match="kind"):
+        rec.set_view("v", [1], kind="both")
+    # the two calls' keywords differ on purpose: one typed for the other is an error
+    with pytest.raises(TypeError, match="kind"):
+        rec.set_view("v", [1])
+    with pytest.raises(TypeError):
+        rec.update_view("v", [1])
+    with pytest.raises(TypeError):
+        rec.set_view("v", add=[1])
+    with pytest.raises(TypeError):
+        rec.set_view("v", [1.5], kind="include")
+    with pytest.raises(TypeError):
+        rec.update_view("v", add=[1.5])
+    assert rec.list_views()[1]["version"] == 1  # "v": no failed call changed it
 
 
 def test_block_size_validation():
@@ -382,16 +482,49 @@ def test_item_orders_same_scores_ties_by_internal_order(tmp_path):
     assert not np.array_equal(layout["clustered"], pop)
 
 
-def test_pickle_round_trip_keeps_layout_and_mask():
+def test_pickle_round_trip_keeps_layout_and_views():
     rng = np.random.default_rng(5)
     S = _S(80, True, seed=5)
     ext = rng.choice(10**9, size=80, replace=False)
-    rec = SparseKNN(S, item_ids=ext, candidate_items=ext[5:70], block_size=None).view(include=ext[10:60])
+    rec = SparseKNN(S, item_ids=ext, candidate_items=ext[5:70], block_size=None)
+    rec.set_view("stock", ext[10:60], kind="include")
+    rec.update_view("stock", remove=ext[[10, 11]])
+    rec.set_view("blocked", ext[[20, 21, 75]], kind="exclude")
     back = pickle.loads(pickle.dumps(rec))
-    assert np.array_equal(back.item_ids, ext) and back._model.parts()[-1] is None  # block size as given
+    assert np.array_equal(back.item_ids, ext) and back._model.parts()[-2] is None  # block size as given
+    assert back.list_views() == rec.list_views()  # versions and modified kept
     for _ in range(20):
         hist = rng.choice(ext, size=6)
-        assert _same(rec.recommend(hist, k=15), back.recommend(hist, k=15))
+        for views in (None, ["stock"], ["stock", "blocked"]):
+            assert _same(rec.recommend(hist, k=15, views=views), back.recommend(hist, k=15, views=views))
+    # a copy: changes on one don't reach the other; the copy's next change is later than the original's last
+    last = max(_micros(r["modified"]) for r in rec.list_views())
+    r = back.update_view("stock", add=ext[[10]])
+    assert r["version"] == 3 and _micros(r["modified"]) > last
+    assert rec.list_views()[1]["version"] == 2
+    back.delete_view("blocked")
+    assert [r["name"] for r in rec.list_views()] == ["blocked", "stock"]
+    assert pickle.loads(pickle.dumps(SparseKNN(S))).list_views() == []
+
+
+def test_pickled_views_are_checked():
+    rec = SparseKNN(_S(70, False, seed=4))
+    rec.set_view("v", range(30), kind="include")
+    func, (cls, fmt, *parts) = rec.__reduce__()
+    ((name, kind, version, modified, bits),) = parts[-1]
+    assert func(cls, fmt, *parts[:-1], [(name, kind, version, modified, bits)]).list_views() == rec.list_views()
+    for bad in (
+        ("Bad name", kind, version, modified, bits),
+        (name, "both", version, modified, bits),
+        (name, kind, 0, modified, bits),
+        (name, kind, version, 2**63, bits),  # past year 9999
+        (name, kind, version, modified, bits[:-1]),  # one word short
+        (name, kind, version, modified, np.r_[bits, 0]),
+    ):
+        with pytest.raises(ValueError):
+            func(cls, fmt, *parts[:-1], [bad])
+    with pytest.raises(ValueError, match="twice"):
+        func(cls, fmt, *parts[:-1], [(name, kind, version, modified, bits)] * 2)
 
 
 def test_pickle_from_another_version_is_refused():
@@ -480,14 +613,17 @@ def test_score_dense_reference_recommend_bits_and_masks(external, block):
         np.testing.assert_array_equal(got, want)  # small integers: exact, negatives and zeros kept
         top = rec.recommend(hist, weights=w, k=n, exclude_history=False)
         assert np.array_equal(rec.score(hist, top[0], weights=w).view(np.int32), top[1].view(np.int32))
-        # model-level availability holds (a view, a trimmed build): 0.0 outside it
+        # availability holds (a view, a trimmed build): 0.0 outside it
         a = rng.choice(ext, size=n // 2, replace=False)
-        for other in (
-            rec.view(include=a),
-            rec.view(exclude=np.setdiff1d(ext, a)),
-            SparseKNN(S, item_ids=ext if external else None, candidate_items=a),
+        rec.set_view("inc", a, kind="include")
+        rec.set_view("exc", np.setdiff1d(ext, a), kind="exclude")
+        trimmed = SparseKNN(S, item_ids=ext if external else None, candidate_items=a)
+        for got in (
+            rec.score(hist, items, weights=w, views=["inc"]),
+            rec.score(hist, items, weights=w, views=["exc"]),
+            trimmed.score(hist, items, weights=w),
         ):
-            np.testing.assert_array_equal(other.score(hist, items, weights=w), np.where(np.isin(items, a), want, 0.0))
+            np.testing.assert_array_equal(got, np.where(np.isin(items, a), want, 0.0))
     assert rec.score([], items).tolist() == [0.0] * items.size
     assert rec.score([ext[5]], []).size == 0
 
@@ -496,16 +632,17 @@ def test_score_batch_matches_single_bits():
     rng = np.random.default_rng(8)
     S = sp.random_array((300, 300), density=0.05, rng=rng, format="csr")
     ext = rng.choice(10**9, size=300, replace=False)
-    rec = SparseKNN(S, item_ids=ext, block_size=7).view(exclude=ext[:30])
+    rec = SparseKNN(S, item_ids=ext, block_size=7)
+    rec.set_view("v", ext[:30], kind="exclude")
     users = 40
     hists = [rng.choice(ext, size=rng.integers(0, 15)) for _ in range(users)]
     items = [rng.choice(ext, size=rng.integers(0, 50)) for _ in range(users)]
     weights = [None if u % 5 == 0 else rng.random(len(h)) * 3 for u, h in enumerate(hists)]
     for w in (None, weights):
-        got = rec.score_batch(hists, items, weights=w, num_threads=2)
+        got = rec.score_batch(hists, items, weights=w, views=["v"], num_threads=2)
         assert len(got) == users
         for u in range(users):
-            want = rec.score(hists[u], items[u], weights=None if w is None else w[u])
+            want = rec.score(hists[u], items[u], weights=None if w is None else w[u], views=["v"])
             assert np.array_equal(got[u].view(np.int32), want.view(np.int32))
     assert rec.score_batch([], []) == []
 
@@ -650,15 +787,16 @@ def test_save_load_round_trip(tmp_path, mmap, block_size):
     S = sp.diags_array(np.r_[np.ones(5), 0, np.ones(74)]) @ S  # item 5: no row either (dropped)
     ext = rng.choice(10**12, size=80, replace=False)
     rec = SparseKNN(S, item_ids=ext, candidate_items=ext[2:75], block_size=block_size)
-    with pytest.raises(ValueError, match="save the base model"):
-        rec.view(include=ext[5:60]).save(tmp_path / "v")
+    rec.set_view("v", ext[5:60], kind="include")  # views aren't saved
     rec.save(tmp_path / "m")
     back = SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=block_size)
+    assert back.list_views() == []
+    rec.delete_view("v")
     _same_parts(rec, back)
-    assert back._model.parts()[-1] == block_size
+    assert back._model.parts()[-2] == block_size
     # The block size is a runtime setting, not saved (W1): `load` takes its own.
-    assert SparseKNN.load(tmp_path / "m", mmap=mmap)._model.parts()[-1] == "auto"
-    assert SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=3)._model.parts()[-1] == 3
+    assert SparseKNN.load(tmp_path / "m", mmap=mmap)._model.parts()[-2] == "auto"
+    assert SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=3)._model.parts()[-2] == 3
     with pytest.raises(ValueError, match="block_size"):
         SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=0)
     for _ in range(20):

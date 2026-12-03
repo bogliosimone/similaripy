@@ -1,5 +1,6 @@
 import sys
 import sysconfig
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -68,6 +69,69 @@ def test_concurrent_calls_match_serial():
             np.testing.assert_array_equal(got, expected[name], err_msg=name)  # same machine: same bits
     # inputs are never modified
     np.testing.assert_array_equal(m.toarray(), _matrix().toarray())
+
+
+def test_view_writers_and_readers_at_once():
+    # rule 5: concurrent changes to one view lose none (compare-and-swap);
+    # readers meanwhile see versions that only grow
+    rec = SparseKNN(sim.cosine(_matrix().T, k=50, verbose=False))
+    known = rec.set_view("all", range(500), kind="include")["known"]  # items the model has
+    rec.set_view("v", [], kind="include")
+    hist = _histories(_matrix())[:50]
+
+    def write(t):
+        for i in range(t, 500, N_THREADS):
+            rec.update_view("v", add=[i])
+
+    def read(_):
+        seen = 0
+        for _ in range(30):
+            rec.recommend_batch(hist, k=20, views=["v", "all"])
+            rec.recommend(hist[0], k=20, views=["v"])
+            version = next(r["version"] for r in rec.list_views() if r["name"] == "v")
+            assert version >= seen
+            seen = version
+
+    with ThreadPoolExecutor(2 * N_THREADS) as pool:
+        jobs = [pool.submit(write, t) for t in range(N_THREADS)] + [pool.submit(read, t) for t in range(N_THREADS)]
+        for job in jobs:
+            job.result()
+    v = next(r for r in rec.list_views() if r["name"] == "v")
+    assert v["known"] == known and v["version"] == 1 + known  # one version per added known id
+    assert rec.get_view("v")["ids"].tolist() == rec.get_view("all")["ids"].tolist()
+
+
+def test_a_batch_uses_one_picture_of_the_views():
+    # rule 5: a writer flips view "v" between two states; every batch answers
+    # all its users from one of them, never a mix
+    rec = SparseKNN(sim.cosine(_matrix().T, k=50, verbose=False))
+    hist = _histories(_matrix())[:200]
+    states = [range(0, 500, 2), range(1, 500, 2)]
+    want = []
+    for ids in states:
+        rec.set_view("v", ids, kind="include")
+        want.append(_as_csr(*rec.recommend_batch(hist, k=20, views=["v"])).toarray())
+    stop = threading.Event()
+
+    def write():
+        i = 0
+        while not stop.is_set():
+            rec.set_view("v", states[i % 2], kind="include")
+            i += 1
+
+    def read(_):
+        for _ in range(20):
+            got = _as_csr(*rec.recommend_batch(hist, k=20, views=["v"], num_threads=2)).toarray()
+            assert any(np.array_equal(got, w) for w in want)
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        with ThreadPoolExecutor(N_THREADS) as pool:
+            list(pool.map(read, range(N_THREADS)))
+    finally:
+        stop.set()
+        writer.join()
 
 
 def _non_canonical_coo():
