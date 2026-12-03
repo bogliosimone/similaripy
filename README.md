@@ -98,7 +98,7 @@ urm = sim.normalization.bm25(urm)
 # Train an item-item cosine similarity model
 similarity_matrix = sim.cosine(urm.T, k=50)
 
-# Build the serving model, in your item ids
+# Build the serving model, in your item ids (S.T: classic item-KNN, see "Orientation of S" in Serving)
 model = SparseKNN(similarity_matrix.T, ids=item_ids)
 
 # Online: one user, from the items in their history

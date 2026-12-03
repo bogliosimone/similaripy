@@ -23,9 +23,9 @@ ids, scores = model.recommend(history, k=20)       # history: your item ids
 ```
 
 `score[j] = sum_i w_i * S[i, j]` over the history items `i` (weights 1.0 by
-default): the best `k` items with a positive score, best first. S never
-changes after the build, only the model's views do: one instance can be shared
-by any number of threads, each call reads the views once when it starts.
+default): the best `k` items with a positive score, best first. The model
+never changes; views can; the object is safe to share across threads. Each call
+reads the views once, when it starts.
 
 ## Methods
 
@@ -62,14 +62,14 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 
 | Parameter | Description |
 |-----------|-------------|
-| `history` | Item ids. Order doesn't matter; a duplicate adds its weight; ids the model doesn't have are ignored. In batch: a list with one array per user. |
+| `history` | Item ids, oldest first: the order only matters when a cap cuts it (e.g. the server's history limit). A duplicate adds its weight; ids the model doesn't have are ignored. In batch: a list with one array per user. |
 | `weights` | One finite weight per history id. In batch: one entry per user (an entry may be `None`). *(default: `None` = all 1.0)* |
 | `k` | Number of items wanted; fewer when fewer items score > 0. *(default: `10`)* |
 | `exclude_history` | Never recommend a history item. *(default: `True`)* |
 | `include` | Only these items can be recommended. In batch: one list for every user. *(default: `None` = all)* |
 | `exclude` | Never recommend these items. In batch: one list for every user (to exclude items for one user, add them to that user's history with weight 0, with `exclude_history=True`). *(default: `None`)* |
 | `views` | Names of views (`model.set_view(...)`), at most 8: an item must be allowed by every one too (AND). In batch: for every user, as the views are when the call starts. See [Availability](#availability). *(default: `None`)* |
-| `sorted` | Best first; `False` skips the final sort (a few % faster at k in the thousands); the order is then unspecified and can differ between calls. *(default: `True`)* |
+| `sorted` | Best first. `False` skips the final sort: the order is then unspecified and can differ between calls. Pass `False` in a retrieval step whose items another stage re-ranks: more requests per second, more so at large `k`. *(default: `True`)* |
 | `num_threads` | Batch only. `0` = all cores (one shared pool), `n` = `n` threads. *(default: `0`)* |
 
 **`score(history, ids, ...)`, `score_batch(histories, ids, ...)`**
@@ -88,6 +88,17 @@ ids, scores = model.recommend(history, weights=w, k=20)              # one user 
 ids, scores = model.recommend_batch(histories, weights=ws, k=20)     # many users (offline)
 ```
 
+In a batch call the data is per history and the options are shared: element
+`u` of the result equals the single call for history `u`.
+
+| Per history (one entry per user) | Shared (one value for the whole call) |
+|---|---|
+| `histories`, `weights`, the `ids` to score | `k`, `exclude_history`, `include`, `exclude`, `views`, `sorted` |
+
+The shared `include` / `exclude` are built into one mask once per call. One bad
+history fails the whole call. Users who need different options are separate
+calls; to exclude items for one user only, see [Recipes](#recipes).
+
 A negative weight is a dislike: each item's score is the weighted sum of its
 similarities to the history, so a dislike pushes away what is similar to that
 item, and items whose score ends at 0 or below are not returned. The disliked
@@ -99,6 +110,7 @@ ids, scores = model.recommend([10, 20], weights=[1, -1], k=3)   # likes 10, disl
 
 Example: batch recommendations from an interaction log, in chunks for millions of users:
 
+<!-- no-test: needs pandas / FastAPI -->
 ```python
 from similaripy.preprocessing import interactions_to_urm, urm_to_histories
 
@@ -119,7 +131,7 @@ for a in range(0, len(histories), chunk):
 ## Scoring given items (ranking features)
 
 `score` returns `sum_i w_i * S[i, j]` for each given item `j`, aligned with
-`items`: no top-k, no threshold, history items included, zero and negative
+`ids`: no top-k, no threshold, history items included, zero and negative
 scores as they are. The values are the same bits as `recommend`'s scores. Use
 it when another stage picks the candidates, e.g. as a feature for a ranker or to
 re-score the candidates of other retrievers.
@@ -141,13 +153,13 @@ dominates).
 
 ## Availability
 
-Three levels, from permanent to per request, combined with **AND**:
+Three ways to restrict the items, by how long they last, combined with **AND**:
 
-| Level | How | Cost | Use for |
+| Lifetime | How | Cost | Use for |
 |-------|-----|------|---------|
-| Build | `SparseKNN(S, candidate_ids=ids)` | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
-| View | `model.set_view(name, ids, kind="include")`, then `views=[name]` per call | one bit per item, kept in the model | rules shared by many requests that change during the day (region, stock, package) |
-| Call | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
+| Permanent: the model | `SparseKNN(S, candidate_ids=ids)`, right in either orientation of S | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
+| Named and changeable: a view | `model.set_view(name, ids, kind="include")`, then `views=[name]` per call | one bit per item, kept in the model | rules shared by many requests that change during the day (region, stock, package) |
+| One request | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
 
 `include` = only these items can be recommended, `exclude` = never these.
 
@@ -184,10 +196,48 @@ model.update_view("out-of-stock", add=[item_7], remove=[item_9])
 - A trimmed model and a view with the same items give the same results up to
   the order of exactly tied scores and float rounding: the trimmed model has
   its own layout.
-- **Tip:** for items that are never available, if S can be recomputed, pass
-  `target_cols` when computing S: each item then keeps `k` neighbours that can
-  all be recommended, while `candidate_ids` and the rules only remove
-  neighbours from its top-k.
+
+### Views
+
+A view is a named list of item ids with a kind: `"include"` (only these can be
+recommended) or `"exclude"` (everything except these). `kind` is required: a
+default would turn a forgotten block list into "only the blocked items". A
+view is one or the other: two sources (the stock and a block list) are two
+views, named together in `views=`, and each source updates its own. Ids the
+model doesn't know are ignored; a request naming a view that doesn't exist is
+an error. View names: 1-64 characters of `a-z 0-9 _ -`.
+
+`set_view`, `update_view` and `list_views()` return records, numbers and not
+the ids (`get_view(name)` returns the ids and the kind):
+
+| Field | Meaning |
+|---|---|
+| `name`, `kind` | As set. |
+| `version` | 1 when the view is created, +1 at each `set_view` / `update_view` that changes it. A view deleted and created again starts at 1. |
+| `modified` | The time of that change, UTC text with microseconds. `(version, modified)` together name a state of the view. |
+| `known` | The ids of the view's list that the model knows. |
+| `allowed` | The items the view lets through. |
+| `given`, `unknown` | `set_view` / `update_view` only: the ids passed in this call, and how many of them the model doesn't know. |
+
+`update_view` with nothing to change, and `set_view` with the kind and ids the
+view already has, change nothing and keep the `version`.
+`model.set_view(name, **model.get_view(name))` copies a view.
+
+### Recomputing S anyway: fewer neighbours lost
+
+`candidate_ids` and views remove items *after* each item's top-k was cut. When
+S is recomputed anyway, the similarity step can restrict it earlier; the
+argument depends on the orientation served:
+
+| Served | Pass to the similarity | Effect |
+|---|---|---|
+| `SparseKNN(S.T, ...)` (candidates = rows of S) | `target_rows=live_rows` | The same recommendations as `candidate_ids`, less compute. |
+| `SparseKNN(S, ...)` (candidates = columns of S) | `target_cols=live_cols` | Each item keeps `k` neighbours that can all be recommended; `candidate_ids` would leave fewer. |
+
+`live_rows` / `live_cols` are column numbers of the URM, e.g.
+`np.flatnonzero(np.isin(item_ids, live_ids))`. The wrong one of the two raises
+nothing and still recommends the other items: keep `candidate_ids` too if in
+doubt, it is right in either orientation.
 
 ## Saving and loading
 
@@ -238,6 +288,60 @@ A few tips based on the similarity family:
 | Asymmetric (`asymmetric_cosine`, `tversky`, `s_plus`) | Transposing swaps the weights: `asymmetric_cosine(alpha).T` scores as `asymmetric_cosine(1 - alpha)`, `tversky(alpha, beta).T` as `tversky(beta, alpha)`, `s_plus` swaps `t1, t2` and `c1, c2`: both valid, tune the weights in the one you pick. |
 | Graph (`p3alpha`, `rp3beta`) | Prefer `S`: with `alpha = 1`, `S.T` scores candidates like `rp3beta` with `beta = 1` whatever `beta` you pass (only the history weights change). Tune `beta` with `S`. |
 
+## Recipes
+
+Common needs that take no new option:
+
+```python
+# Exclude items for one user (also in a batch, where options are shared): add them to the
+# history with weight 0. They add nothing to the scores and are still excluded (exclude_history=True).
+ids, scores = model.recommend(np.r_[history, also_seen],
+                              weights=np.r_[w, np.zeros(len(also_seen))], k=20)
+
+# Items similar to this one: a history of one item
+ids, scores = model.recommend([item_id], k=20)
+
+# A user with no history gets an empty answer (no error): keep a popular list on your side
+ids, scores = model.recommend([], k=20)
+if len(ids) == 0:
+    ids, scores = popular_ids[:20], None    # no similarity scores for the fallback
+
+# Mix two similarities: a weighted sum of the matrices (same items, same order), before the build.
+# Their values can have very different scales (cosine <= 1, rp3beta much smaller): tune the weights
+# on a validation set, or bring both to one scale first.
+mixed = SparseKNN((0.7 * S_cosine + 0.3 * S_rp3beta).T, ids=item_ids)
+
+# Filters on a field: one view per value, named in each request
+for value, value_ids in categories.items():
+    model.set_view(f"category-{value}", value_ids, kind="include")
+ids, scores = model.recommend(history, k=20, views=["category-shoes"])
+
+# A retrieval step that another stage re-ranks: skip the final sort
+ids, scores = model.recommend(history, k=500, sorted=False)
+```
+
+An async caller (`asyncio`) runs the call in a thread, so the event loop keeps
+serving while the GIL-free call runs:
+`ids, scores = await asyncio.to_thread(model.recommend, history, k=20)`.
+
+## Errors
+
+The same failure raises the same Python exception type:
+
+| Failure | In process (`SparseKNN`) |
+|---|---|
+| A view name in `views=` that doesn't exist | `ValueError` |
+| `views=` a bare string instead of a list | `TypeError` |
+| More than 8 views in one request | `ValueError` |
+| A bad view name (`set_view`), a bad `kind` | `ValueError` |
+| `set_view` without `kind`; `update_view` with `ids=` (it takes `add` / `remove`) | `TypeError` |
+| `update_view` / `delete_view` / `get_view` of a view that doesn't exist | `ValueError` |
+| The same id in `add` and `remove` | `ValueError` |
+| `k` not an integer ≥ 0 | `ValueError` |
+| `weights` of another length than the history, or not finite | `ValueError` |
+| In batch: lists with another number of entries than `histories` | `ValueError` |
+| History ids the model doesn't know; an empty history | no error: ignored; an empty answer |
+
 ## Beyond items
 
 Nothing in `SparseKNN` is specific to items: it serves any square sparse KNN
@@ -287,6 +391,7 @@ A server that answers many users, one `recommend` per request:
 
 A minimal FastAPI service (`fetch_history` is your store):
 
+<!-- no-test: needs pandas / FastAPI -->
 ```python
 from fastapi import FastAPI
 from similaripy.preprocessing import rank_decay
