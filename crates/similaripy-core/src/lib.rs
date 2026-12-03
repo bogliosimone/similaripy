@@ -44,6 +44,9 @@ pub enum Reason {
     ViewKind,
     /// An update with the same id in `add` and `remove`.
     ViewUpdate,
+    /// A view file (`serve::view_file::ViewFile`) that is not one: another
+    /// format, a bad header, cut.
+    ViewFile,
 }
 
 impl std::fmt::Display for Error {
