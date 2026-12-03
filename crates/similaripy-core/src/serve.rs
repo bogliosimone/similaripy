@@ -23,12 +23,14 @@
 //!
 //! Files: `model` (build, the one check, save/load, views), `ids` (id maps),
 //! `request` (the worker, one history, batch), `view_file` (the server's
-//! view id files: read, atomic write, names).
+//! view id files: read, atomic write, names), `views` (named views: the
+//! table, lock-free reads, compare-and-swap writes).
 
 mod ids;
 mod model;
 mod request;
 pub mod view_file;
+pub mod views;
 
 pub use model::{BlockSize, CLUSTER_HEAD, Core, Entry, FORMAT, ItemOrder, Model, Parts};
 pub use request::{
@@ -36,13 +38,17 @@ pub use request::{
     recommend_batch, score, score_batch,
 };
 
-use crate::Error;
+use crate::{Error, Reason};
 
 /// No internal id (a dropped item) / an empty hash slot.
 const EMPTY: u32 = u32::MAX;
 
 fn invalid<T>(msg: impl std::fmt::Display) -> Result<T, Error> {
     Err(Error::InvalidInput(msg.to_string()))
+}
+
+fn refused<T>(why: Reason, msg: impl std::fmt::Display) -> Result<T, Error> {
+    Err(Error::Request(why, msg.to_string()))
 }
 
 fn words(n: usize) -> usize {

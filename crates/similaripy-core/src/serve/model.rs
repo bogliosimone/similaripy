@@ -331,7 +331,7 @@ impl Model {
     }
 
     /// A model of `core` with the mask `allowed` (words(n_items) words).
-    fn masked(core: Arc<Core>, allowed: Option<Vec<u64>>) -> Self {
+    pub(super) fn masked(core: Arc<Core>, allowed: Option<Vec<u64>>) -> Self {
         let n_allowed = allowed
             .as_deref()
             .map_or(core.n_items(), |a| count(a, core.n_items()));
@@ -504,7 +504,7 @@ impl Model {
 
 /// Set bits of a mask over `n` items. The last word's bits past `n` can be
 /// set (an exclude-only view starts from all ones): not items, not counted.
-fn count(bits: &[u64], n: usize) -> usize {
+pub(super) fn count(bits: &[u64], n: usize) -> usize {
     let full: usize = bits[..n / 64].iter().map(|w| w.count_ones() as usize).sum();
     let tail = bits
         .get(n / 64)

@@ -7,10 +7,10 @@ use std::cell::Cell;
 use rayon::prelude::*;
 
 use super::model::{BlockSize, Entry, Model};
-use super::{bit, invalid, words};
-use crate::Error;
+use super::{bit, invalid, refused, words};
 use crate::kernel::prefetch;
 use crate::topk::TopK;
+use crate::{Error, Reason};
 
 /// As the similarity functions' default threshold 0: negative scores never
 /// enter the top-K, 0.0 ones are dropped by `TopK`.
@@ -214,11 +214,11 @@ impl Worker {
         if let Some(w) = req.weights {
             if w.len() != req.ids.len() {
                 self.stats.errors += 1;
-                return invalid("len(weights) != len(history)");
+                return refused(Reason::Weights, "len(weights) != len(history)");
             }
             if !w.iter().all(|x| x.is_finite()) {
                 self.stats.errors += 1;
-                return invalid("weights must be finite");
+                return refused(Reason::Weights, "weights must be finite");
             }
         }
         if !req.views.is_empty()
@@ -288,10 +288,10 @@ fn with_worker<R>(block: usize, f: impl FnOnce(&mut Worker) -> R) -> R {
 fn check_weights(ids: &[i64], weights: Option<&[f32]>) -> Result<(), Error> {
     if let Some(w) = weights {
         if w.len() != ids.len() {
-            return invalid("len(weights) != len(history)");
+            return refused(Reason::Weights, "len(weights) != len(history)");
         }
         if !w.iter().all(|x| x.is_finite()) {
-            return invalid("weights must be finite");
+            return refused(Reason::Weights, "weights must be finite");
         }
     }
     Ok(())
@@ -305,7 +305,10 @@ fn check_weights(ids: &[i64], weights: Option<&[f32]>) -> Result<(), Error> {
 #[inline(never)]
 fn check_views(model: &Model, views: &[&Model]) -> Result<(), Error> {
     if views.len() > MAX_VIEWS {
-        return invalid(format!("views: at most {MAX_VIEWS} per request"));
+        return refused(
+            Reason::TooManyViews,
+            format!("views: at most {MAX_VIEWS} per request"),
+        );
     }
     if !views.iter().all(|v| v.same_core(model)) {
         return invalid("views: each must be a view of the served model (the same base)");
@@ -356,7 +359,7 @@ pub fn score_batch(
 }
 
 /// The internal → caller's id map of a model's results.
-fn caller_id(model: &Model) -> impl Fn(u32) -> i64 + '_ {
+pub(super) fn caller_id(model: &Model) -> impl Fn(u32) -> i64 + '_ {
     let ext = model.ext.as_ref().map(|e| &e.by_internal[..]);
     let new_to_old: &[i32] = &model.new_to_old;
     move |c| ext.map_or(i64::from(new_to_old[c as usize]), |e| e[c as usize])
@@ -408,7 +411,10 @@ fn users(histories: Lists, weights: Option<&[f32]>) -> Result<usize, Error> {
     let users = histories.offsets.len().saturating_sub(1);
     histories.check("histories", users)?;
     if weights.is_some_and(|w| w.len() != histories.ids.len()) {
-        return invalid("weights: one weight per history id expected");
+        return refused(
+            Reason::Weights,
+            "weights: one weight per history id expected",
+        );
     }
     Ok(users)
 }
