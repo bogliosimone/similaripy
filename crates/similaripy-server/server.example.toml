@@ -7,7 +7,7 @@
 # Relative file paths are relative to the server's working directory.
 
 [model]
-# A SparseKNN.save directory (required).
+# A SparseKNN.save_model directory (required).
 path = "models/v3"
 # Map the model's files (one copy shared by every process on the machine);
 # false = read them into memory.
