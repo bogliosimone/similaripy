@@ -12,6 +12,7 @@ SETUP = {
 import numpy as np
 import similaripy as sim
 from similaripy.preprocessing import interactions_to_urm
+from similaripy.serving import SparseKNN
 
 rng = np.random.default_rng(0)
 URM, user_ids, item_ids = interactions_to_urm(rng.integers(0, 200, 5000), rng.integers(1, 101, 5000) * 10)
@@ -28,6 +29,9 @@ item_7, item_9, item_id = item_ids[7], item_ids[9], item_ids[0]
 also_seen, popular_ids = item_ids[20:25], item_ids
 S_cosine, S_rp3beta = sim.cosine(URM.T, k=20, verbose=False), sim.rp3beta(URM.T, k=20, verbose=False)
 categories = {"shoes": item_ids[:40], "bags": item_ids[40:]}
+SparseKNN(sim.cosine(URM.T, k=20, verbose=False).T, ids=item_ids).save_model("models/v4")
+def read_blocked_ids():
+    return np.r_[item_ids[:3], 99999]  # an id the model does not know yet
 """,
 }
 
