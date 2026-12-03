@@ -150,12 +150,15 @@ and meaning: copy it and edit.
 | `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include` (about 100k ids per MiB in JSON). |
 | `limits.max_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
 | `limits.max_connections` | `1024` | Open connections (1 to 1000000). At the cap, new ones wait in the OS backlog until one closes (the open ones keep their file descriptors). An idle gRPC channel keeps its slot: size it for your clients' channels plus probes. |
+| `limits.max_view_body_bytes` | `67108864` (64 MiB) | A larger view write body is rejected (413), on `views.write_addr` (about 8M ids as JSON). |
 | `timeouts.header_read` | `30` | Seconds a connection has to send a request's headers, and a request its body (JSON: 408; gRPC: `CANCELLED`, `x-error-code` `body_timeout`). Also the idle time after which an HTTP/1.1 keep-alive connection is closed. |
 | `timeouts.drain_delay` | `0` | After SIGTERM: seconds still accepting connections with `/ready` answering 503 ([Shutdown](#shutdown)). |
 | `timeouts.shutdown_grace` | `10` | Then seconds for open requests to finish. |
+| `timeouts.view_write` | `60` | Seconds a view write's body has to arrive (408), on `views.write_addr`. |
 | `views.path` | `""` (no views) | The views store: a folder of `NAME.view` files, or `s3://BUCKET/PREFIX` ([Views on S3](#views-on-s3)); the server's own ([Views](#views)); must list at start. |
 | `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item); the first names are served, the rest listed with an error, never a start error. |
+| `views.write_addr` | `""` (not a writer) | The writer's own address: the view writes (JSON; the `SIMILARIPY_VIEWS_TOKEN` bearer token when set). One writer per store; every instance reads it. |
 
 Relative file paths are relative to the server's working directory.
 

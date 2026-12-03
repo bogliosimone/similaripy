@@ -16,7 +16,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::routing::get;
 use bytes::Bytes;
 use serde::Deserialize;
@@ -24,11 +24,13 @@ use similaripy_core::CsrView;
 use similaripy_core::serve::view_file::ViewFile;
 use similaripy_core::serve::views::{Kind, Modified};
 use similaripy_core::serve::{BlockSize, ItemOrder, Model, Request, recommend, score};
-use similaripy_server::client::{connect, metric, send, send_with};
+use similaripy_server::client::{call, connect, metric, send, send_with};
 use similaripy_server::config::HistoryPolicy;
 use similaripy_server::pb::recommender_client::RecommenderClient;
 use similaripy_server::pb::{IdList, RecommendRequest, ScoreRequest};
-use similaripy_server::{App, BODY_LIMIT, Config, proto_from_json, router, serve};
+use similaripy_server::{
+    App, BODY_LIMIT, Config, proto_from_json, router, serve, serve_writes, write_router,
+};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -1416,6 +1418,150 @@ fn start_app(app: &Arc<App>) -> SocketAddr {
 
 const EVEN: &str = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["even"]}"#;
 
+/// `app` served (`start_app`) with its write address on another free port:
+/// (request address, write address).
+fn start_writer(app: &Arc<App>) -> (SocketAddr, SocketAddr) {
+    let addr = start_app(app);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let w = l.local_addr().unwrap();
+    let (r, app) = (write_router(app.clone()), app.clone());
+    std::thread::spawn(move || serve_writes(l, app, r));
+    (addr, w)
+}
+
+/// One call on a new connection: (status, headers, JSON body or null).
+async fn call_json(
+    at: SocketAddr,
+    method: Method,
+    path: &str,
+    body: Option<&str>,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    let mut c = connect(at).await.unwrap();
+    let body = body.map(|b| Bytes::from(b.to_string()));
+    let (s, h, b) = call(&mut c, method, path, body, headers).await.unwrap();
+    let v = serde_json::from_slice(&b).unwrap_or(serde_json::Value::Null);
+    (s, h, v)
+}
+
+#[test]
+fn write_address_reads_and_token() {
+    let (mut cfg, d) = views_config(1);
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    let mut no_store = cfg.clone();
+    no_store.views.path = Default::default();
+    let e = App::new(model(), no_store).err().unwrap();
+    assert!(e.contains("views.write_addr needs views.path"), "{e}");
+    let empty = App::new(model(), cfg.clone())
+        .unwrap()
+        .views_token(Some(vec![]));
+    assert!(empty.err().unwrap().contains("empty"));
+    let app = App::new(model(), cfg).unwrap();
+    let app = Arc::new(app.views_token(Some(b"s3cret".to_vec())).unwrap());
+    let (addr, w) = start_writer(&app);
+    let auth = ("authorization", "Bearer s3cret");
+    block_on(async {
+        // No token, a wrong one, another scheme: 401 before anything else
+        // (any route, any method), the connection closed.
+        let wrong = [
+            (Method::GET, "/v1/views", vec![]),
+            (
+                Method::PUT,
+                "/v1/views/even",
+                vec![("authorization", "Bearer s3cre")],
+            ),
+            (
+                Method::DELETE,
+                "/v1/views/even",
+                vec![("authorization", "s3cret")],
+            ),
+            (
+                Method::GET,
+                "/nope",
+                vec![("authorization", "Bearer S3CRET")],
+            ),
+        ];
+        for (method, path, h) in wrong {
+            let (s, h, b) = call_json(w, method.clone(), path, None, &h).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {path}");
+            assert_eq!(h["connection"], "close");
+            assert_eq!(b["error"]["code"], "unauthorized");
+            assert_eq!(
+                b["error"]["request_id"],
+                h["x-request-id"].to_str().unwrap()
+            );
+        }
+        // GET /v1/views: the request address's list.
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views", None, &[auth]).await;
+        assert_eq!(s, StatusCode::OK);
+        let listed: serde_json::Value =
+            serde_json::from_str(&get_text(addr, "/v1/views").await).unwrap();
+        assert_eq!(b, listed);
+        // GET /v1/views/{name}: the ids the model knows (5 and 6 aren't),
+        // ascending, and the kind; what PUT takes.
+        let (s, h, b) = call_json(w, Method::GET, "/v1/views/even", None, &[auth]).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(h.contains_key("x-request-id"));
+        assert_eq!(
+            b,
+            serde_json::json!({"ids": even_items(), "kind": "include"})
+        );
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views/head", None, &[auth]).await;
+        assert_eq!((s, &b["kind"]), (StatusCode::OK, &"exclude".into()));
+        // No such view: 404 here (a path); a bad name: 400.
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views/nope", None, &[auth]).await;
+        assert_eq!(
+            (s, &b["error"]["code"]),
+            (StatusCode::NOT_FOUND, &"unknown_view".into())
+        );
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views/Even", None, &[auth]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(b["error"]["code"], "bad_view_name");
+        // Another route: 404 `not_found` naming the request address; the
+        // client's request id echoed.
+        let h = [auth, ("x-request-id", "w-1")];
+        let (s, rh, b) = call_json(w, Method::POST, "/v1/recommend", Some(EVEN), &h).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(b["error"]["code"], "not_found");
+        assert!(
+            b["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("server.addr")
+        );
+        assert_eq!(
+            (&rh["x-request-id"], &b["error"]["request_id"]),
+            (&"w-1".parse().unwrap(), &"w-1".into())
+        );
+        // The request address: /v1/views/{name} (any method) is 404
+        // `not_found`, naming the write address.
+        for method in [Method::GET, Method::PUT, Method::PATCH, Method::DELETE] {
+            let (s, h, b) = call_json(addr, method.clone(), "/v1/views/even", None, &[]).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(b["error"]["code"], "not_found");
+            assert!(
+                b["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("views.write_addr")
+            );
+            assert_eq!(
+                b["error"]["request_id"],
+                h["x-request-id"].to_str().unwrap()
+            );
+        }
+    });
+    // Without a token: every call goes through.
+    let (mut cfg, _d2) = views_config(1);
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    let (_, w) = start_writer(&Arc::new(App::new(model(), cfg).unwrap()));
+    block_on(async {
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views/even", None, &[]).await;
+        assert_eq!((s, &b["kind"]), (StatusCode::OK, &"include".into()));
+    });
+    drop(d);
+}
+
 /// The answer's ids are items 1000 + 7i with i of `parity` (0 even, 1 odd).
 fn all_of(ids: &[i64], parity: i64) -> bool {
     !ids.is_empty() && ids.iter().all(|id| (id - 1000) / 7 % 2 == parity)
@@ -2632,11 +2778,14 @@ fn openapi_spec_matches_the_server() {
             checked.iter().chain(&NOT_SERVED_YET).copied().collect();
         assert_eq!(in_spec, listed);
         for (path, method) in NOT_SERVED_YET {
-            let path = path.replace("{name}", "even");
+            // The request address's /v1/views/{name}: write_address_reads_and_token
+            if path.contains("{name}") {
+                continue;
+            }
             let body = (method == "post").then(|| Bytes::from_static(b"{}"));
             if method == "post" || method == "get" {
                 let mut c = connect(addr).await.unwrap();
-                let (_, h, _) = send_with(&mut c, &path, body, &[]).await.unwrap();
+                let (_, h, _) = send_with(&mut c, path, body, &[]).await.unwrap();
                 assert_eq!(h["grpc-status"], "12", "{method} {path}");
             }
         }

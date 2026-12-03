@@ -30,7 +30,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use http_body_util::BodyExt;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -52,6 +52,9 @@ pub mod client;
 pub mod config;
 mod metrics;
 mod views;
+mod writes;
+
+pub use writes::{serve_writes, write_router};
 
 /// The gRPC messages, client and server (build.rs, from proto/).
 pub mod pb {
@@ -112,6 +115,12 @@ enum Code {
     BodyTimeout,
     BodyTooLarge,
     Internal,
+    /// No such route on this address (the message names the other one).
+    NotFound,
+    /// The write address: no token, or not the one set.
+    Unauthorized,
+    /// A view name outside the one rule (`Reason::ViewName`).
+    BadViewName,
 }
 
 impl Code {
@@ -128,6 +137,9 @@ impl Code {
             Code::BodyTimeout => "body_timeout",
             Code::BodyTooLarge => "body_too_large",
             Code::Internal => "internal",
+            Code::NotFound => "not_found",
+            Code::Unauthorized => "unauthorized",
+            Code::BadViewName => "bad_view_name",
         }
     }
 
@@ -136,6 +148,8 @@ impl Code {
             Code::BodyTimeout => StatusCode::REQUEST_TIMEOUT,
             Code::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Code::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Code::NotFound => StatusCode::NOT_FOUND,
+            Code::Unauthorized => StatusCode::UNAUTHORIZED,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -162,8 +176,9 @@ impl From<Error> for Fail {
             Error::Request(Reason::Weights, _) => Code::BadWeights,
             Error::Request(Reason::TooManyViews, _) => Code::TooManyViews,
             Error::Request(Reason::UnknownView, _) => Code::UnknownView,
-            // The view-change kinds (ViewName, ViewKind, ViewUpdate) come
-            // from the write routes, not a request; ViewFile is a store fault.
+            Error::Request(Reason::ViewName, _) => Code::BadViewName,
+            // The view-change kinds (ViewKind, ViewUpdate) come from the
+            // write routes, not a request; ViewFile is a store fault.
             _ => Code::Internal,
         };
         Fail(code, e.to_string())
@@ -186,13 +201,19 @@ fn short(mut message: String) -> String {
 impl Fail {
     /// `{"error": {"code", "message", "request_id"}}` with the code's status.
     fn json(self, request_id: &str) -> Response {
+        let status = self.0.http();
+        self.json_as(status, request_id)
+    }
+
+    /// `json` with another status (the write address: `unknown_view` 404).
+    fn json_as(self, status: StatusCode, request_id: &str) -> Response {
         self.log(request_id);
         let Fail(code, message) = self;
         let message = short(message);
         let body = serde_json::json!({
             "error": {"code": code.as_str(), "message": message, "request_id": request_id}
         });
-        json(code.http(), &body)
+        json(status, &body)
     }
 
     /// The code's status, the message, `x-error-code` in the metadata.
@@ -254,6 +275,9 @@ pub struct App {
     /// stops.
     draining: AtomicBool,
     stop: tokio::sync::watch::Sender<bool>,
+    /// `SIMILARIPY_VIEWS_TOKEN` (`views_token`): every call on the write
+    /// address needs it as `Authorization: Bearer`; None = no check.
+    token: Option<Box<[u8]>>,
 }
 
 impl App {
@@ -265,6 +289,9 @@ impl App {
         cfg.model.fill_name();
         cfg.check_timeouts()?;
         cfg.check_limits()?;
+        if !cfg.views.write_addr.is_empty() && cfg.views.path.as_os_str().is_empty() {
+            return Err("views.write_addr needs views.path: the store it writes".into());
+        }
         let block = cfg
             .server
             .block_size
@@ -311,7 +338,18 @@ impl App {
             last_reload: AtomicU64::new(0),
             draining: AtomicBool::new(false),
             stop: tokio::sync::watch::channel(false).0,
+            token: None,
         })
+    }
+
+    /// The write address's token (main: `SIMILARIPY_VIEWS_TOKEN`); an empty
+    /// one is an error (a secret that didn't arrive must not open the writer).
+    pub fn views_token(mut self, token: Option<Vec<u8>>) -> Result<Self, String> {
+        if token.as_ref().is_some_and(|t| t.is_empty()) {
+            return Err("SIMILARIPY_VIEWS_TOKEN is set but empty".into());
+        }
+        self.token = token.map(Vec::into_boxed_slice);
+        Ok(self)
     }
 
     /// Serves `model` with the store's views, every one read again over it
@@ -1212,6 +1250,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/ready", get(ready))
         .route("/config", get(config))
         .route("/v1/views", get(views))
+        .route("/v1/views/{name}", any(writes::elsewhere))
         .with_state(app)
         .merge(grpc)
 }

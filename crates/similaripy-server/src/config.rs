@@ -63,6 +63,8 @@ pub struct Limits {
     /// Open connections; at the cap new ones wait in the OS backlog until one
     /// closes (keeps fds for the open ones: no EMFILE at the accept).
     pub max_connections: usize,
+    /// A larger view write body is rejected (413), on the write address.
+    pub max_view_body_bytes: usize,
 }
 
 /// A history longer than `limits.max_history`.
@@ -92,6 +94,9 @@ pub struct Timeouts {
     /// Then open connections get this long to finish their requests;
     /// what is left is closed. The process exits 0 either way.
     pub shutdown_grace: f64,
+    /// A view write's body must arrive within this (408), on the write
+    /// address; a large view takes longer than a request.
+    pub view_write: f64,
 }
 
 /// `[views]`: the views store (a folder of `NAME.view` files, the server's
@@ -111,6 +116,9 @@ pub struct Views {
     /// Views served at most (each holds one bit per model item); names past
     /// it (in name order) are listed with an error, never a start error.
     pub max_views: usize,
+    /// The writer's own address (the view writes, JSON); "" = not a writer.
+    /// One writer per store; every instance reads the store.
+    pub write_addr: String,
 }
 
 impl Default for ModelConfig {
@@ -152,6 +160,7 @@ impl Default for Limits {
             max_body_bytes: crate::BODY_LIMIT,
             max_ids: 10_000,
             max_connections: 1024,
+            max_view_body_bytes: 64 << 20,
         }
     }
 }
@@ -162,6 +171,7 @@ impl Default for Views {
             path: PathBuf::new(),
             reload_interval: 10.0,
             max_views: 1024,
+            write_addr: String::new(),
         }
     }
 }
@@ -172,6 +182,7 @@ impl Default for Timeouts {
             header_read: 30.0,
             drain_delay: 0.0,
             shutdown_grace: 10.0,
+            view_write: 60.0,
         }
     }
 }
@@ -213,9 +224,10 @@ impl Config {
             ("timeouts.header_read", t.header_read),
             ("timeouts.drain_delay", t.drain_delay),
             ("timeouts.shutdown_grace", t.shutdown_grace),
+            ("timeouts.view_write", t.view_write),
             ("views.reload_interval", self.views.reload_interval),
         ] {
-            let positive = key == "timeouts.header_read";
+            let positive = ["timeouts.header_read", "timeouts.view_write"].contains(&key);
             if !(0.0..=31_536_000.0).contains(&v) || (positive && v == 0.0) {
                 let from = if positive { "more than 0" } else { "0" };
                 return Err(format!("{key} = {v}: seconds, {from} to a year"));
@@ -233,6 +245,9 @@ impl Config {
     pub fn check_limits(&self) -> Result<(), String> {
         if self.limits.max_body_bytes == 0 {
             return Err("limits.max_body_bytes must be >= 1".into());
+        }
+        if self.limits.max_view_body_bytes == 0 {
+            return Err("limits.max_view_body_bytes must be >= 1".into());
         }
         if self.limits.max_ids == 0 {
             return Err("limits.max_ids must be >= 1".into());
@@ -536,16 +551,19 @@ mod tests {
                 max_body_bytes: 4096,
                 max_ids: 9,
                 max_connections: 11,
+                max_view_body_bytes: 13,
             },
             timeouts: Timeouts {
                 header_read: 2.5,
                 drain_delay: 5.0,
                 shutdown_grace: 0.25,
+                view_write: 1.5,
             },
             views: Views {
                 path: "2026".into(),
                 reload_interval: 2.0,
                 max_views: 12,
+                write_addr: "127.0.0.1:7".into(),
             },
         };
         let keys = [
@@ -561,14 +579,17 @@ mod tests {
             ("limits.max_body_bytes", "4096"),
             ("limits.max_ids", "9"),
             ("limits.max_connections", "11"),
+            ("limits.max_view_body_bytes", "13"),
             ("timeouts.header_read", "2.5"),
             // an integer for a float key
             ("timeouts.drain_delay", "5"),
             ("timeouts.shutdown_grace", "0.25"),
+            ("timeouts.view_write", "1.5"),
             // a number-like path stays a string
             ("views.path", "2026"),
             ("views.reload_interval", "2"),
             ("views.max_views", "12"),
+            ("views.write_addr", "127.0.0.1:7"),
         ];
         // Every field of Config is in `keys`: the TOML of `want` has as many.
         assert_eq!(want.to_toml().matches(" = ").count(), keys.len());

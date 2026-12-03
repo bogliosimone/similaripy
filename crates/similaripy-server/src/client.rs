@@ -37,12 +37,22 @@ pub async fn send_with(
     body: Option<Bytes>,
     headers: &[(&str, &str)],
 ) -> Result<(StatusCode, HeaderMap, Bytes), hyper::Error> {
-    c.ready().await?;
-    let method = if body.is_some() {
-        Method::POST
-    } else {
-        Method::GET
+    let method = match body {
+        Some(_) => Method::POST,
+        None => Method::GET,
     };
+    call(c, method, path, body, headers).await
+}
+
+/// One request with any method (the view writes: PUT, PATCH, DELETE).
+pub async fn call(
+    c: &mut Conn,
+    method: Method,
+    path: &str,
+    body: Option<Bytes>,
+    headers: &[(&str, &str)],
+) -> Result<(StatusCode, HeaderMap, Bytes), hyper::Error> {
+    c.ready().await?;
     let mut req = Request::builder()
         .method(method)
         .uri(path)

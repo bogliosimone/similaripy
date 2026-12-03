@@ -1286,7 +1286,8 @@
               "history_policy",
               "max_body_bytes",
               "max_ids",
-              "max_connections"
+              "max_connections",
+              "max_view_body_bytes"
             ],
             "properties": {
               "max_k": {
@@ -1314,6 +1315,10 @@
               "max_batch": {
                 "type": "integer",
                 "description": "The most queries per batch request. Sent once the batch routes are served (absent before)."
+              },
+              "max_view_body_bytes": {
+                "type": "integer",
+                "description": "A larger view write body is rejected (413), on the write address."
               }
             }
           },
@@ -1322,7 +1327,8 @@
             "required": [
               "header_read",
               "drain_delay",
-              "shutdown_grace"
+              "shutdown_grace",
+              "view_write"
             ],
             "properties": {
               "header_read": {
@@ -1333,6 +1339,10 @@
               },
               "shutdown_grace": {
                 "type": "number"
+              },
+              "view_write": {
+                "type": "number",
+                "description": "Seconds a view write's body has to arrive (408), on the write address."
               }
             }
           },
@@ -1341,7 +1351,8 @@
             "required": [
               "path",
               "reload_interval",
-              "max_views"
+              "max_views",
+              "write_addr"
             ],
             "properties": {
               "path": {
@@ -1352,6 +1363,10 @@
               },
               "max_views": {
                 "type": "integer"
+              },
+              "write_addr": {
+                "type": "string",
+                "description": "The writer's own address; \"\" = not a writer."
               }
             }
           }
