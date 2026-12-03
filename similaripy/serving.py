@@ -73,6 +73,21 @@ def _opt_ids(name, ids):
     return None if ids is None else _ids(name, ids)
 
 
+def _shared_ids(name, ids):
+    """`recommend_batch`'s include / exclude: one list for every history."""
+    per_user = (isinstance(ids, np.ndarray) and ids.ndim > 1) or (
+        isinstance(ids, (list, tuple))
+        and any(x is None or isinstance(x, (list, tuple)) or getattr(x, "ndim", 0) > 0 for x in ids)
+    )
+    if per_user:
+        raise TypeError(
+            f"{name} must be one list of item ids for every history, not one per user "
+            "(to exclude items for one user, add them to that user's history with weight 0, "
+            "with exclude_history=True)"
+        )
+    return _opt_ids(name, ids)
+
+
 def _weights(weights, name="weights"):
     if weights is None:
         return None
@@ -103,8 +118,7 @@ def _per_user(name, lists, n=None, convert=None, allow_none=True):
     None entries or None). `n`: the expected user count; `convert(name, x)`
     one entry (errors name it, e.g. `histories[3]`)."""
     if isinstance(lists, np.ndarray) or not isinstance(lists, (list, tuple)):
-        shared = " (a rule for every user goes in view())" if name in ("include", "exclude") else ""
-        raise TypeError(f"{name} must be a list with one entry per user{shared}, got {type(lists).__name__}")
+        raise TypeError(f"{name} must be a list with one entry per user, got {type(lists).__name__}")
     if n is not None and len(lists) != n:
         raise ValueError(f"{name} must have one entry per user ({n}), got {len(lists)}")
     convert = convert or _ids
@@ -373,8 +387,8 @@ class SparseKNN:
         weights: list[list[float] | np.ndarray | None] | None = None,
         k: int = 10,
         exclude_history: bool = True,
-        include: list[list[int] | np.ndarray | None] | None = None,
-        exclude: list[list[int] | np.ndarray | None] | None = None,
+        include: list[int] | np.ndarray | None = None,
+        exclude: list[int] | np.ndarray | None = None,
         views: list["SparseKNN"] | None = None,
         sorted: bool = True,
         num_threads: int = 0,
@@ -389,9 +403,12 @@ class SparseKNN:
             histories: a list with one array of item ids per user.
             weights: None, or a list with one array of weights per user (an
                 entry may be None: all 1.0).
-            include: None, or a list with one entry per user (an entry may be
-                None). A rule for every user goes in `view()`.
-            exclude: as `include`.
+            include: only these items can be recommended, for every user
+                (None = all).
+            exclude: never recommend these items, for every user. To
+                exclude items for one user, add them to that user's history
+                with weight 0 and keep `exclude_history=True` (they add
+                nothing to the scores and are excluded with the history).
             k: as `recommend`, for every user.
             exclude_history: as `recommend`, for every user.
             views: as `recommend`, for every user.
@@ -404,8 +421,8 @@ class SparseKNN:
 
         Raises:
             TypeError: on non-integer ids, a None history (pass [] for no
-                items), rules that aren't a list with one entry per user, or
-                `views` that aren't a list of `SparseKNN`.
+                items), `include` / `exclude` given per user, or `views` that
+                aren't a list of `SparseKNN`.
             ValueError: on a negative `k`, lists without one entry per
                 user, weights without one per history id, more than 8
                 `views` or a view of another model.
@@ -413,17 +430,12 @@ class SparseKNN:
         k = _check_k(k)
         offsets, ids, w = _histories(histories, weights)
         n = len(offsets) - 1
-        inc = (None, None, None) if include is None else _per_user("include", include, n)
-        exc = (None, None, None) if exclude is None else _per_user("exclude", exclude, n)
         out_offsets, out_ids, out_scores = self._model.batch(
             offsets,
             ids,
             w,
-            inc[0],
-            inc[1],
-            inc[2],
-            exc[0],
-            exc[1],
+            _shared_ids("include", include),
+            _shared_ids("exclude", exclude),
             k=k,
             exclude_history=exclude_history,
             views=_views(views),

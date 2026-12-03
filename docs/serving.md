@@ -63,8 +63,8 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `weights` | One finite weight per history id. In batch: one entry per user (an entry may be `None`). *(default: `None` = all 1.0)* |
 | `k` | Number of items wanted; fewer when fewer items score > 0. *(default: `10`)* |
 | `exclude_history` | Never recommend a history item. *(default: `True`)* |
-| `include` | Only these items can be recommended. In batch: one entry per user. *(default: `None` = all)* |
-| `exclude` | Never recommend these items. In batch: one entry per user. *(default: `None`)* |
+| `include` | Only these items can be recommended. In batch: one list for every user. *(default: `None` = all)* |
+| `exclude` | Never recommend these items. In batch: one list for every user (to exclude items for one user, add them to that user's history with weight 0, with `exclude_history=True`). *(default: `None`)* |
 | `views` | More views of the same base model (`model.view(...)`), at most 8: an item must be allowed by every one too (AND). In batch: for every user. See [Availability](#availability). *(default: `None`)* |
 | `sorted` | Best first; `False` skips the final sort (a few % faster at k in the thousands); the order is then unspecified and can differ between calls. *(default: `True`)* |
 | `num_threads` | Batch only. `0` = all cores (one shared pool), `n` = `n` threads. *(default: `0`)* |
@@ -144,7 +144,7 @@ Three levels, from permanent to per request, combined with **AND**:
 |-------|-----|------|---------|
 | Build | `SparseKNN(S, candidate_items=ids)` | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
 | View | `model.view(include=ids, exclude=ids)` | one bit per item, S shared | rules shared by many requests that change during the day (region, stock, package) |
-| Call | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids | per user or per request rules (e.g. items shown to the user many times) |
+| Call | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
 
 `include` = only these items can be recommended, `exclude` = never these.
 
