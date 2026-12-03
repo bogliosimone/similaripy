@@ -18,8 +18,8 @@ plus the model.
 
 Availability, three levels: `candidate_items` at build trims S before the
 items are ordered, so the candidates take the first internal ids (permanent
-until rebuilt); `view(include=, exclude=)` gives a model sharing S with a
-default mask (cheap to change: make a new view, swap the reference);
+until rebuilt); named views (`set_view`, `update_view`), one bit per item,
+kept in the model and changed while it serves, named per call (`views=`);
 `include=` / `exclude=` per call. They combine with AND.
 """
 
@@ -97,14 +97,18 @@ def _weights(weights, name="weights"):
 
 
 def _views(views):
-    """`views=` as the core models; None stays None (the core checks the rest)."""
+    """`views=` as a list of names; None stays None (the core checks the names)."""
     if views is None:
         return None
-    if not isinstance(views, SparseKNN):
-        views = list(views)  # any iterable, read once
-        if all(isinstance(v, SparseKNN) for v in views):
-            return [v._model for v in views]
-    raise TypeError("views must be a list of SparseKNN views, e.g. [model.view(include=ids)]")
+    if not isinstance(views, (str, bytes)):
+        try:
+            views = list(views)  # any iterable, read once
+        except TypeError:
+            pass
+        else:
+            if all(isinstance(v, str) for v in views):
+                return views
+    raise TypeError(f"views must be a list of view names, e.g. ['in-stock'], got {type(views).__name__}")
 
 
 def _check_k(k):
@@ -183,8 +187,12 @@ class SparseKNN:
     `score[j] = sum_i w_i * S[i, j]` over the history items `i`; the best `k`
     items with a positive score, best first (ties: see `item_order`). Ids
     are yours (`item_ids`) everywhere; ids the model doesn't have are
-    ignored. The model is immutable and safe to share across threads; each
-    call releases the GIL.
+    ignored. S never changes after the build; the model's views
+    (`set_view`) change only through its view methods. Safe to share across
+    threads: each call reads the views once, as they are when it starts (a
+    batch for every user), and releases the GIL. A pickle holds the model
+    and its views as they are (a copy: it doesn't follow later changes);
+    `save` writes the model only.
 
     Args:
         S: square sparse item-item matrix, e.g. `sim.cosine(URM.T, k=100).T`
@@ -287,41 +295,127 @@ class SparseKNN:
             self._item_ids = ids
         return ids
 
-    def view(
-        self,
-        *,
-        include: list[int] | np.ndarray | None = None,
-        exclude: list[int] | np.ndarray | None = None,
-    ) -> "SparseKNN":
+    def set_view(self, name: str, ids: list[int] | np.ndarray, *, kind: Literal["include", "exclude"]) -> dict:
         """
-        The same model with a default availability: only the `include` items
-        (None = all) minus the `exclude` items. S is shared (no copy), only a
-        bitset of one bit per item is new, so it is cheap to change often.
-        Combined with the per-call `include` / `exclude` by AND. A view of a
-        view narrows: the parent's rules AND the new ones (e.g. a country
-        view, then a package view of it); to widen, start from the base model.
+        Creates view `name`, or replaces it whole: a named list of item ids
+        for `views=` in any later call. An "include" view lets only its items
+        through, an "exclude" view all items but its own. Used at once:
+        calls that already started keep the views they started with.
+
+        Setting the same kind and the same ids the model knows (unknown ids
+        aside) changes nothing: the record comes back with the same
+        `version`.
 
         Examples:
-            To update availability in a running service, build the new view
-            and swap the reference; requests in flight keep the model they
-            started with:
+            A block list, then the items in stock, named together:
 
             ```python
-            state["model"] = base.view(include=available_ids)
+            model.set_view("blocked", blocked_ids, kind="exclude")
+            model.set_view("in-stock", stock_ids, kind="include")
+            ids, scores = model.recommend(history, views=["in-stock", "blocked"])
             ```
 
         Args:
-            include: only these item ids can be recommended (None = all).
-            exclude: never recommend these item ids.
+            name: 1 to 64 characters of a-z, 0-9, _ and -.
+            ids: item ids; ids the model doesn't have are ignored.
+            kind: "include" or "exclude", required: a default would turn a
+                forgotten block list into "only the blocked items".
 
         Returns:
-            model: a new `SparseKNN` sharing S, with these rules for every
-                request.
+            record: the view's record (as `list_views`) plus `given` (ids
+                passed, duplicates counted) and `unknown` (those the model
+                doesn't have).
 
         Raises:
             TypeError: on non-integer ids.
+            ValueError: on a bad name or kind.
         """
-        return self._wrap(self._model.view(_opt_ids("include", include), _opt_ids("exclude", exclude)))
+        return self._model.set_view(name, _ids("ids", ids), kind=kind)
+
+    def update_view(
+        self,
+        name: str,
+        *,
+        add: list[int] | np.ndarray | None = None,
+        remove: list[int] | np.ndarray | None = None,
+    ) -> dict:
+        """
+        Adds ids to and removes ids from view `name`'s list in one change,
+        e.g. "item 7 is out of stock, item 9 is back". For an "exclude" view,
+        `add` blocks more items. Ids already in (or out) and ids the model
+        doesn't have change nothing; a call that changes nothing keeps the
+        `version`.
+
+        Examples:
+            ```python
+            model.update_view("in-stock", add=[9], remove=[7])
+            ```
+
+        Args:
+            name: an existing view.
+            add: ids to add to the list.
+            remove: ids to remove from the list.
+
+        Returns:
+            record: as `set_view`'s, `given` and `unknown` counting `add` and
+                `remove` together.
+
+        Raises:
+            TypeError: on non-integer ids.
+            ValueError: on a bad name, no view `name`, or an id in both
+                `add` and `remove`.
+        """
+        return self._model.update_view(name, add=_opt_ids("add", add), remove=_opt_ids("remove", remove))
+
+    def delete_view(self, name: str) -> None:
+        """
+        Removes view `name`. Calls that already started keep it; later calls
+        naming it fail. Created again, it starts at version 1.
+
+        Args:
+            name: an existing view.
+
+        Raises:
+            ValueError: on a bad name or no view `name`.
+        """
+        self._model.delete_view(name)
+
+    def get_view(self, name: str) -> dict:
+        """
+        View `name`'s list and kind, the arguments `set_view` takes: so
+        `model.set_view(other, **model.get_view(name))` copies a view.
+
+        Args:
+            name: an existing view.
+
+        Returns:
+            view: `{"ids": ..., "kind": ...}`: the ids of its list the model
+                has (int64, ascending) and "include" or "exclude".
+
+        Raises:
+            ValueError: on a bad name or no view `name`.
+        """
+        kind, ids = self._model.get_view(name)
+        return {"ids": ids, "kind": kind}
+
+    def list_views(self) -> list[dict]:
+        """
+        Every view's record, by name; `[]` when there are none.
+
+        Returns:
+            records: one dict per view: `name`; `kind`; `version` (1 when
+                created, +1 at each `set_view` / `update_view` that changes
+                it); `modified` (the time of that change, UTC text with
+                microseconds, e.g. "2026-12-03T10:07:03.123456Z" (a made-up
+                value), later than every earlier change of this model's
+                views, deletes included (a pickled copy continues from its
+                views' latest));
+                `known` (the ids of its list the model has); `allowed` (the
+                items it lets through among those that can be recommended).
+                The pair (`version`, `modified`) tells one state of a view
+                from another, also across a delete.
+        """
+        return self._model.list_views()
 
     def recommend(
         self,
@@ -332,7 +426,7 @@ class SparseKNN:
         exclude_history: bool = True,
         include: list[int] | np.ndarray | None = None,
         exclude: list[int] | np.ndarray | None = None,
-        views: list["SparseKNN"] | None = None,
+        views: list[str] | None = None,
         sorted: bool = True,
     ) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -346,12 +440,11 @@ class SparseKNN:
             exclude_history: never recommend a history item.
             include: only these items can be recommended (None = all).
             exclude: never recommend these items.
-            views: more views of this model's base model (`view()`), at most
-                8: an item must be allowed by every one too (AND). Two
-                masks in all (this model's, if it is a view, and the
-                `views`) cost what one costs; three or more cost +15..+50%
-                per request: for a combination served often, build it once
-                (a view of a view).
+            views: names of views (`set_view`), at most 8: an item must be
+                allowed by every one too (AND). Two masks in all (the views
+                and `include`) cost what one costs; three or more cost
+                +15..+50% per request: for a combination served often, set
+                it as one view.
             sorted: best first; False returns the same items in an
                 unspecified order, which can differ between calls (e.g. this
                 and `recommend_batch`: 'auto' picks the block size per call).
@@ -363,10 +456,10 @@ class SparseKNN:
             scores: float32, one per id.
 
         Raises:
-            TypeError: on non-integer ids, or `views` that aren't a list of
-                `SparseKNN`.
+            TypeError: on non-integer ids, or `views` that isn't a list of
+                names.
             ValueError: on a negative `k`, weights without one per id, more
-                than 8 `views` or a view of another model.
+                than 8 `views` or a name with no view.
         """
         k = _check_k(k)
         return self._model.recommend(
@@ -389,7 +482,7 @@ class SparseKNN:
         exclude_history: bool = True,
         include: list[int] | np.ndarray | None = None,
         exclude: list[int] | np.ndarray | None = None,
-        views: list["SparseKNN"] | None = None,
+        views: list[str] | None = None,
         sorted: bool = True,
         num_threads: int = 0,
     ) -> tuple[list[np.ndarray], list[np.ndarray]]:
@@ -411,7 +504,8 @@ class SparseKNN:
                 nothing to the scores and are excluded with the history).
             k: as `recommend`, for every user.
             exclude_history: as `recommend`, for every user.
-            views: as `recommend`, for every user.
+            views: as `recommend`, for every user: the views as they are
+                when the call starts.
             sorted: as `recommend`, for every user.
             num_threads: 0 = all cores (one shared pool), n = n threads.
 
@@ -422,10 +516,10 @@ class SparseKNN:
         Raises:
             TypeError: on non-integer ids, a None history (pass [] for no
                 items), `include` / `exclude` given per user, or `views` that
-                aren't a list of `SparseKNN`.
+                isn't a list of names.
             ValueError: on a negative `k`, lists without one entry per
                 user, weights without one per history id, more than 8
-                `views` or a view of another model.
+                `views` or a name with no view.
         """
         k = _check_k(k)
         offsets, ids, w = _histories(histories, weights)
@@ -453,7 +547,7 @@ class SparseKNN:
         items: list[int] | np.ndarray,
         *,
         weights: list[float] | np.ndarray | None = None,
-        views: list["SparseKNN"] | None = None,
+        views: list[str] | None = None,
     ) -> np.ndarray:
         """
         The scores of the given items for one history, e.g. as a ranking
@@ -463,8 +557,8 @@ class SparseKNN:
         included, zero and negative scores as they are.
 
         0.0 for an item the model doesn't have, one outside `candidate_items`,
-        or one the view excludes (a view's rules hold here too; compute
-        training features on the view you serve). To tell an unknown item from
+        or one a view in `views` excludes (a view's rules hold here too;
+        compute training features with the views you serve). To tell an unknown item from
         a zero score: `np.isin(items, model.item_ids)`.
 
         Args:
@@ -477,10 +571,10 @@ class SparseKNN:
             scores: float32, one per item.
 
         Raises:
-            TypeError: on non-integer ids, or `views` that aren't a list of
-                `SparseKNN`.
+            TypeError: on non-integer ids, or `views` that isn't a list of
+                names.
             ValueError: on weights without one per history id, more than 8
-                `views` or a view of another model.
+                `views` or a name with no view.
         """
         return self._model.score(_ids("history", history), _weights(weights), _ids("items", items), views=_views(views))
 
@@ -490,7 +584,7 @@ class SparseKNN:
         items: list[list[int] | np.ndarray],
         *,
         weights: list[list[float] | np.ndarray | None] | None = None,
-        views: list["SparseKNN"] | None = None,
+        views: list[str] | None = None,
         num_threads: int = 0,
     ) -> list[np.ndarray]:
         """
@@ -502,7 +596,8 @@ class SparseKNN:
             items: a list with one array of item ids to score per user.
             weights: None, or a list with one array of weights per user (an
                 entry may be None: all 1.0).
-            views: as `score`, for every user.
+            views: as `score`, for every user: the views as they are when
+                the call starts.
             num_threads: 0 = all cores (one shared pool), n = n threads.
 
         Returns:
@@ -510,11 +605,11 @@ class SparseKNN:
 
         Raises:
             TypeError: on non-integer ids, a None history or item list
-                (pass [] for no items), or `views` that aren't a list of
-                `SparseKNN`.
+                (pass [] for no items), or `views` that isn't a list of
+                names.
             ValueError: on lists without one entry per user, weights
-                without one per history id, more than 8 `views` or a view of
-                another model.
+                without one per history id, more than 8 `views` or a name
+                with no view.
         """
         offsets, ids, w = _histories(histories, weights)
         n = len(offsets) - 1
@@ -530,16 +625,15 @@ class SparseKNN:
         """
         Saves the model to a new directory, for `SparseKNN.load` in this or any
         later 1.x version. A saved model is never replaced: save each version
-        to its own directory and switch what the workers load. A view can't be
-        saved: save the base model and build views after `load`. Details: the
-        Serving guide.
+        to its own directory and switch what the workers load. The views
+        are not saved: availability changes faster than a model version, so
+        set them after `load`. Details: the Serving guide.
 
         Args:
             path: the directory: missing (created) or empty.
 
         Raises:
             FileExistsError: on a non-empty directory.
-            ValueError: on a view.
         """
         from . import __version__
 
@@ -576,7 +670,9 @@ class SparseKNN:
 
     def __reduce__(self):
         # Same-version pickles only: the model's arrays, re-checked on load
-        # (as a saved model); block size as given, default mask kept.
+        # (as a saved model); block size as given; the views as they are now,
+        # each with its version and modified (a copy: it doesn't follow this
+        # model's later changes).
         return (_from_parts, (type(self), _PICKLE_FORMAT, *self._model.parts()))
 
 

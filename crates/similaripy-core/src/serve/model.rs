@@ -204,16 +204,15 @@ fn serving_order(
 }
 
 /// What a model is made of (pickling, saving): S in internal ids, the
-/// layout, S's original item count, the external ids and the default mask;
-/// `Model::from_parts` takes the same back.
+/// layout, S's original item count and the external ids, not a mask (a view
+/// is a mask over these: `ViewTable`); `Model::from_parts` takes the same
+/// back.
 pub struct Parts<'a> {
     pub indptr: &'a [i64],
     pub pairs: &'a [Entry],
     pub new_to_old: &'a [i32],
     pub n_cols: usize,
     pub ext: Option<&'a [i64]>,
-    /// Bitset over internal ids, None = all allowed.
-    pub allowed: Option<&'a [u64]>,
 }
 
 impl Model {
@@ -342,14 +341,14 @@ impl Model {
         }
     }
 
-    /// A model from `parts` (pickling, loading), checked as a build's output.
+    /// A model (no mask) from `parts` (pickling, loading), checked as a
+    /// build's output.
     pub fn from_parts(
         indptr: Vec<i64>,
         pairs: Vec<Entry>,
         new_to_old: Vec<i32>,
         n_cols: usize,
         ext: Option<Vec<i64>>,
-        allowed: Option<Vec<u64>>,
     ) -> Result<Self, Error> {
         let core = Core::from_arrays(
             indptr.into(),
@@ -358,13 +357,7 @@ impl Model {
             n_cols,
             ext.map(Buf::from),
         )?;
-        if allowed
-            .as_ref()
-            .is_some_and(|a| a.len() != words(core.n_items()))
-        {
-            return invalid("allowed: one bit per item expected");
-        }
-        Ok(Self::masked(Arc::new(core), allowed))
+        Ok(Self::masked(Arc::new(core), None))
     }
 
     /// Saves the model in `dir`: one `.npy` per array (S in internal ids,
@@ -497,7 +490,6 @@ impl Model {
             new_to_old: &self.new_to_old,
             n_cols: self.n_cols(),
             ext: self.item_ids(),
-            allowed: self.allowed.as_deref(),
         }
     }
 }

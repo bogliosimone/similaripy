@@ -23,8 +23,9 @@ ids, scores = model.recommend(history, k=20)       # history: your item ids
 ```
 
 `score[j] = sum_i w_i * S[i, j]` over the history items `i` (weights 1.0 by
-default): the best `k` items with a positive score, best first. The model is
-immutable: one instance can be shared by any number of threads.
+default): the best `k` items with a positive score, best first. S never
+changes after the build, only the model's views do: one instance can be shared
+by any number of threads, each call reads the views once when it starts.
 
 ## Methods
 
@@ -37,7 +38,9 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `model.recommend_batch(histories)` | `recommend` for a list of histories, in parallel: two lists, one array per user. |
 | `model.score(history, items)` | The scores of the given items for one history, in your order: e.g. ranking features. |
 | `model.score_batch(histories, items)` | `score` for a list of histories, in parallel: one array per user. |
-| `model.view(include=, exclude=)` | The same model (S shared, no copy) with availability rules for every request. |
+| `model.set_view(name, ids, kind=)` | Creates or replaces a named view: a list of items, `"include"` (only these) or `"exclude"` (all but these), named per call in `views=`. |
+| `model.update_view(name, add=, remove=)` | Adds and removes items of a view in one change. |
+| `model.delete_view(name)`, `model.get_view(name)`, `model.list_views()` | Removes a view; its ids and kind; every view's record (version, last change, counts). |
 | `model.save(path)` | Writes the model to a directory. |
 | `model = SparseKNN.load(path)` | Class method: a saved model, memory-mapped by default. |
 | `model.item_ids` | Property: the id of each item (column of S). |
@@ -65,7 +68,7 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `exclude_history` | Never recommend a history item. *(default: `True`)* |
 | `include` | Only these items can be recommended. In batch: one list for every user. *(default: `None` = all)* |
 | `exclude` | Never recommend these items. In batch: one list for every user (to exclude items for one user, add them to that user's history with weight 0, with `exclude_history=True`). *(default: `None`)* |
-| `views` | More views of the same base model (`model.view(...)`), at most 8: an item must be allowed by every one too (AND). In batch: for every user. See [Availability](#availability). *(default: `None`)* |
+| `views` | Names of views (`model.set_view(...)`), at most 8: an item must be allowed by every one too (AND). In batch: for every user, as the views are when the call starts. See [Availability](#availability). *(default: `None`)* |
 | `sorted` | Best first; `False` skips the final sort (a few % faster at k in the thousands); the order is then unspecified and can differ between calls. *(default: `True`)* |
 | `num_threads` | Batch only. `0` = all cores (one shared pool), `n` = `n` threads. *(default: `0`)* |
 
@@ -131,8 +134,8 @@ feat = np.where(np.isin(candidates, model.item_ids), feat, np.nan)
 ```
 
 Availability at the model level holds: items outside `candidate_items` or
-outside a view's rules score 0.0. There is no per-call `include` / `exclude`.
-Compute the training features on the same view you serve. Cost: about a
+outside a view in `views` score 0.0. There is no per-call `include` / `exclude`.
+Compute the training features with the same views you serve. Cost: about a
 `recommend` call without the top-k (the accumulation over the history
 dominates).
 
@@ -143,7 +146,7 @@ Three levels, from permanent to per request, combined with **AND**:
 | Level | How | Cost | Use for |
 |-------|-----|------|---------|
 | Build | `SparseKNN(S, candidate_items=ids)` | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
-| View | `model.view(include=ids, exclude=ids)` | one bit per item, S shared | rules shared by many requests that change during the day (region, stock, package) |
+| View | `model.set_view(name, ids, kind="include")`, then `views=[name]` per call | one bit per item, kept in the model | rules shared by many requests that change during the day (region, stock, package) |
 | Call | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
 
 `include` = only these items can be recommended, `exclude` = never these.
@@ -154,32 +157,30 @@ Example:
 # Build, per model version: only the active items can be recommended
 model = SparseKNN(S.T, item_ids=item_ids, candidate_items=active_items)
 
-# View, per country: the items available in the region, minus those out of stock
-by_country = {c: model.view(include=catalogue[c], exclude=out_of_stock) for c in countries}
+# Views, set once and changed while the model serves: one per country, one per package, the stock
+# (names: 1-64 of a-z 0-9 _ -, e.g. country codes in lower case)
+for c in countries:
+    model.set_view(f"country-{c}", catalogue[c], kind="include")
+for p in packages:
+    model.set_view(f"package-{p}", packages[p], kind="include")
+model.set_view("out-of-stock", out_of_stock, kind="exclude")
 
-# View of a view, per package: the country's items AND the package's (e.g. "movie + sport")
-@functools.lru_cache(maxsize=None)
-def view_for(country, package):
-    return by_country[country].view(include=packages[package])
+# Call, per user: the user's views (AND), plus e.g. items shown many times and never clicked (impressions)
+views = [f"country-{country}", f"package-{package}", "out-of-stock"]
+ids, scores = model.recommend(history, k=20, views=views, exclude=ignored_impressions)
 
-# Call, per user: e.g. items shown many times and never clicked (impressions)
-ids, scores = view_for(country, package).recommend(history, k=20, exclude=ignored_impressions)
-
-# Or combine views per call, with no view per combination: the same items
-by_package = {p: model.view(include=packages[p]) for p in packages}
-ids, scores = by_country[country].recommend(history, k=20, views=[by_package[package]])
+# Availability changes: one step, seen by the next call
+model.update_view("out-of-stock", add=[item_7], remove=[item_9])
 ```
 
-- A view of a view narrows: it keeps its parent's rules and adds its own.
-  To widen, start from the base model.
-- `views=` combines views per call (at most 8, all of the same base model).
-  Two masks in all (the served view's and one in `views`, or two in `views`
-  on the base model) cost what one view costs; three or more cost +15..+50%
-  per request. For a combination served often, build it once as a view of a view.
-- To update availability in a running service, build the new views and swap
-  the references. Requests in flight finish on the model they started with.
-- Each view holds one bit per item (e.g. 117 KB for 934k items): cheap, you can
-  cache the views you use instead of building one per request.
+- `views=` combines views per call (at most 8), by name.
+  Two masks in all (two views, or one view and `include`) cost what one view
+  costs; three or more cost +15..+50% per request. For a combination served
+  often, set it as one view.
+- `set_view` replaces a view whole, `update_view` adds and removes a few items.
+  Calls in flight finish with the views they started with; a batch uses the
+  views as they were when it started.
+- Each view holds one bit per item (e.g. 117 KB for 934k items).
 - A trimmed model and a view with the same items give the same results up to
   the order of exactly tied scores and float rounding: the trimmed model has
   its own layout.
@@ -191,8 +192,7 @@ ids, scores = by_country[country].recommend(history, k=20, views=[by_package[pac
 ## Saving and loading
 
 `save(path)` writes a directory; `SparseKNN.load(path)` reads it back and checks
-it before use. A view can't be saved: save the base
-model and build views after `load`.
+it before use. The views are not saved: set them after `load`.
 
 | Option | Description |
 |--------|-------------|
@@ -207,8 +207,9 @@ model and build views after `load`.
   truncating a file that a process has loaded is undefined behaviour (a crash
   or wrong results), not an error; `mmap=False` reads the files once.
 - **Load files you trust**: a corrupted file is an error, but sizes aren't capped.
-- **Pickle vs save/load**: a `SparseKNN` pickles (multiprocessing, joblib, Ray),
-  but only to the same similaripy version, and every pickle is a full copy of S.
+- **Pickle vs save/load**: a `SparseKNN` pickles with its views (multiprocessing,
+  joblib, Ray), but only to the same similaripy version, and every pickle is a
+  full copy of S. Each copy then changes its own views.
   For storage, deploys and big models, pass the path and `SparseKNN.load` it in
   each worker: one memory-mapped copy shared by all of them.
 

@@ -1,16 +1,20 @@
 //! Serving bindings: `ServeModel` owns the core `Model` (Rust buffers, one
-//! copy at build, no numpy inside, D63) and its block size, a runtime setting
-//! (never saved, W1): resolved once for single calls, once per batch call. The build reads the caller's S
-//! arrays in place (the core makes them canonical during its one copy). Each
-//! call copies the ids in, runs pure Rust without the GIL and moves the
-//! results out. `similaripy/serving.py` wraps it as `SparseKNN`.
+//! copy at build, no numpy inside, D63), its named views (`ViewTable`: reads
+//! take no lock, changes are compare-and-swap) and its block size, a runtime
+//! setting (never saved, W1): resolved once for single calls, once per batch
+//! call. The build reads the caller's S arrays in place (the core makes them
+//! canonical during its one copy). Each call copies the ids in, runs pure
+//! Rust without the GIL and moves the results out. `similaripy/serving.py`
+//! wraps it as `SparseKNN`.
 
 use std::path::PathBuf;
 
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use similaripy_core::CsrView;
+use similaripy_core::serve::views::{Change, Kind, Modified, Record, View, ViewTable, Views};
 use similaripy_core::serve::{
     BatchRequest, BlockSize, Entry, ItemOrder, Lists, Model, Request, ScoreRequest, recommend,
     recommend_batch, score, score_batch,
@@ -62,13 +66,42 @@ fn block_size_py(py: Python<'_>, b: BlockSize) -> PyResult<Py<PyAny>> {
 
 type Ids<'py> = Option<PyReadonlyArray1<'py, i64>>;
 
-/// Other `ServeModel`s: views of the served model (the core checks it).
-type Views<'py> = Option<Vec<Bound<'py, PyModel>>>;
+/// View names of a request.
+type Names = Option<Vec<String>>;
 
-/// The core models of `views`, borrowed for one call (None: no allocation).
-fn models<'a>(views: &'a Views<'_>) -> Vec<&'a Model> {
-    views.iter().flatten().map(|v| &v.get().model).collect()
+/// The models of `names` in the picture `views` (both given: a request with
+/// views), borrowed for one call; else none (no allocation).
+fn models<'a>(views: Option<&'a Views>, names: &Names) -> PyResult<Vec<&'a Model>> {
+    let mut out = Vec::new();
+    if let (Some(views), Some(names)) = (views, names) {
+        views.resolve(names, &mut out).map_err(to_py)?;
+    }
+    Ok(out)
 }
+
+/// A view record as a dict: name, kind, version, modified (text), known,
+/// allowed.
+fn record<'py>(py: Python<'py>, r: &Record) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("name", &r.name)?;
+    d.set_item("kind", r.kind.as_str())?;
+    d.set_item("version", r.version)?;
+    d.set_item("modified", r.modified.to_string())?;
+    d.set_item("known", r.known)?;
+    d.set_item("allowed", r.allowed)?;
+    Ok(d)
+}
+
+/// A change's answer: the record plus the call's `given` and `unknown`.
+fn change<'py>(py: Python<'py>, c: &Change) -> PyResult<Bound<'py, PyDict>> {
+    let d = record(py, &c.record)?;
+    d.set_item("given", c.given)?;
+    d.set_item("unknown", c.unknown)?;
+    Ok(d)
+}
+
+/// A pickled view: (name, kind, version, modified in µs, mask words).
+type PickledView<'py> = (String, String, u64, u64, PyReadonlyArray1<'py, u64>);
 
 fn slice<'a, T: numpy::Element>(
     a: &'a Option<PyReadonlyArray1<'_, T>>,
@@ -78,7 +111,9 @@ fn slice<'a, T: numpy::Element>(
 
 #[pyclass(frozen, name = "ServeModel", module = "similaripy._core")]
 pub struct PyModel {
+    /// No mask: the views are masks over it.
     model: Model,
+    views: ViewTable,
     /// As given (pickled).
     block_size: BlockSize,
     /// For single calls: they can't see the server's other callers, so
@@ -91,6 +126,7 @@ impl PyModel {
     fn wrap(model: Model, block_size: BlockSize) -> Result<Self, similaripy_core::Error> {
         let block = block_size.resolve(model.n_active(), usize::MAX)?;
         Ok(Self {
+            views: ViewTable::new(&model),
             model,
             block_size,
             block,
@@ -132,9 +168,10 @@ impl PyModel {
         .map_err(to_py)
     }
 
-    /// The inverse of `parts` (unpickling), checked as a build's output.
+    /// The inverse of `parts` (unpickling), checked as a build's output, the
+    /// views each in the state given.
     #[staticmethod]
-    #[pyo3(signature = (indptr, indices, data, new_to_old, n_cols, ext, allowed, block_size))]
+    #[pyo3(signature = (indptr, indices, data, new_to_old, n_cols, ext, block_size, views))]
     #[allow(clippy::too_many_arguments)]
     fn from_parts(
         py: Python<'_>,
@@ -144,8 +181,8 @@ impl PyModel {
         new_to_old: PyReadonlyArray1<'_, i32>,
         n_cols: usize,
         ext: Option<PyReadonlyArray1<'_, i64>>,
-        allowed: Option<PyReadonlyArray1<'_, u64>>,
         block_size: &Bound<'_, PyAny>,
+        views: Vec<PickledView<'_>>,
     ) -> PyResult<Self> {
         let block = self::block_size(block_size)?;
         let (indices, data) = (indices.as_slice()?, data.as_slice()?);
@@ -161,14 +198,28 @@ impl PyModel {
             .collect();
         let (indptr, new_to_old) = (indptr.as_slice()?.to_vec(), new_to_old.as_slice()?.to_vec());
         let ext = ext.map(|e| e.as_slice().map(<[i64]>::to_vec)).transpose()?;
-        let allowed = allowed
-            .map(|a| a.as_slice().map(<[u64]>::to_vec))
-            .transpose()?;
-        py.detach(|| {
-            with_pool(0, || {
-                Model::from_parts(indptr, pairs, new_to_old, n_cols, ext, allowed)
+        let views = views
+            .into_iter()
+            .map(|(name, kind, version, modified, bits)| {
+                Ok((name, kind, version, modified, bits.as_slice()?.to_vec()))
             })
-            .and_then(|m| Self::wrap(m, block))
+            .collect::<PyResult<Vec<_>>>()?;
+        py.detach(|| {
+            let m = with_pool(0, || {
+                Model::from_parts(indptr, pairs, new_to_old, n_cols, ext)
+            })
+            .and_then(|m| Self::wrap(m, block))?;
+            let views = views
+                .into_iter()
+                .map(|(name, kind, version, modified, bits)| {
+                    let mask = m.views.mask_of_bits(Kind::parse(&kind)?, bits)?;
+                    Ok((
+                        name,
+                        View::new(mask, version, Modified::from_micros(modified)?),
+                    ))
+                })
+                .collect::<Result<Vec<_>, similaripy_core::Error>>()?;
+            m.views.install(views).map(|()| m)
         })
         .map_err(to_py)
     }
@@ -208,16 +259,56 @@ impl PyModel {
         self.model.item_ids().map(|e| PyArray1::from_slice(py, e))
     }
 
-    /// The same model (S shared) with `include` minus `exclude` as its
-    /// default mask.
-    #[pyo3(signature = (include, exclude))]
-    fn view(&self, py: Python<'_>, include: Ids<'_>, exclude: Ids<'_>) -> PyResult<Self> {
-        let (include, exclude) = (slice(&include)?, slice(&exclude)?);
-        Ok(Self {
-            model: py.detach(|| self.model.view(include, exclude)),
-            block_size: self.block_size,
-            block: self.block,
-        })
+    /// Creates or replaces view `name` (`ViewTable::set`): the record plus
+    /// `given` / `unknown`.
+    #[pyo3(signature = (name, ids, *, kind))]
+    fn set_view<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        ids: PyReadonlyArray1<'_, i64>,
+        kind: &str,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let ids = ids.as_slice()?;
+        let c = py
+            .detach(|| self.views.set(name, Kind::parse(kind)?, ids))
+            .map_err(to_py)?;
+        change(py, &c)
+    }
+
+    /// Adds and removes ids of view `name` in one change (`ViewTable::update`).
+    #[pyo3(signature = (name, *, add, remove))]
+    fn update_view<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        add: Ids<'_>,
+        remove: Ids<'_>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (add, remove) = (slice(&add)?.unwrap_or(&[]), slice(&remove)?.unwrap_or(&[]));
+        let c = py
+            .detach(|| self.views.update(name, add, remove))
+            .map_err(to_py)?;
+        change(py, &c)
+    }
+
+    fn delete_view(&self, py: Python<'_>, name: &str) -> PyResult<()> {
+        py.detach(|| self.views.delete(name)).map_err(to_py)
+    }
+
+    /// View `name`'s (kind, ids the model knows, ascending).
+    fn get_view<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+    ) -> PyResult<(&'static str, Arr<'py, i64>)> {
+        let (kind, ids) = py.detach(|| self.views.get(name)).map_err(to_py)?;
+        Ok((kind.as_str(), ids.into_pyarray(py)))
+    }
+
+    /// Every view's record, by name.
+    fn list_views<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        self.views.list().iter().map(|r| record(py, r)).collect()
     }
 
     #[pyo3(signature = (ids, weights, *, k, exclude_history, include, exclude, views=None, sorted))]
@@ -231,10 +322,13 @@ impl PyModel {
         exclude_history: bool,
         include: Ids<'_>,
         exclude: Ids<'_>,
-        views: Views<'_>,
+        views: Names,
         sorted: bool,
     ) -> PyResult<(Arr<'py, i64>, Arr<'py, f32>)> {
-        let views = models(&views);
+        // One picture for this request (a pointer load, no lock; none
+        // without views), held while the core runs.
+        let pic = views.is_some().then(|| self.views.load());
+        let views = models(pic.as_deref().map(|p| &**p), &views)?;
         let req = Request {
             ids: ids.as_slice()?,
             weights: slice(&weights)?,
@@ -272,11 +366,13 @@ impl PyModel {
         exclude: Ids<'_>,
         k: usize,
         exclude_history: bool,
-        views: Views<'_>,
+        views: Names,
         sorted: bool,
         num_threads: usize,
     ) -> PyResult<(Arr<'py, i64>, Arr<'py, i64>, Arr<'py, f32>)> {
-        let views = models(&views);
+        // The views as they are when the batch starts, for every user.
+        let pic = views.is_some().then(|| self.views.load_full());
+        let views = models(pic.as_deref(), &views)?;
         let b = BatchRequest {
             histories: Lists {
                 offsets: offsets.as_slice()?,
@@ -305,9 +401,10 @@ impl PyModel {
         ids: PyReadonlyArray1<'_, i64>,
         weights: Option<PyReadonlyArray1<'_, f32>>,
         items: PyReadonlyArray1<'_, i64>,
-        views: Views<'_>,
+        views: Names,
     ) -> PyResult<Arr<'py, f32>> {
-        let views = models(&views);
+        let pic = views.is_some().then(|| self.views.load());
+        let views = models(pic.as_deref().map(|p| &**p), &views)?;
         let req = ScoreRequest {
             ids: ids.as_slice()?,
             weights: slice(&weights)?,
@@ -331,10 +428,11 @@ impl PyModel {
         weights: Option<PyReadonlyArray1<'_, f32>>,
         item_offsets: PyReadonlyArray1<'_, i64>,
         item_ids: PyReadonlyArray1<'_, i64>,
-        views: Views<'_>,
+        views: Names,
         num_threads: usize,
     ) -> PyResult<Arr<'py, f32>> {
-        let views = models(&views);
+        let pic = views.is_some().then(|| self.views.load_full());
+        let views = models(pic.as_deref(), &views)?;
         let histories = Lists {
             offsets: offsets.as_slice()?,
             ids: ids.as_slice()?,
@@ -357,7 +455,8 @@ impl PyModel {
 
     /// Copies of what the model is made of (pickling), the arguments of
     /// `from_parts`: (indptr, indices, data, new_to_old, n_cols, ext or None,
-    /// default-mask bits or None, block_size as given), S in internal ids.
+    /// block_size as given, views), S in internal ids; the views from one
+    /// picture, each (name, kind, version, modified in µs, mask words).
     #[allow(clippy::type_complexity)]
     fn parts<'py>(
         &self,
@@ -369,10 +468,26 @@ impl PyModel {
         Arr<'py, i32>,
         usize,
         Option<Arr<'py, i64>>,
-        Option<Arr<'py, u64>>,
         Py<PyAny>,
+        Vec<(String, &'static str, u64, u64, Arr<'py, u64>)>,
     )> {
         let p = self.model.parts();
+        let views = self
+            .views
+            .load_full()
+            .iter()
+            .map(|(name, v)| {
+                let r = v.record(name);
+                let bits = PyArray1::from_slice(py, v.bits());
+                (
+                    r.name,
+                    r.kind.as_str(),
+                    r.version,
+                    r.modified.micros(),
+                    bits,
+                )
+            })
+            .collect();
         Ok((
             PyArray1::from_slice(py, p.indptr),
             PyArray1::from_iter(py, p.pairs.iter().map(|e| e.col)),
@@ -380,8 +495,8 @@ impl PyModel {
             PyArray1::from_slice(py, p.new_to_old),
             p.n_cols,
             p.ext.map(|e| PyArray1::from_slice(py, e)),
-            p.allowed.map(|a| PyArray1::from_slice(py, a)),
             block_size_py(py, self.block_size)?,
+            views,
         ))
     }
 }

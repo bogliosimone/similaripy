@@ -505,9 +505,9 @@ proptest! {
         prop_assert_eq!(p.ext, q.ext);
         let c2 = Case { s, new_to_old, ..c.clone() };
         let got = run(&c2, &m);
-        let view = m.view(flagged(&c2, &c2.allowed).as_deref(), flagged(&c2, &c2.excluded).as_deref());
-        let back = Owned::of(&view).load().unwrap(); // the pickle / load path
-        prop_assert_eq!(back.parts().allowed, view.parts().allowed);
+        // the pickle / load path: the model, then the mask over it
+        let back = Owned::of(&m).load().unwrap();
+        let back = back.view(flagged(&c2, &c2.allowed).as_deref(), flagged(&c2, &c2.excluded).as_deref());
         let again = run(&Case { allowed: None, excluded: None, ..c2.clone() }, &back);
         prop_assert_eq!(&again.0, &got.0);
         prop_assert_eq!(bits(&again.1), bits(&got.1));
@@ -1001,7 +1001,6 @@ struct Owned {
     new_to_old: Vec<i32>,
     n_cols: usize,
     ext: Option<Vec<i64>>,
-    allowed: Option<Vec<u64>>,
 }
 
 impl Owned {
@@ -1013,7 +1012,6 @@ impl Owned {
             new_to_old: p.new_to_old.to_vec(),
             n_cols: p.n_cols,
             ext: p.ext.map(<[i64]>::to_vec),
-            allowed: p.allowed.map(<[u64]>::to_vec),
         }
     }
 
@@ -1024,7 +1022,6 @@ impl Owned {
             self.new_to_old,
             self.n_cols,
             self.ext,
-            self.allowed,
         )
     }
 }
@@ -1039,7 +1036,7 @@ fn from_parts_checks_every_invariant() {
         vec![0.0; 4],
     ];
     let m = build(&s, &[1, 0, 2], Some(&[10, 11, 12, 13])).unwrap();
-    let good = Owned::of(&m.view(Some(&[11]), None));
+    let good = Owned::of(&m);
     assert!(good.clone().load().is_ok());
     assert_eq!(good.indptr, vec![0, 1, 3, 4]); // row of item 0 = internal 1
     let bad = |f: &dyn Fn(&mut Owned)| {
@@ -1069,7 +1066,6 @@ fn from_parts_checks_every_invariant() {
     assert!(bad(&|o| o.n_cols = usize::MAX)); // no huge allocation
     assert!(bad(&|o| o.ext.as_mut().unwrap().truncate(3)));
     assert!(bad(&|o| o.ext.as_mut().unwrap()[0] = 13)); // duplicate id
-    assert!(bad(&|o| o.allowed.as_mut().unwrap().push(0))); // one bit per item
     // Not a corruption: an extra empty item at the end (no row, no column).
     let mut o = good.clone();
     o.n_cols = 5;
