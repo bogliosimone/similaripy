@@ -20,9 +20,11 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - `POST /v1/score` (JSON) and gRPC `Score`: the scores of given `ids` for
   one history (a ranker's feature), the same bits as Python's
   `SparseKNN.score`; at most `limits.max_ids` ids (default 10000).
-- In the contract, served by a later 1.0 change: `POST /v1/recommend_batch`,
-  `/v1/score_batch` and gRPC `RecommendBatch` / `ScoreBatch` (UNIMPLEMENTED
-  until then), with `batch_over_max`.
+- `POST /v1/recommend_batch`, `/v1/score_batch` and gRPC `RecommendBatch` /
+  `ScoreBatch`: several histories with shared options, answer u = the single
+  call's answer (same bits); at most `limits.max_batch` queries (default 64,
+  `batch_over_max`); an error names its query (`queries[u]: ...`). A batch
+  runs on one server thread.
 - The view writes on the writer's own address, `views.write_addr` (HTTP/1.1,
   JSON): `PUT`, `PATCH`, `DELETE`, `GET /v1/views/{name}` (Python's
   `set_view`, `update_view`, `delete_view`, `get_view`) and `GET /v1/views`,
@@ -53,7 +55,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   bytes.
 - Errors as JSON `{"error": {"code", "message", "request_id"}}` (413 and 408
   included), `code` a fixed string (`bad_json`, `k_over_max`,
-  `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`,
+  `ids_over_max`, `batch_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`,
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata. One stderr line per server
   error.

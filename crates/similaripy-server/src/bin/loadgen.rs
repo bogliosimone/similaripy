@@ -8,6 +8,8 @@
 //! `--grpc`: the same requests as gRPC calls (`proto_from_json`), one
 //! HTTP/2 connection per caller unless `--channels` says fewer (then the
 //! callers' streams share them: the multiplexed case).
+//! `--mix P`: a fraction P of the calls are batches of 3 lines (the
+//! single calls' p99 under batch load).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -18,8 +20,8 @@ use axum::http::StatusCode;
 use bytes::Bytes;
 use serde::Deserialize;
 use similaripy_server::client::{Conn, connect, metric, send};
-use similaripy_server::pb::RecommendRequest;
 use similaripy_server::pb::recommender_client::RecommenderClient;
+use similaripy_server::pb::{RecommendBatchRequest, RecommendQuery, RecommendRequest};
 use similaripy_server::{proto_from_json, set_qos};
 use tonic::transport::{Channel, Endpoint};
 
@@ -35,6 +37,10 @@ loadgen --requests FILE [options]
   --rate R          one step at R requests/s (default: ramp from --start)
   --start R         first step of the ramp; default 1000
   --budget-ms MS    the p99 budget; default 10
+  --mix P           a fraction P of the calls are batches (/v1/recommend_batch, gRPC RecommendBatch)
+                    of 3 lines, the first line's options; the percentiles and the budget are the
+                    single calls', the batches' on their own line; a batch = one call in --rate
+                    and in the cpu / handler / compute columns (per call); 0 <= P < 1, default 0
   --check FILE      compare responses with FILE (ids + score_bits per line), no load";
 
 fn main() {
@@ -51,20 +57,70 @@ struct Opts {
     grpc: Option<usize>,
     duration: f64,
     budget: Duration,
+    /// The fraction of batch calls (`--mix`).
+    mix: f64,
 }
 
-/// The request lines, in the format sent.
+/// Queries per batch call (`--mix`).
+const BATCH: usize = 3;
+
+/// The request lines, in the format sent, and (`--mix`) batch i = lines
+/// i..i + 3 (wrapping), the options of line i.
 enum Bodies {
-    Json(Vec<Bytes>),
-    Grpc(Vec<RecommendRequest>),
+    Json(Vec<Bytes>, Vec<Bytes>),
+    Grpc(Vec<RecommendRequest>, Vec<RecommendBatchRequest>),
 }
 
 impl Bodies {
     fn len(&self) -> usize {
         match self {
-            Bodies::Json(b) => b.len(),
-            Bodies::Grpc(b) => b.len(),
+            Bodies::Json(b, _) => b.len(),
+            Bodies::Grpc(b, _) => b.len(),
         }
+    }
+}
+
+/// Line i's options with lines i..i + BATCH's histories (and weights).
+fn json_batch(lines: &[Bytes], i: usize) -> Result<Bytes, String> {
+    type Obj = serde_json::Map<String, serde_json::Value>;
+    let parse = |j: usize| {
+        serde_json::from_slice::<Obj>(&lines[j % lines.len()])
+            .map_err(|e| format!("line {}: {e}", j + 1))
+    };
+    let mut batch = parse(i)?;
+    let mut queries = Vec::with_capacity(BATCH);
+    for j in i..i + BATCH {
+        let mut line = parse(j)?;
+        let q: Obj = ["history", "weights"]
+            .into_iter()
+            .filter_map(|f| Some((f.to_string(), line.remove(f)?)))
+            .collect();
+        queries.push(serde_json::Value::Object(q));
+    }
+    batch.remove("history");
+    batch.remove("weights");
+    batch.insert("queries".into(), queries.into());
+    Ok(serde_json::to_vec(&batch).expect("JSON values").into())
+}
+
+fn grpc_batch(r: &[RecommendRequest], i: usize) -> RecommendBatchRequest {
+    let f = &r[i];
+    RecommendBatchRequest {
+        queries: (i..i + BATCH)
+            .map(|j| {
+                let q = &r[j % r.len()];
+                RecommendQuery {
+                    history: q.history.clone(),
+                    weights: q.weights.clone(),
+                }
+            })
+            .collect(),
+        k: f.k,
+        exclude_history: f.exclude_history,
+        include: f.include.clone(),
+        exclude: f.exclude.clone(),
+        sorted: f.sorted,
+        views: f.views.clone(),
     }
 }
 
@@ -83,9 +139,25 @@ enum Sent {
 }
 
 impl Client {
-    async fn call(&mut self, bodies: &Bodies, i: usize, read: bool) -> Sent {
+    /// Line i (`batch`: batch i, answer never read).
+    async fn call(&mut self, bodies: &Bodies, i: usize, read: bool, batch: bool) -> Sent {
         match (self, bodies) {
-            (Client::Http(c), Bodies::Json(b)) => {
+            (Client::Http(c), Bodies::Json(_, b)) if batch => {
+                match send(c, "/v1/recommend_batch", Some(b[i].clone())).await {
+                    Ok((StatusCode::OK, _)) => Sent::Ok(None),
+                    Ok((status, body)) => {
+                        Sent::Rejected(format!("{status} {}", String::from_utf8_lossy(&body)))
+                    }
+                    Err(_) => Sent::Broken,
+                }
+            }
+            (Client::Grpc(c), Bodies::Grpc(_, b)) if batch => {
+                match c.recommend_batch(b[i].clone()).await {
+                    Ok(_) => Sent::Ok(None),
+                    Err(s) => Sent::Rejected(s.to_string()),
+                }
+            }
+            (Client::Http(c), Bodies::Json(b, _)) => {
                 match send(c, "/v1/recommend", Some(b[i].clone())).await {
                     Ok((StatusCode::OK, body)) if read => {
                         match serde_json::from_slice::<Reply>(&body) {
@@ -100,7 +172,7 @@ impl Client {
                     Err(_) => Sent::Broken,
                 }
             }
-            (Client::Grpc(c), Bodies::Grpc(b)) => match c.recommend(b[i].clone()).await {
+            (Client::Grpc(c), Bodies::Grpc(b, _)) => match c.recommend(b[i].clone()).await {
                 Ok(r) => Sent::Ok(read.then(|| {
                     let r = r.into_inner();
                     (r.ids, r.scores)
@@ -140,7 +212,7 @@ async fn clients(opts: &Opts, n: usize) -> Result<Vec<Client>, String> {
 
 fn run() -> Result<(), String> {
     let (mut requests, mut check, mut rate) = (None, None, None);
-    let (mut grpc, mut channels) = (false, None);
+    let (mut grpc, mut channels, mut mix) = (false, None, 0f64);
     let mut addr = "127.0.0.1:8080".to_string();
     let (mut conns, mut threads, mut duration, mut start, mut budget_ms) =
         (64usize, 4usize, 10f64, 1000f64, 10f64);
@@ -160,6 +232,7 @@ fn run() -> Result<(), String> {
             "--rate" => rate = Some(value()?.parse::<f64>().map_err(|e| err(&e))?),
             "--start" => start = value()?.parse().map_err(|e| err(&e))?,
             "--budget-ms" => budget_ms = value()?.parse().map_err(|e| err(&e))?,
+            "--mix" => mix = value()?.parse().map_err(|e| err(&e))?,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -177,12 +250,20 @@ fn run() -> Result<(), String> {
     if lines.is_empty() {
         return Err(format!("{path}: no requests"));
     }
+    if !(0.0..1.0).contains(&mix) {
+        return Err(format!("--mix {mix}: a fraction in [0, 1)"));
+    }
     let conns = conns.max(1);
+    let n_batches = if mix > 0.0 { lines.len() } else { 0 };
     let bodies = Arc::new(if grpc {
         let q: Result<Vec<_>, _> = lines.iter().map(|l| proto_from_json(l)).collect();
-        Bodies::Grpc(q.map_err(|e| format!("{path}: {e}"))?)
+        let q = q.map_err(|e| format!("{path}: {e}"))?;
+        let b = (0..n_batches).map(|i| grpc_batch(&q, i)).collect();
+        Bodies::Grpc(q, b)
     } else {
-        Bodies::Json(lines)
+        let b: Result<Vec<_>, _> = (0..n_batches).map(|i| json_batch(&lines, i)).collect();
+        let b = b.map_err(|e| format!("{path}: {e}"))?;
+        Bodies::Json(lines, b)
     });
     let opts = Opts {
         addr: addr.parse().map_err(|e| format!("--addr {addr}: {e}"))?,
@@ -190,6 +271,7 @@ fn run() -> Result<(), String> {
         grpc: grpc.then(|| channels.unwrap_or(conns)),
         duration,
         budget: Duration::from_secs_f64(budget_ms / 1e3),
+        mix,
     };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(threads.max(1))
@@ -235,6 +317,16 @@ fn run() -> Result<(), String> {
                 costs[1],
                 costs[2]
             );
+            if let Some(b) = &s.batches {
+                println!(
+                    "{:>10} batches: {} calls, p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms",
+                    "",
+                    b.n,
+                    ms(b.p50),
+                    ms(b.p99),
+                    ms(b.max)
+                );
+            }
             let ok = s.p99 <= opts.budget && s.errors == 0 && s.achieved >= 0.95 * rate_now;
             if ok {
                 best = Some(s.achieved);
@@ -305,6 +397,25 @@ struct Step {
     /// The latest an idle connection's request left after its due time: the
     /// timer's ~1-2 ms; more = loadgen itself saturated (not in the latency).
     late: Duration,
+    /// `--mix`: the batch calls' latencies (the fields above: single calls').
+    batches: Option<Batches>,
+}
+
+struct Batches {
+    n: usize,
+    p50: Duration,
+    p99: Duration,
+    max: Duration,
+}
+
+/// Call i is a batch: `mix` of the calls, evenly spread.
+fn is_batch(i: u64, mix: f64) -> bool {
+    ((i + 1) as f64 * mix).floor() > (i as f64 * mix).floor()
+}
+
+/// The sorted latencies' quantile p.
+fn quantile(lat: &[Duration], p: f64) -> Duration {
+    lat[((lat.len() - 1) as f64 * p).round() as usize]
 }
 
 /// `rate` requests/s for `opts.duration` seconds over `opts.conns`
@@ -319,9 +430,10 @@ async fn step(opts: &Opts, bodies: &Arc<Bodies>, rate: f64) -> Result<Step, Stri
     let t0 = Instant::now();
     let mut tasks = tokio::task::JoinSet::new();
     for mut c in conns {
-        let (next, bodies, addr) = (next.clone(), bodies.clone(), opts.addr);
+        let (next, bodies, addr, mix) = (next.clone(), bodies.clone(), opts.addr, opts.mix);
         tasks.spawn(async move {
             let (mut lat, mut errors, mut late) = (Vec::new(), 0u64, Duration::ZERO);
+            let mut batch_lat = Vec::new();
             loop {
                 let i = next.fetch_add(1, Relaxed);
                 if i >= total {
@@ -340,7 +452,12 @@ async fn step(opts: &Opts, bodies: &Arc<Bodies>, rate: f64) -> Result<Step, Stri
                 } else {
                     due
                 };
-                match c.call(&bodies, i as usize % bodies.len(), false).await {
+                let batch = is_batch(i, mix);
+                match c
+                    .call(&bodies, i as usize % bodies.len(), false, batch)
+                    .await
+                {
+                    Sent::Ok(_) if batch => batch_lat.push(start.elapsed()),
                     Sent::Ok(_) => lat.push(start.elapsed()),
                     Sent::Rejected(_) => errors += 1,
                     Sent::Broken => {
@@ -352,13 +469,15 @@ async fn step(opts: &Opts, bodies: &Arc<Bodies>, rate: f64) -> Result<Step, Stri
                     }
                 }
             }
-            (lat, errors, late)
+            (lat, batch_lat, errors, late)
         });
     }
-    let (mut lat, mut errors, mut late) = (Vec::new(), 0, Duration::ZERO);
+    let (mut lat, mut batch_lat, mut errors, mut late) =
+        (Vec::new(), Vec::new(), 0, Duration::ZERO);
     while let Some(r) = tasks.join_next().await {
-        let (l, e, d) = r.map_err(|e| e.to_string())?;
+        let (l, b, e, d) = r.map_err(|e| e.to_string())?;
         lat.extend(l);
+        batch_lat.extend(b);
         errors += e;
         late = late.max(d);
     }
@@ -367,15 +486,22 @@ async fn step(opts: &Opts, bodies: &Arc<Bodies>, rate: f64) -> Result<Step, Stri
         return Err(format!("no request succeeded ({errors} errors)"));
     }
     lat.sort_unstable();
-    let q = |p: f64| lat[((lat.len() - 1) as f64 * p).round() as usize];
+    batch_lat.sort_unstable();
+    let q = |p: f64| quantile(&lat, p);
     Ok(Step {
-        achieved: lat.len() as f64 / wall,
+        achieved: (lat.len() + batch_lat.len()) as f64 / wall,
         p50: q(0.50),
         p95: q(0.95),
         p99: q(0.99),
         max: lat[lat.len() - 1],
         errors,
         late,
+        batches: (!batch_lat.is_empty()).then(|| Batches {
+            n: batch_lat.len(),
+            p50: quantile(&batch_lat, 0.50),
+            p99: quantile(&batch_lat, 0.99),
+            max: batch_lat[batch_lat.len() - 1],
+        }),
     })
 }
 
@@ -403,7 +529,7 @@ async fn check_responses(opts: &Opts, bodies: &Bodies, path: &str) -> Result<(),
         if i >= bodies.len() {
             return Err(format!("{path} has more lines than --requests"));
         }
-        let (ids, scores) = match c.call(bodies, i, true).await {
+        let (ids, scores) = match c.call(bodies, i, true, false).await {
             Sent::Ok(r) => r.expect("asked for the answer"),
             Sent::Rejected(e) => return Err(format!("request {i}: {e}")),
             Sent::Broken => return Err(format!("request {i}: connection closed")),
@@ -422,4 +548,15 @@ async fn check_responses(opts: &Opts, bodies: &Bodies, path: &str) -> Result<(),
         return Err(format!("{bad} of {n} responses differ"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// `--mix 0.1`: calls 9, 19, ... (10 in 100); 0 and 1 = none and all.
+    #[test]
+    fn mix_spreads_batches() {
+        let at: Vec<u64> = (0..100).filter(|&i| super::is_batch(i, 0.1)).collect();
+        assert_eq!(at, (0..10).map(|k| 10 * k + 9).collect::<Vec<_>>());
+        assert!((0..100).all(|i| !super::is_batch(i, 0.0) && super::is_batch(i, 1.0)));
+    }
 }

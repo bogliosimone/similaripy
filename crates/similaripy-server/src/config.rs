@@ -60,6 +60,8 @@ pub struct Limits {
     /// A score request with more ids is rejected (400 / INVALID_ARGUMENT),
     /// never cut: a ranker would get features for some candidates only.
     pub max_ids: usize,
+    /// A batch request with more queries is rejected (400 / INVALID_ARGUMENT).
+    pub max_batch: usize,
     /// Open connections; at the cap new ones wait in the OS backlog until one
     /// closes (keeps fds for the open ones: no EMFILE at the accept).
     pub max_connections: usize,
@@ -160,6 +162,7 @@ impl Default for Limits {
             history_policy: HistoryPolicy::Truncate,
             max_body_bytes: crate::BODY_LIMIT,
             max_ids: 10_000,
+            max_batch: 64,
             max_connections: 1024,
             max_view_body_bytes: 64 << 20,
         }
@@ -241,7 +244,7 @@ impl Config {
         Ok(())
     }
 
-    /// `max_body_bytes`, `max_ids` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
+    /// `max_body_bytes`, `max_ids`, `max_batch` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
     /// panics past 2^61); `parse` and `App::new` both call it.
     pub fn check_limits(&self) -> Result<(), String> {
         if self.limits.max_body_bytes == 0 {
@@ -252,6 +255,9 @@ impl Config {
         }
         if self.limits.max_ids == 0 {
             return Err("limits.max_ids must be >= 1".into());
+        }
+        if self.limits.max_batch == 0 {
+            return Err("limits.max_batch must be >= 1".into());
         }
         if !(1..=1_000_000).contains(&self.limits.max_connections) {
             return Err("limits.max_connections must be 1 to 1000000".into());
@@ -551,6 +557,7 @@ mod tests {
                 history_policy: HistoryPolicy::Reject,
                 max_body_bytes: 4096,
                 max_ids: 9,
+                max_batch: 10,
                 max_connections: 11,
                 max_view_body_bytes: 13,
             },
@@ -579,6 +586,7 @@ mod tests {
             ("limits.history_policy", "reject"),
             ("limits.max_body_bytes", "4096"),
             ("limits.max_ids", "9"),
+            ("limits.max_batch", "10"),
             ("limits.max_connections", "11"),
             ("limits.max_view_body_bytes", "13"),
             ("timeouts.header_read", "2.5"),

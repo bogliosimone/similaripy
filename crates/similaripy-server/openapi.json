@@ -1286,6 +1286,7 @@
               "history_policy",
               "max_body_bytes",
               "max_ids",
+              "max_batch",
               "max_connections",
               "max_view_body_bytes"
             ],
@@ -1314,7 +1315,7 @@
               },
               "max_batch": {
                 "type": "integer",
-                "description": "The most queries per batch request. Sent once the batch routes are served (absent before)."
+                "description": "The most queries per batch request."
               },
               "max_view_body_bytes": {
                 "type": "integer",

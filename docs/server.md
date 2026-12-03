@@ -149,6 +149,7 @@ and meaning: copy it and edit.
 | `limits.history_policy` | `truncate` | A longer history: `truncate` (keep the last `max_history` ids) or `reject` ([History](#history)). |
 | `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include` (about 100k ids per MiB in JSON). |
 | `limits.max_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
+| `limits.max_batch` | `64` | A batch request with more queries is rejected (400 `batch_over_max`); a batch's body is still under `limits.max_body_bytes`. |
 | `limits.max_connections` | `1024` | Open connections (1 to 1000000). At the cap, new ones wait in the OS backlog until one closes (the open ones keep their file descriptors). An idle gRPC channel keeps its slot: size it for your clients' channels plus probes. |
 | `limits.max_view_body_bytes` | `67108864` (64 MiB) | A larger view write body is rejected (413), on `views.write_addr` (about 8M ids as JSON). |
 | `timeouts.header_read` | `30` | Seconds a connection has to send a request's headers, and a request its body (JSON: 408; gRPC: `CANCELLED`, `x-error-code` `body_timeout`). Also the idle time after which an HTTP/1.1 keep-alive connection is closed. |
@@ -172,10 +173,8 @@ The JSON endpoints are also an OpenAPI 3.1 spec,
 (also in the release archive): import it into a client generator or Postman,
 or open it in [Swagger Editor](https://editor.swagger.io) to browse it.
 
-The spec also declares the batch routes `POST /v1/recommend_batch` and
-`/v1/score_batch`, served by a later 1.0 change (not served yet; gRPC
-`RecommendBatch` / `ScoreBatch` answer `UNIMPLEMENTED`). The view writes
-are on their own address, `views.write_addr`: [Writing views](#writing-views).
+The view writes are on their own address, `views.write_addr`:
+[Writing views](#writing-views).
 
 ### `POST /v1/recommend` (JSON)
 
@@ -231,6 +230,32 @@ candidates, or a view excludes), then the request's context:
 `model`, `request_id`, `views` and `history` counts, as `/v1/recommend`'s. The
 same headers and errors as `/v1/recommend`, plus `ids_over_max`.
 
+### `POST /v1/recommend_batch` and `/v1/score_batch` (JSON)
+
+Several histories in one call, as Python's `recommend_batch` /
+`score_batch`: answer `u` is the single call's answer for query `u`, the
+same ids and score bits. At most `limits.max_batch` queries (default 64,
+more = 400 `batch_over_max`); the body stays under
+`limits.max_body_bytes`.
+
+`/v1/recommend_batch`: `queries`, a list of `{"history", "weights"}`, and
+`/v1/recommend`'s other fields (`k`, `exclude_history`, `include`,
+`exclude`, `sorted`, `views`) once, shared by every query (one picture of
+the views for the whole call). `/v1/score_batch`: `queries`, a
+list of `{"history", "weights", "ids"}`, and `views` once.
+
+```bash
+curl -s 127.0.0.1:8080/v1/recommend_batch \
+  -d '{"queries": [{"history": [10, 20]}, {"history": [30], "weights": [2.0]}], "k": 3}'
+```
+
+The answer: `queries`, one answer per query in order (`ids` and `scores`,
+or `scores`, and its `history` counts), then the context once. An error in
+any query fails the whole call, and its message names the query
+(`queries[1]: len(weights) = 2 != len(history) = 1`). A batch runs on one
+server thread, query after query: to spread one big batch over the cores,
+split it into several calls.
+
 ### Errors
 
 Errors of the JSON endpoints are JSON, with the request id in the body and
@@ -248,6 +273,7 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 | 400 | `bad_json` | Not valid JSON, an unknown or missing field, a wrong type |
 | 400 | `k_over_max` | `k` > `limits.max_k` |
 | 400 | `ids_over_max` | More score `ids` than `limits.max_ids` |
+| 400 | `batch_over_max` | More batch `queries` than `limits.max_batch` |
 | 400 | `history_over_max` | A history over `max_history` with `history_policy = reject` |
 | 400 | `unknown_view` | A name in `views` with no such view, or a view that failed to load (the message has its error) |
 | 400 | `too_many_views` | More than 8 names in `views` |
@@ -276,7 +302,8 @@ The write address (`views.write_addr`, [Writing views](#writing-views)) adds:
 
 ### gRPC
 
-`similaripy.v1.Recommender/Recommend` and `/Score` on the same port (HTTP/2
+`similaripy.v1.Recommender/Recommend`, `/Score`, `/RecommendBatch` and
+`/ScoreBatch` on the same port (HTTP/2
 without TLS), defined in
 [`recommender.proto`](https://github.com/bogliosimone/similaripy/blob/master/crates/similaripy-server/proto/similaripy/v1/recommender.proto)
 (also in the release archive). Same fields, defaults, limits and answers as
@@ -672,7 +699,7 @@ at least one of its files does.
 |--------|---------|
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
 | `threads`, `block_size`, `items`, `active_items` | Gauges: the setup |
-| `requests_total{thread}` | Requests computed, per thread |
+| `requests_total{thread}` | Requests computed, per thread (a batch: each query) |
 | `bad_requests_total` | Requests rejected before compute (JSON body: parse, unreadable, 408, 413; `k`, score `ids`, history, views, weights of a cut history) |
 | `errors_total` | Requests the model rejected (weights) |
 | `truncated_total` | Histories cut to `max_history` |
@@ -682,7 +709,7 @@ at least one of its files does.
 | `view_reload_errors_total{view}` | Changes to a view's file that failed to read (it kept its previous state, or isn't served if it had none) |
 | `view_last_reload_timestamp_seconds` | Unix time of the last check that changed a view, 0 = none since start: alert when it gets older than your update period |
 | `view_allowed{view}`, `view_version{view}`, `view_modified_microseconds{view}` | Gauges per served view: the items it lets through, and its state (`version`, `modified` as Unix microseconds: exact, compare it to the writer's) |
-| `compute_seconds{endpoint, proto}` | Histogram: the model's compute, per endpoint (`recommend`, `score`) and format (`json`, `grpc`) |
+| `compute_seconds{endpoint, proto}` | Histogram: the model's compute, per endpoint (`recommend`, `score`, `recommend_batch`, `score_batch`: a batch's queries' sum) and format (`json`, `grpc`) |
 | `request_seconds{endpoint, proto}` | Histogram: the handler (JSON: parse + compute + serialize) |
 
 Plus the standard `process_cpu_seconds_total`, `process_start_time_seconds`

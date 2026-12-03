@@ -27,6 +27,7 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --limits.history_policy P   truncate (keep the last max_history ids) | reject; default truncate
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
   --limits.max_ids N          reject a score request with more ids; default 10000
+  --limits.max_batch N        reject a batch request with more queries; default 64
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
   --limits.max_view_body_bytes N  reject a larger view write body (413); default 67108864 (64 MiB)
   --views.path DIR|URL        the views store: a folder of NAME.view files or s3://BUCKET/PREFIX
