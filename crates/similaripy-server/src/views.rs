@@ -156,6 +156,11 @@ pub struct Reader {
 }
 
 impl Reader {
+    /// Names past `max_views` at the last check.
+    pub fn past_max(&self) -> usize {
+        self.skipped.len()
+    }
+
     /// Every file read again at the next check (a new table: a swap).
     /// Returns what was held: `remember` it back if the swap fails.
     pub fn forget(&mut self) -> BTreeMap<String, (u64, Bytes, bool)> {
@@ -215,9 +220,15 @@ pub async fn check(
         now.insert(name.to_string(), o);
     }
     r.bad = bad;
-    // The first `max_views` names, in name order; the rest listed with an error.
+    // At most `max_views`: the names listed here keep their place (a file
+    // added past the limit never pushes out a served view), new ones take
+    // the free places in name order; the rest listed with an error. At
+    // start (nothing listed) more is a start error (`App::new`).
     let max = cfg.max_views;
-    let past: Vec<String> = now.keys().skip(max).cloned().collect();
+    let placed = |n: &String| sides.contains_key(n) && !r.skipped.contains(n);
+    let (mut ranked, new): (Vec<String>, Vec<String>) = now.keys().cloned().partition(placed);
+    ranked.extend(new);
+    let past = ranked.split_off(max.min(ranked.len()));
     for name in &past {
         now.remove(name);
         let side = sides
@@ -574,7 +585,9 @@ pub async fn put_view(
         .map(counts);
     }
     if !sides.contains_key(name) && sides.len() >= cfg.max_views {
-        return Err(past_max(name, cfg.max_views));
+        let max = cfg.max_views;
+        let e = format!("view {name:?}: a new name past views.max_views = {max}");
+        return Err(Fail(Code::ViewsOverMax, e));
     }
     let held = table.load().get(name).map(|v| v.record(name).version);
     let Some(version) = old.map(|f| f.version).max(held).unwrap_or(0).checked_add(1) else {
@@ -592,10 +605,15 @@ pub async fn put_view(
         .map(counts)
 }
 
-/// A name the check skips (past `views.max_views`, by name order): a write
-/// would be served here, then dropped by the next check.
+/// A name the check skips (past `views.max_views`): a write
+/// would be served here, then dropped by the next check. After a `DELETE`
+/// frees a slot, the next check serves it (its file is there): the message
+/// says so.
 fn past_max(name: &str, max: usize) -> Fail {
-    let e = format!("view {name:?} is past views.max_views = {max}: not served");
+    let e = format!(
+        "view {name:?} was past views.max_views = {max} at the last check: not served; if a \
+         delete freed a slot since, the next check serves it (retry after views.reload_interval)"
+    );
     Fail(Code::ViewsOverMax, e)
 }
 
