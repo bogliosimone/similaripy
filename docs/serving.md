@@ -221,7 +221,8 @@ the ids (`get_view(name)` returns the ids and the kind):
 
 `update_view` with nothing to change, and `set_view` with the kind and ids the
 view already has, change nothing and keep the `version`.
-`model.set_view(name, **model.get_view(name))` copies a view.
+`model.set_view(name, **model.get_view(name))` copies a view within the same
+model (not to a new model: see [Saving and loading](#saving-and-loading)).
 
 ### Recomputing S anyway: fewer neighbours lost
 
@@ -243,6 +244,16 @@ doubt, it is right in either orientation.
 
 `save_model(path)` writes a directory; `SparseKNN.load_model(path)` reads it back
 and checks it before use. The views are not saved: set them after `load_model`.
+
+**A new model: set its views from your source**, not from the old model's
+views. `get_view` returns only the ids the old model knows, so the ids it
+lacked would be lost, e.g. an item blocked before it entered the model:
+
+```python
+new = SparseKNN.load_model("models/v4")
+new.set_view("blocked", read_blocked_ids(), kind="exclude")   # yours: the block list as your source has it
+# not: new.set_view("blocked", **old.get_view("blocked"))     # drops the ids the old model didn't know
+```
 
 | Option | Description |
 |--------|-------------|
