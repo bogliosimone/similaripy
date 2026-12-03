@@ -332,6 +332,11 @@ impl App {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
+            if !cfg.views.write_addr.is_empty() {
+                for line in rt.block_on(views::ready_to_write(store))? {
+                    eprintln!("similaripy-server: {line}");
+                }
+            }
             let threads = cfg.server.threads;
             let check = views::check(store, &cfg.views, &table, &mut sides, &mut reader, threads);
             // The views themselves: `describe_views`, after the config.

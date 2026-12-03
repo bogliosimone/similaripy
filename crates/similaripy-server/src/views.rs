@@ -40,6 +40,8 @@ pub struct Store {
     inner: Arc<dyn ObjectStore>,
     /// S3: a change is seen in the listing (size + ETag), not by reading.
     by_listing: bool,
+    /// A folder's path (None: S3).
+    dir: Option<std::path::PathBuf>,
 }
 
 /// The store at `path`: `s3://BUCKET[/PREFIX]` (credentials, region and an
@@ -61,15 +63,21 @@ pub fn open(path: &Path) -> Result<Store, String> {
         return Ok(Store {
             inner,
             by_listing: true,
+            dir: None,
         });
     }
     if !path.is_dir() {
         return Err(fail(&"not a readable folder"));
     }
-    let fs = LocalFileSystem::new_with_prefix(path).map_err(|e| fail(&e))?;
+    // A writer's puts are durable when they return: the file and the
+    // folder synced (deletes: `delete_view` syncs the folder).
+    let fs = LocalFileSystem::new_with_prefix(path)
+        .map_err(|e| fail(&e))?
+        .with_fsync(true);
     Ok(Store {
         inner: Arc::new(fs),
         by_listing: false,
+        dir: Some(path.to_path_buf()),
     })
 }
 
@@ -671,9 +679,54 @@ pub async fn delete_view(
             }
         },
     }
+    // The removal durable (object_store syncs puts only); it happened
+    // either way: logged, not an error.
+    if let Some(dir) = &store.dir
+        && let Err(e) = sync_dir(dir)
+    {
+        eprintln!("similaripy-server: view {name:?}: deleted, folder sync failed: {e}");
+    }
     let _ = table.delete(name);
     sides.remove(name);
     r.held.remove(name);
     r.missing.remove(name);
     Ok(())
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// A writer's start: the store must take a write (a probe file put and
+/// removed: a read-only mount or credentials without write access fail the
+/// start, not the first write), and a folder loses the staging files of
+/// puts cut short by a crash (`NAME.view#N`, never listed as views). The
+/// log lines.
+pub async fn ready_to_write(store: &Store) -> Result<Vec<String>, String> {
+    let fail = |e: &dyn std::fmt::Display| format!("views.path: not writable: {e}");
+    let probe = object_store::path::Path::from(".similaripy-write-probe");
+    let put = store.inner.put(&probe, PutPayload::from_static(b"probe\n"));
+    put.await.map_err(|e| fail(&e))?;
+    store.inner.delete(&probe).await.map_err(|e| fail(&e))?;
+    let mut lines = vec![];
+    if let Some(dir) = &store.dir {
+        for e in std::fs::read_dir(dir).map_err(|e| fail(&e))?.flatten() {
+            let file = e.file_name();
+            let Some((view, n)) = file.to_str().and_then(|f| f.rsplit_once('#')) else {
+                continue;
+            };
+            let staging =
+                view.ends_with(SUFFIX) && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+            if staging && std::fs::remove_file(e.path()).is_ok() {
+                lines.push(format!("{view}#{n}: a write cut short: removed"));
+            }
+        }
+    }
+    Ok(lines)
 }

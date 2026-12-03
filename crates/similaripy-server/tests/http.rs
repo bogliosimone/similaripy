@@ -1719,6 +1719,22 @@ fn write_address_reads_and_token() {
     no_store.views.path = Default::default();
     let e = App::new(model(), no_store).err().unwrap();
     assert!(e.contains("views.write_addr needs views.path"), "{e}");
+    // A writer's start: a put cut short (its staging file) is removed; the
+    // probe leaves nothing; a store that takes no write is a start error.
+    d.write("even.view#3", "similaripy-view 1\n");
+    d.write("notes.md#2", "kept");
+    drop(App::new(model(), cfg.clone()).unwrap());
+    assert!(!d.path("even.view#3").exists() && d.path("notes.md#2").exists());
+    assert!(!d.path(".similaripy-write-probe").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        let e = App::new(model(), cfg.clone()).err();
+        mode(0o700).unwrap();
+        assert!(e.unwrap().contains("not writable"));
+    }
     let empty = App::new(model(), cfg.clone())
         .unwrap()
         .views_token(Some(vec![]));
