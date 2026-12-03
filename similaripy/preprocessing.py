@@ -109,7 +109,7 @@ def interactions_to_urm(
             whose value is 0 in float32 not stored.
         user_ids: int64, sorted: `user_ids[u]` is your id of row `u`.
         item_ids: int64, sorted: `item_ids[j]` is your id of column `j`;
-            pass it to `SparseKNN(S, item_ids=item_ids)`.
+            pass it to `SparseKNN(S, ids=item_ids)`.
 
     Raises:
         TypeError: on non-integer ids, non-numeric values or timestamps

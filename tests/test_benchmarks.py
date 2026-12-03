@@ -244,19 +244,19 @@ def test_serve_item_order(run, monkeypatch):
     monkeypatch.setattr(compat, "SparseKNN", lambda S, **kw: seen.append(kw) or real(S, **kw))
     args = ("serve", "--mode", "block", "--block-threads", "1", "--model-k", "20", "--k", "10", "--rounds", "1")
     assert run(*args, "--item-order", "original")["info"]["item_order"] == "original"
-    assert seen == [{"item_order": "original"}, {"item_order": "original", "block_size": None}]
+    assert seen == [{"layout": "original"}, {"layout": "original", "block_size": None}]
     # SIMILARIPY_BENCH_ITEM_ORDER = the default when the flag is unset (one wheel, two sides); the flag wins
     monkeypatch.setenv("SIMILARIPY_BENCH_ITEM_ORDER", "popularity")
     seen.clear()
     assert run(*args)["info"]["item_order"] == "popularity"
     assert run(*args, "--item-order", "original")["info"]["item_order"] == "original"
-    assert [kw["item_order"] for kw in seen] == ["popularity"] * 2 + ["original"] * 2
+    assert [kw["layout"] for kw in seen] == ["popularity"] * 2 + ["original"] * 2
     monkeypatch.delenv("SIMILARIPY_BENCH_ITEM_ORDER")
     # --candidates N trims every model to the N most popular items
     seen.clear()
     rep = run(*args, "--candidates", "50")
     assert rep["info"]["candidates"] == 50 and rep["info"]["n_active"] <= 50
-    assert [kw["candidate_items"].size for kw in seen] == [50, 50]
+    assert [kw["candidate_ids"].size for kw in seen] == [50, 50]
     assert run(*args)["info"]["item_order"] is None
 
 
@@ -277,10 +277,10 @@ def test_serve_load(run, monkeypatch):
     # saved: W1; 'auto' passes nothing), recorded
     import compat
 
-    seen, real = [], compat.SparseKNN.load.__func__
+    seen, real = [], compat.SparseKNN.load_model.__func__
     monkeypatch.setattr(
         compat.SparseKNN,
-        "load",
+        "load_model",
         classmethod(lambda cls, p, mmap, **kw: seen.append((mmap, kw)) or real(cls, p, mmap=mmap, **kw)),
     )
     args = ("serve", "--mode", "latency", "concurrent", "--caps", "10", "--requests", "20", "--model-k", "20")

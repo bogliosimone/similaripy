@@ -80,8 +80,8 @@ def _forked(fn):
 def test_mmap_model_then_fork(tmp_path):
     # gunicorn --preload: the parent loads (mmap) and serves; the forked child
     # serves from the same mapping, single and batch
-    SparseKNN(sim.cosine(_m().T, k=10)).save(tmp_path / "m")
-    model = SparseKNN.load(tmp_path / "m")
+    SparseKNN(sim.cosine(_m().T, k=10)).save_model(tmp_path / "m")
+    model = SparseKNN.load_model(tmp_path / "m")
     ids, scores = model.recommend_batch(HIST)
     one = model.recommend(HIST[0])
 

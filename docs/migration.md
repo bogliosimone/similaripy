@@ -139,8 +139,10 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
     - New: `similaripy.normalization.binarize(X)`, the `binary=True` of the similarities as a
       separate step.
     - New: `similaripy.serving.SparseKNN`, an online engine over a similarity
-      matrix (save / load with mmap, include / exclude rules, a cache-friendly
-      `item_order`): see [Serving](serving.md).
+      matrix: `recommend` / `score` and their batch forms, named views changed
+      while it serves (`set_view`, `views=[...]`), `save_model` /
+      `load_model` with mmap, a cache-friendly `layout`: see
+      [Serving](serving.md).
     - `num_threads=0` (the default) runs on one shared pool: concurrent calls
       queue on it instead of oversubscribing the cores as OpenMP did.
       `num_threads=n` uses a pool cached per calling thread, so concurrent

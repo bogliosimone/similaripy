@@ -81,8 +81,8 @@ def test_matches_dense_reference(signed, external, n):
     if external:  # random ids plus the int64 edge keys as real items
         ext = rng.choice(10**12, size=n, replace=False).astype(np.int64)
         ext[1:4] = [np.iinfo(np.int64).min, np.iinfo(np.int64).max, -1]
-    rec = SparseKNN(S, item_ids=ext if external else None)
-    assert np.array_equal(rec.item_ids, ext)  # item 0 (no similarities) still listed
+    rec = SparseKNN(S, ids=ext if external else None)
+    assert np.array_equal(rec.ids, ext)  # item 0 (no similarities) still listed
     unknown = -5 if external else n + 3
     for trial in range(30):
         hist = rng.choice(ext, size=rng.integers(0, 8))
@@ -101,7 +101,7 @@ def test_matches_dense_reference(signed, external, n):
             unsorted = rec.recommend(hist, weights=weights, include=include, sorted=False, **opts)
             assert sorted(zip(unsorted[0], unsorted[1].view(np.int32))) == sorted(zip(got[0], got[1].view(np.int32)))
             if include is not None:  # trimmed S == a view == the per-call include (small integers under the head: bits)
-                trimmed = SparseKNN(S, item_ids=ext if external else None, candidate_items=include)
+                trimmed = SparseKNN(S, ids=ext if external else None, candidate_ids=include)
                 assert _same(trimmed.recommend(hist, weights=weights, **opts), got)
                 rec.set_view("inc", include, kind="include")
                 assert _same(rec.recommend(hist, weights=weights, views=["inc"], **opts), got)
@@ -141,11 +141,11 @@ def test_defaults_match_the_core():
         assert got == _core.REQUEST_DEFAULTS, f.__name__
 
 
-def test_item_ids_property():
+def test_ids_property():
     S = _S(20, False, seed=2)
-    assert np.array_equal(SparseKNN(S).item_ids, np.arange(20))
-    rec = SparseKNN(S, item_ids=np.arange(100, 120))
-    ids = rec.item_ids
+    assert np.array_equal(SparseKNN(S).ids, np.arange(20))
+    rec = SparseKNN(S, ids=np.arange(100, 120))
+    ids = rec.ids
     assert np.array_equal(ids, np.arange(100, 120)) and ids.dtype == np.int64
     with pytest.raises(ValueError):
         ids[0] = 5  # read-only
@@ -153,7 +153,7 @@ def test_item_ids_property():
 
 def test_unknown_ids_are_ignored():
     # 100 has no similarities (dropped internally), 7 is no item: both ignored, never an error
-    rec = SparseKNN(_S(20, False, seed=2), item_ids=np.arange(100, 120))
+    rec = SparseKNN(_S(20, False, seed=2), ids=np.arange(100, 120))
     # (in a history, an exclude and a view: test_matches_dense_reference)
     assert _same(rec.recommend([105], include=[7, 100], k=3), rec.recommend([105], include=[], k=3))
     assert rec.recommend([105], include=[], k=3)[0].size == 0
@@ -179,8 +179,8 @@ def test_batch_matches_single_bits(block):
     rng = np.random.default_rng(4)
     S = sp.random_array((300, 300), density=0.05, rng=rng, format="csr")
     ext = rng.choice(10**9, size=300, replace=False)
-    rec = SparseKNN(S, item_ids=ext, block_size=block)
-    one_block = SparseKNN(S, item_ids=ext, block_size=None)
+    rec = SparseKNN(S, ids=ext, block_size=block)
+    one_block = SparseKNN(S, ids=ext, block_size=None)
     users = 50
     hists = [rng.choice(ext, size=rng.integers(0, 15)) for _ in range(users)]
     hists[3] = np.r_[hists[3], -7]  # an unknown id
@@ -220,7 +220,7 @@ def test_batch_from_a_user_item_matrix():
     URM = sp.random_array((40, 60), density=0.1, rng=rng, format="csr")
     S = sim.cosine(URM.T, k=20)
     item_ids = rng.choice(10**6, size=60, replace=False)
-    rec = SparseKNN(S, item_ids=item_ids)
+    rec = SparseKNN(S, ids=item_ids)
     histories = np.split(item_ids[URM.indices], URM.indptr[1:-1])
     weights = np.split(URM.data, URM.indptr[1:-1])
     ids, scores = rec.recommend_batch(histories, weights=weights, k=5)
@@ -257,8 +257,8 @@ def test_views_by_name_and_per_call():
     # a change is seen by the next call
     rec.update_view("blocked", add=[14], remove=[12])
     assert top(views=["country", "blocked", "package"]) == [i for i in full if 10 <= i < 30 and i % 2 == 0 and i != 14]
-    # candidate_items trims for good: a view can't widen past it
-    trimmed = SparseKNN(S, candidate_items=a)
+    # candidate_ids trims for good: a view can't widen past it
+    trimmed = SparseKNN(S, candidate_ids=a)
     trimmed.set_view("all", range(60), kind="include")
     assert set(trimmed.recommend(hist, k=60, exclude_history=False, views=["all"])[0]) <= set(a)
     # only unknown ids: an include view lets nothing through, an exclude view everything
@@ -331,7 +331,7 @@ def _micros(modified):
 
 def test_view_changes_records_and_versions():
     ext = np.arange(100, 130)
-    rec = SparseKNN(_S(30, False, seed=3), item_ids=ext)  # 100: dropped; 128, 129: no column
+    rec = SparseKNN(_S(30, False, seed=3), ids=ext)  # 100: dropped; 128, 129: no column
     assert rec.list_views() == []
     r1 = rec.set_view("stock", [101, 102, 102, 5], kind="include")
     assert {k: r1[k] for k in ("name", "kind", "version", "known", "allowed", "given", "unknown")} == {
@@ -422,19 +422,19 @@ def test_block_size_validation():
             SparseKNN(S, block_size=bad)
 
 
-def test_item_order_validation():
+def test_layout_validation():
     S = _S(10, False, seed=1)
     for ok in ("auto", "clustered", "popularity", "original"):
-        SparseKNN(S, item_order=ok)
+        SparseKNN(S, layout=ok)
     for bad in ("fast", "Auto", None, 1):
-        with pytest.raises((ValueError, TypeError), match="item_order"):
-            SparseKNN(S, item_order=bad)
+        with pytest.raises((ValueError, TypeError), match="layout"):
+            SparseKNN(S, layout=bad)
 
 
-def test_item_orders_same_scores_ties_by_internal_order(tmp_path):
+def test_layouts_same_scores_ties_by_internal_order(tmp_path):
     """Past the clustered head (16384 items): every order gives the same
     scores; ties go to the lower internal id (the documented tie rule). A
-    trimmed model (`candidate_items`) is ordered after the trim: its
+    trimmed model (`candidate_ids`) is ordered after the trim: its
     candidates with a column take the first internal ids (`n_active`), and it
     answers as the full S with the candidates as include (D116). A clustered
     tail survives pickle and save/load and doesn't depend on the threads."""
@@ -448,12 +448,12 @@ def test_item_orders_same_scores_ties_by_internal_order(tmp_path):
     layout = {}
     for order in ("auto", "clustered", "popularity", "original"):
         for trim in (False, True):
-            opts = {"item_order": order, "candidate_items": cand if trim else None}
+            opts = {"layout": order, "candidate_ids": cand if trim else None}
             rec = SparseKNN(S, **opts)
             new_to_old = rec._model.parts()[3]
             if order == "clustered":
-                rec.save(tmp_path / str(trim))
-                for back in (pickle.loads(pickle.dumps(rec)), SparseKNN.load(tmp_path / str(trim))):
+                rec.save_model(tmp_path / str(trim))
+                for back in (pickle.loads(pickle.dumps(rec)), SparseKNN.load_model(tmp_path / str(trim))):
                     _same_parts(rec, back)
                 assert np.array_equal(SparseKNN(S, **opts, num_threads=1)._model.parts()[3], new_to_old)
             if trim:
@@ -486,12 +486,12 @@ def test_pickle_round_trip_keeps_layout_and_views():
     rng = np.random.default_rng(5)
     S = _S(80, True, seed=5)
     ext = rng.choice(10**9, size=80, replace=False)
-    rec = SparseKNN(S, item_ids=ext, candidate_items=ext[5:70], block_size=None)
+    rec = SparseKNN(S, ids=ext, candidate_ids=ext[5:70], block_size=None)
     rec.set_view("stock", ext[10:60], kind="include")
     rec.update_view("stock", remove=ext[[10, 11]])
     rec.set_view("blocked", ext[[20, 21, 75]], kind="exclude")
     back = pickle.loads(pickle.dumps(rec))
-    assert np.array_equal(back.item_ids, ext) and back._model.parts()[-2] is None  # block size as given
+    assert np.array_equal(back.ids, ext) and back._model.parts()[-2] is None  # block size as given
     assert back.list_views() == rec.list_views()  # versions and modified kept
     for _ in range(20):
         hist = rng.choice(ext, size=6)
@@ -529,7 +529,7 @@ def test_pickled_views_are_checked():
 
 def test_pickle_from_another_version_is_refused():
     func, (cls, fmt, *parts) = SparseKNN(_S(10, False, seed=1)).__reduce__()
-    assert func(cls, fmt, *parts).item_ids.size == 10
+    assert func(cls, fmt, *parts).ids.size == 10
     for other in (fmt + 1, parts[0]):  # a newer tag; an untagged tuple (indptr first)
         with pytest.raises(ValueError, match="another similaripy version"):
             func(cls, other, *parts)
@@ -540,11 +540,11 @@ def test_rejects_bad_input():
     with pytest.raises(ValueError, match="square"):
         SparseKNN(sp.random_array((3, 4), density=0.5, format="csr"))
     with pytest.raises(ValueError, match="unique"):
-        SparseKNN(S, item_ids=np.zeros(10, dtype=np.int64))
+        SparseKNN(S, ids=np.zeros(10, dtype=np.int64))
     with pytest.raises(ValueError, match="one id per item"):
-        SparseKNN(S, item_ids=np.arange(3))
+        SparseKNN(S, ids=np.arange(3))
     with pytest.raises(TypeError, match="integer ids"):
-        SparseKNN(S, item_ids=np.arange(10.0))
+        SparseKNN(S, ids=np.arange(10.0))
     rec = SparseKNN(S)
     with pytest.raises(TypeError, match="integer ids"):
         rec.recommend([1.9])
@@ -596,7 +596,7 @@ def test_score_dense_reference_recommend_bits_and_masks(external, block):
     S = _S(n, True, seed=21)
     rng = np.random.default_rng(2)
     ext = rng.choice(10**9, size=n, replace=False) if external else np.arange(n)
-    rec = SparseKNN(S, item_ids=ext if external else None, block_size=block)
+    rec = SparseKNN(S, ids=ext if external else None, block_size=block)
     D = S.toarray()
     pos = {e: i for i, e in enumerate(ext)}
     unknown = -5 if external else n + 3
@@ -617,7 +617,7 @@ def test_score_dense_reference_recommend_bits_and_masks(external, block):
         a = rng.choice(ext, size=n // 2, replace=False)
         rec.set_view("inc", a, kind="include")
         rec.set_view("exc", np.setdiff1d(ext, a), kind="exclude")
-        trimmed = SparseKNN(S, item_ids=ext if external else None, candidate_items=a)
+        trimmed = SparseKNN(S, ids=ext if external else None, candidate_ids=a)
         for got in (
             rec.score(hist, items, weights=w, views=["inc"]),
             rec.score(hist, items, weights=w, views=["exc"]),
@@ -632,7 +632,7 @@ def test_score_batch_matches_single_bits():
     rng = np.random.default_rng(8)
     S = sp.random_array((300, 300), density=0.05, rng=rng, format="csr")
     ext = rng.choice(10**9, size=300, replace=False)
-    rec = SparseKNN(S, item_ids=ext, block_size=7)
+    rec = SparseKNN(S, ids=ext, block_size=7)
     rec.set_view("v", ext[:30], kind="exclude")
     users = 40
     hists = [rng.choice(ext, size=rng.integers(0, 15)) for _ in range(users)]
@@ -649,7 +649,7 @@ def test_score_batch_matches_single_bits():
 
 def test_score_rejects_bad_input():
     rec = SparseKNN(_S(10, False, seed=1))
-    with pytest.raises(TypeError, match="items must be integer ids"):
+    with pytest.raises(TypeError, match="ids must be integer ids"):
         rec.score([5], [1.5])
     with pytest.raises(ValueError, match="len"):
         rec.score([5, 6], [1], weights=[1.0])
@@ -657,9 +657,9 @@ def test_score_rejects_bad_input():
         rec.score([5], [1], weights=[np.nan])
     with pytest.raises(TypeError):
         rec.score([5], [1], [1.0])  # weights: by name
-    with pytest.raises(ValueError, match="items must have one entry per user"):
+    with pytest.raises(ValueError, match="ids must have one entry per user"):
         rec.score_batch([[5], [6]], [[1]])
-    with pytest.raises(TypeError, match=r"items\[1\] is None"):
+    with pytest.raises(TypeError, match=r"ids\[1\] is None"):
         rec.score_batch([[5], [6]], [[1], None])
     with pytest.raises(ValueError, match=r"len\(weights\) != len\(history\) for user 0"):
         rec.score_batch([[5, 6]], [[1]], weights=[[1.0]])
@@ -720,8 +720,8 @@ def test_concurrent_calls_identical(tmp_path, mapped):
     incs = [None if i % 2 else rng.choice(500, size=200) for i in range(64)]
     want = [rec.recommend(h, k=10, include=i) for h, i in zip(hists, incs)]
     if mapped:
-        rec.save(tmp_path / "m")
-        rec = SparseKNN.load(tmp_path / "m")
+        rec.save_model(tmp_path / "m")
+        rec = SparseKNN.load_model(tmp_path / "m")
     with ThreadPoolExecutor(8) as ex:
         got = list(ex.map(lambda hi: rec.recommend(hi[0], k=10, include=hi[1]), list(zip(hists, incs)) * 4))
     for g, w in zip(got, want * 4):
@@ -731,20 +731,20 @@ def test_concurrent_calls_identical(tmp_path, mapped):
 def test_empty_models():
     for S in (sp.csr_array((0, 0)), sp.csr_array((5, 5))):
         rec = SparseKNN(S)
-        assert rec.item_ids.size == S.shape[0]
+        assert rec.ids.size == S.shape[0]
         assert rec.recommend([0, 1], k=3)[0].size == 0
         ids, scores = rec.recommend_batch([[0], []])
         assert [a.size for a in ids] == [0, 0] and [a.size for a in scores] == [0, 0]
         assert rec.recommend_batch([]) == ([], [])
-        assert pickle.loads(pickle.dumps(rec)).item_ids.size == S.shape[0]
-    rec = SparseKNN(_S(20, False, seed=6), candidate_items=[])
+        assert pickle.loads(pickle.dumps(rec)).ids.size == S.shape[0]
+    rec = SparseKNN(_S(20, False, seed=6), candidate_ids=[])
     assert rec.recommend([5, 6, 7], k=5)[0].size == 0
 
 
 def test_zero_as_a_real_external_id():
     S = _S(10, False, seed=8)
     ext = np.arange(10) * 7 - 14  # item 2 has id 0
-    rec = SparseKNN(S, item_ids=ext)
+    rec = SparseKNN(S, ids=ext)
     D = S.toarray()
     hist = [ext[j] for j in range(10) if D[j].any()][:3]
     want = _reference(S, ext, hist, None, 10, True)
@@ -763,7 +763,7 @@ def test_reuse_after_an_error():
 def test_boundary_types():
     S = _S(10, False, seed=1)
     with pytest.raises(ValueError, match="fit in int64"):
-        SparseKNN(S, item_ids=np.array([2**63] + list(range(9)), dtype=np.uint64))
+        SparseKNN(S, ids=np.array([2**63] + list(range(9)), dtype=np.uint64))
     rec = SparseKNN(S)
     with pytest.raises(ValueError, match="fit in int64"):
         rec.recommend([2**63])
@@ -786,19 +786,19 @@ def test_save_load_round_trip(tmp_path, mmap, block_size):
     S = _S(80, True, seed=11) @ sp.diags_array(keep)  # items 3-5: no column
     S = sp.diags_array(np.r_[np.ones(5), 0, np.ones(74)]) @ S  # item 5: no row either (dropped)
     ext = rng.choice(10**12, size=80, replace=False)
-    rec = SparseKNN(S, item_ids=ext, candidate_items=ext[2:75], block_size=block_size)
+    rec = SparseKNN(S, ids=ext, candidate_ids=ext[2:75], block_size=block_size)
     rec.set_view("v", ext[5:60], kind="include")  # views aren't saved
-    rec.save(tmp_path / "m")
-    back = SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=block_size)
+    rec.save_model(tmp_path / "m")
+    back = SparseKNN.load_model(tmp_path / "m", mmap=mmap, block_size=block_size)
     assert back.list_views() == []
     rec.delete_view("v")
     _same_parts(rec, back)
     assert back._model.parts()[-2] == block_size
     # The block size is a runtime setting, not saved (W1): `load` takes its own.
-    assert SparseKNN.load(tmp_path / "m", mmap=mmap)._model.parts()[-2] == "auto"
-    assert SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=3)._model.parts()[-2] == 3
+    assert SparseKNN.load_model(tmp_path / "m", mmap=mmap)._model.parts()[-2] == "auto"
+    assert SparseKNN.load_model(tmp_path / "m", mmap=mmap, block_size=3)._model.parts()[-2] == 3
     with pytest.raises(ValueError, match="block_size"):
-        SparseKNN.load(tmp_path / "m", mmap=mmap, block_size=0)
+        SparseKNN.load_model(tmp_path / "m", mmap=mmap, block_size=0)
     for _ in range(20):
         hist = rng.choice(ext, size=8)
         a, b = rec.recommend(hist, k=15), back.recommend(hist, k=15)
@@ -806,7 +806,7 @@ def test_save_load_round_trip(tmp_path, mmap, block_size):
     hists = [rng.choice(ext, size=8) for _ in range(6)]
     got, want = back.recommend_batch(hists, k=5), rec.recommend_batch(hists, k=5)
     assert all(_same((gi, gs), (wi, ws)) for gi, gs, wi, ws in zip(*got, *want))
-    assert np.array_equal(back.item_ids, ext)
+    assert np.array_equal(back.ids, ext)
     # plain .npy + JSON: inspectable without similaripy
     meta = json.loads((tmp_path / "m" / "meta.json").read_text())
     assert meta["format"] == 1 and meta["n_cols"] == 80
@@ -831,31 +831,31 @@ def test_load_files_written_by_numpy(tmp_path):
     """Headers as numpy writes them (padding for growth): load reads them."""
     S = _S(30, False, seed=12)
     rec = SparseKNN(S)
-    rec.save(tmp_path / "m")
+    rec.save_model(tmp_path / "m")
     for f in (tmp_path / "m").glob("*.npy"):
         np.save(f, np.load(f))
-    back = SparseKNN.load(tmp_path / "m")
+    back = SparseKNN.load_model(tmp_path / "m")
     assert np.array_equal(back.recommend([1, 2, 3])[0], rec.recommend([1, 2, 3])[0])
 
 
 def test_save_only_into_a_new_or_empty_directory(tmp_path):
     a, b = SparseKNN(_S(20, False, seed=1)), SparseKNN(_S(20, False, seed=2))
-    a.save(tmp_path / "m")
-    mapped = SparseKNN.load(tmp_path / "m")
+    a.save_model(tmp_path / "m")
+    mapped = SparseKNN.load_model(tmp_path / "m")
     want = mapped.recommend([1, 2], k=5)
     with pytest.raises(FileExistsError, match="new directory"):
-        b.save(tmp_path / "m")  # a saved model is never replaced
+        b.save_model(tmp_path / "m")  # a saved model is never replaced
     assert _same(mapped.recommend([1, 2], k=5), want)
-    assert _same(SparseKNN.load(tmp_path / "m").recommend([1, 2], k=5), want)
+    assert _same(SparseKNN.load_model(tmp_path / "m").recommend([1, 2], k=5), want)
     (tmp_path / "other").mkdir()
     (tmp_path / "other" / "keep.txt").write_text("x")
     with pytest.raises(FileExistsError, match="new directory"):
-        a.save(tmp_path / "other")
+        a.save_model(tmp_path / "other")
     assert sorted(p.name for p in (tmp_path / "other").iterdir()) == ["keep.txt"]
     (tmp_path / "empty").mkdir()
-    a.save(tmp_path / "empty")  # an empty directory is fine
-    a.save(tmp_path / "new" / "v1")  # parents are created
-    assert _same(SparseKNN.load(tmp_path / "new" / "v1").recommend([1, 2], k=5), want)
+    a.save_model(tmp_path / "empty")  # an empty directory is fine
+    a.save_model(tmp_path / "new" / "v1")  # parents are created
+    assert _same(SparseKNN.load_model(tmp_path / "new" / "v1").recommend([1, 2], k=5), want)
 
 
 def test_concurrent_saves_to_one_path_keep_one_model(tmp_path):
@@ -865,13 +865,13 @@ def test_concurrent_saves_to_one_path_keep_one_model(tmp_path):
 
     def save():
         try:
-            a.save(tmp_path / "m")
+            a.save_model(tmp_path / "m")
         except OSError:
             pass
 
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(lambda _: save(), range(16)))
-    assert _same(SparseKNN.load(tmp_path / "m").recommend([1, 2], k=5), a.recommend([1, 2], k=5))
+    assert _same(SparseKNN.load_model(tmp_path / "m").recommend([1, 2], k=5), a.recommend([1, 2], k=5))
 
 
 def _corrupt(d, name, fn):
@@ -937,32 +937,32 @@ def _swap_first_row(a):
 )
 def test_load_rejects_corrupted_files(tmp_path, corrupt, error):
     S = _S(40, False, seed=13)
-    rec = SparseKNN(S, item_ids=np.arange(40) * 3 + 1)
+    rec = SparseKNN(S, ids=np.arange(40) * 3 + 1)
     d = tmp_path / "m"
-    rec.save(d)
+    rec.save_model(d)
     corrupt(d)
     for mmap in (True, False):
         if isinstance(error, str):
             with pytest.raises(ValueError, match=error):
-                SparseKNN.load(d, mmap=mmap)
+                SparseKNN.load_model(d, mmap=mmap)
         else:
             with pytest.raises(error):
-                SparseKNN.load(d, mmap=mmap)
+                SparseKNN.load_model(d, mmap=mmap)
 
 
 def test_load_ignores_unknown_keys_and_files(tmp_path):
     """Forward compatibility: a later 1.x may add keys and files that don't
     change results; this version loads such a model and ignores them."""
-    rec = SparseKNN(_S(40, False, seed=13), item_ids=np.arange(40) * 3 + 1)
+    rec = SparseKNN(_S(40, False, seed=13), ids=np.arange(40) * 3 + 1)
     d = tmp_path / "m"
-    rec.save(d)
+    rec.save_model(d)
     _meta(d, metadata={"git": "abc", "k": [1, 2]}, saved_at="2030-01-01T00:00:00Z", block_size=None)
     meta = json.loads((d / "meta.json").read_text())
     del meta["written_by"]  # free text for people, never required
     (d / "meta.json").write_text(json.dumps(meta))
     (d / "README.txt").write_text("notes")
     np.save(d / "extra.npy", np.arange(3))
-    back = SparseKNN.load(d)
+    back = SparseKNN.load_model(d)
     assert _same(back.recommend([4, 7, 10], k=5), rec.recommend([4, 7, 10], k=5))
 
 
@@ -970,8 +970,8 @@ def test_load_ignores_unknown_keys_and_files(tmp_path):
 def test_loads_a_committed_format_1_model(mmap):
     # 1.x loads every older 1.x format: these files were written by format 1 and
     # stay as they are. Changing what the files mean bumps the format instead.
-    model = SparseKNN.load(Path(__file__).parent / "data" / "sparseknn-format1", mmap=mmap)
-    assert np.array_equal(model.item_ids, [10, 20, 30, 40, 50, 60, 70])
+    model = SparseKNN.load_model(Path(__file__).parent / "data" / "sparseknn-format1", mmap=mmap)
+    assert np.array_equal(model.ids, [10, 20, 30, 40, 50, 60, 70])
     f32 = lambda x: np.array(x, dtype=np.float32)
     assert _same(model.recommend([20, 40], k=3), ([30, 10, 50], f32([1.75, 0.75, 0.5])))
     got = model.recommend([10, 50, 70], weights=[1.0, 0.5, 3.0], k=3)

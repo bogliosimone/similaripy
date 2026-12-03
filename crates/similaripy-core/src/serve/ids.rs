@@ -36,7 +36,7 @@ impl ExtIds {
         let mut sorted = by_col.to_vec();
         sorted.sort_unstable();
         if sorted.windows(2).any(|w| w[0] == w[1]) {
-            return invalid("item_ids must be unique");
+            return invalid("ids must be unique");
         }
         drop(sorted);
         let b: &[i64] = &by_col;

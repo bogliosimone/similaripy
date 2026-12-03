@@ -75,7 +75,7 @@ urm = sim.normalization.bm25(urm)
 similarity_matrix = sim.cosine(urm.T, k=50)
 
 # Build the serving model, in your item ids
-model = SparseKNN(similarity_matrix.T, item_ids=item_ids)
+model = SparseKNN(similarity_matrix.T, ids=item_ids)
 
 # Online: one user, from the items in their history
 ids, scores = model.recommend([101, 104], k=3, exclude_history=True)

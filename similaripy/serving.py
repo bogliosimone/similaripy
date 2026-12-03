@@ -6,9 +6,9 @@ then the top-k items of one history (`recommend`) or of many
 Rust without the GIL. One import path:
 `from similaripy.serving import SparseKNN`.
 
-Everything is in the caller's item ids (`item_ids`, or S's column indices
+Everything is in the caller's item ids (`ids`, or S's column indices
 without them); ids the model doesn't have are ignored. The internal layout
-(items in `item_order`, items with no row and no column dropped) never shows
+(items in the `layout`, items with no row and no column dropped) never shows
 beyond the order of exactly tied scores.
 
 Build: the Rust core reads S's arrays in place (cast here only when their
@@ -16,7 +16,7 @@ dtypes aren't int32/float32) and copies S once into the model, made canonical
 on the way (rows sorted, duplicates summed, zeros dropped). Peak memory: S
 plus the model.
 
-Availability, three levels: `candidate_items` at build trims S before the
+Availability, three levels: `candidate_ids` at build trims S before the
 items are ordered, so the candidates take the first internal ids (permanent
 until rebuilt); named views (`set_view`, `update_view`), one bit per item,
 kept in the model and changed while it serves, named per call (`views=`);
@@ -185,29 +185,31 @@ class SparseKNN:
     square sparse KNN graph ("Beyond items" in the Serving guide).
 
     `score[j] = sum_i w_i * S[i, j]` over the history items `i`; the best `k`
-    items with a positive score, best first (ties: see `item_order`). Ids
-    are yours (`item_ids`) everywhere; ids the model doesn't have are
+    items with a positive score, best first (ties: see `layout`). Ids
+    are yours (`ids`) everywhere; ids the model doesn't have are
     ignored. S never changes after the build; the model's views
     (`set_view`) change only through its view methods. Safe to share across
     threads: each call reads the views once, as they are when it starts (a
     batch for every user), and releases the GIL. A pickle holds the model
     and its views as they are (a copy: it doesn't follow later changes);
-    `save` writes the model only.
+    `save_model` writes the model only.
 
     Args:
         S: square sparse item-item matrix, e.g. `sim.cosine(URM.T, k=100).T`
             (see "Orientation of S" in the Serving guide).
-        item_ids: one unique int64 id per item: `item_ids[j]` is your id for
-            column j of S (e.g. the `item_ids` of `interactions_to_urm`); None =
-            the ids are S's column indices.
-        candidate_items: only these items can ever be recommended: the other
-            columns are dropped from the model (less memory and work; changing
-            it means a rebuild). The `item_order` is computed on the trimmed
-            S, so the candidates sit together in memory. Histories still use
-            every item. For items
-            that are never available, `target_cols` when computing S is
-            better: it keeps k available neighbours per item. None = all.
-        item_order: how items are laid out in memory: speed only, results
+        ids: one unique int64 id per item: `ids[j]` is your id for column j
+            of S (e.g. the `item_ids` of `interactions_to_urm`); None = the
+            ids are S's column indices.
+        candidate_ids: only these items can ever be recommended, whatever
+            the orientation of S: the other columns are dropped from the model
+            (less memory and work; changing it means a rebuild). The `layout`
+            is computed on the trimmed S, so the candidates sit together in
+            memory. Histories still use every item. None = all. For items
+            that are never available, if S is recomputed anyway and served as
+            S, `target_cols` is better: it keeps k available neighbours per
+            item, where `candidate_ids` drops them after the top-k (see
+            "Orientation of S" in the Serving guide).
+        layout: how items are laid out in memory: speed only, results
             are the same up to the order of exactly tied scores and float
             rounding in the last bits. 'auto' (recommended) = the library's
             choice for recommender catalogs, today 'clustered'; it may change
@@ -225,15 +227,14 @@ class SparseKNN:
             functions': 'auto' (the library's choice), None (no blocking) or
             an int > 0. Results are the same; blocking is faster under
             concurrent requests, no blocking for a lone request on an idle
-            machine. A runtime setting: pickled, not saved (`load` takes its
-            own).
+            machine. A runtime setting: pickled, not saved (`load_model` takes
+            its own).
         num_threads: threads for the build (0 = all).
 
     Raises:
-        TypeError: on a dense S, or non-integer `item_ids` or
-            `candidate_items`.
-        ValueError: on a non-square S, `item_ids` without one unique id
-            per item, or an unknown `item_order`.
+        TypeError: on a dense S, or non-integer `ids` or `candidate_ids`.
+        ValueError: on a non-square S, `ids` without one unique id per
+            item, or an unknown `layout`.
 
     Note:
         S is read in place during the build (not copied first): don't
@@ -244,21 +245,21 @@ class SparseKNN:
         self,
         S: sparray | spmatrix,
         *,
-        item_ids: list[int] | np.ndarray | None = None,
-        candidate_items: list[int] | np.ndarray | None = None,
-        item_order: Literal["auto", "clustered", "popularity", "original"] = "auto",
+        ids: list[int] | np.ndarray | None = None,
+        candidate_ids: list[int] | np.ndarray | None = None,
+        layout: Literal["auto", "clustered", "popularity", "original"] = "auto",
         block_size: int | Literal["auto"] | None = "auto",
         num_threads: int = 0,
     ):
         n, indptr, indices, data = _csr_arrays(S, num_threads)
         ext = None
-        if item_ids is not None:
-            ext = _ids("item_ids", item_ids)
+        if ids is not None:
+            ext = _ids("ids", ids)
             if ext.shape != (n,):
-                raise ValueError(f"item_ids must have one id per item ({n}), got shape {np.shape(item_ids)}")
+                raise ValueError(f"ids must have one id per item ({n}), got shape {np.shape(ids)}")
         keep = None
-        if candidate_items is not None:  # a flag per column; unknown ids ignored
-            cand = _ids("candidate_items", candidate_items)
+        if candidate_ids is not None:  # a flag per column; unknown ids ignored
+            cand = _ids("candidate_ids", candidate_ids)
             if ext is not None:
                 keep = np.isin(ext, cand)
             else:
@@ -271,7 +272,7 @@ class SparseKNN:
             n=n,
             ext=ext,
             keep=keep,
-            item_order=item_order,
+            layout=layout,
             block_size=block_size,
             num_threads=num_threads,
         )
@@ -283,16 +284,16 @@ class SparseKNN:
         return rec
 
     @property
-    def item_ids(self) -> np.ndarray:
-        """The id of each item (column of S), read-only: the `item_ids` given,
-        or `arange(n)` without them."""
-        ids = getattr(self, "_item_ids", None)
+    def ids(self) -> np.ndarray:
+        """The id of each item (column of S), read-only: the `ids` given, or
+        `arange(n)` without them."""
+        ids = getattr(self, "_ids", None)
         if ids is None:
             ids = self._model.item_ids()
             if ids is None:
                 ids = np.arange(self._model.n_cols, dtype=np.int64)
             ids.flags.writeable = False
-            self._item_ids = ids
+            self._ids = ids
         return ids
 
     def set_view(self, name: str, ids: list[int] | np.ndarray, *, kind: Literal["include", "exclude"]) -> dict:
@@ -544,31 +545,31 @@ class SparseKNN:
     def score(
         self,
         history: list[int] | np.ndarray,
-        items: list[int] | np.ndarray,
+        ids: list[int] | np.ndarray,
         *,
         weights: list[float] | np.ndarray | None = None,
         views: list[str] | None = None,
     ) -> np.ndarray:
         """
-        The scores of the given items for one history, e.g. as a ranking
+        The scores of the given ids for one history, e.g. as a ranking
         feature for candidates from other retrievers: `score[j] = sum_i w_i *
         S[i, j]`, the same bits as `recommend`'s score of j. Every item gets
         its score, in your order: no top-k, no threshold, history items
         included, zero and negative scores as they are.
 
-        0.0 for an item the model doesn't have, one outside `candidate_items`,
+        0.0 for an item the model doesn't have, one outside `candidate_ids`,
         or one a view in `views` excludes (a view's rules hold here too;
         compute training features with the views you serve). To tell an unknown item from
-        a zero score: `np.isin(items, model.item_ids)`.
+        a zero score: `np.isin(ids, model.ids)`.
 
         Args:
             history: item ids, as `recommend`'s.
-            items: the item ids to score; duplicates are scored again.
+            ids: the item ids to score; duplicates are scored again.
             weights: one finite weight per history id (None = all 1.0).
             views: as `recommend`'s: an item one of them excludes scores 0.0.
 
         Returns:
-            scores: float32, one per item.
+            scores: float32, one per id.
 
         Raises:
             TypeError: on non-integer ids, or `views` that isn't a list of
@@ -576,12 +577,12 @@ class SparseKNN:
             ValueError: on weights without one per history id, more than 8
                 `views` or a name with no view.
         """
-        return self._model.score(_ids("history", history), _weights(weights), _ids("items", items), views=_views(views))
+        return self._model.score(_ids("history", history), _weights(weights), _ids("ids", ids), views=_views(views))
 
     def score_batch(
         self,
         histories: list[list[int] | np.ndarray],
-        items: list[list[int] | np.ndarray],
+        ids: list[list[int] | np.ndarray],
         *,
         weights: list[list[float] | np.ndarray | None] | None = None,
         views: list[str] | None = None,
@@ -589,11 +590,11 @@ class SparseKNN:
     ) -> list[np.ndarray]:
         """
         `score` for many histories at once, in parallel: element u equals
-        `score(histories[u], items[u], weights=weights[u])` bit for bit.
+        `score(histories[u], ids[u], weights=weights[u])` bit for bit.
 
         Args:
             histories: a list with one array of item ids per user.
-            items: a list with one array of item ids to score per user.
+            ids: a list with one array of item ids to score per user.
             weights: None, or a list with one array of weights per user (an
                 entry may be None: all 1.0).
             views: as `score`, for every user: the views as they are when
@@ -601,33 +602,33 @@ class SparseKNN:
             num_threads: 0 = all cores (one shared pool), n = n threads.
 
         Returns:
-            scores: one float32 array per user, aligned with its items.
+            scores: one float32 array per user, aligned with its ids.
 
         Raises:
-            TypeError: on non-integer ids, a None history or item list
+            TypeError: on non-integer ids, a None history or ids list
                 (pass [] for no items), or `views` that isn't a list of
                 names.
             ValueError: on lists without one entry per user, weights
                 without one per history id, more than 8 `views` or a name
                 with no view.
         """
-        offsets, ids, w = _histories(histories, weights)
+        offsets, flat, w = _histories(histories, weights)
         n = len(offsets) - 1
-        item_offsets, item_ids, _ = _per_user("items", items, n, allow_none=False)
+        id_offsets, id_flat, _ = _per_user("ids", ids, n, allow_none=False)
         scores = self._model.score_batch(
-            offsets, ids, w, item_offsets, item_ids, views=_views(views), num_threads=num_threads
+            offsets, flat, w, id_offsets, id_flat, views=_views(views), num_threads=num_threads
         )
         if n == 0:  # np.split would give one empty piece
             return []
-        return np.split(scores, item_offsets[1:-1])
+        return np.split(scores, id_offsets[1:-1])
 
-    def save(self, path) -> None:
+    def save_model(self, path) -> None:
         """
-        Saves the model to a new directory, for `SparseKNN.load` in this or any
-        later 1.x version. A saved model is never replaced: save each version
-        to its own directory and switch what the workers load. The views
+        Saves the model to a new directory, for `SparseKNN.load_model` in this
+        or any later 1.x version. A saved model is never replaced: save each
+        version to its own directory and switch what the workers load. The views
         are not saved: availability changes faster than a model version, so
-        set them after `load`. Details: the Serving guide.
+        set them after `load_model`. Details: the Serving guide.
 
         Args:
             path: the directory: missing (created) or empty.
@@ -640,12 +641,12 @@ class SparseKNN:
         self._model.save(path, f"similaripy {__version__}")
 
     @classmethod
-    def load(cls, path, *, mmap: bool = True, block_size: int | Literal["auto"] | None = "auto") -> "SparseKNN":
+    def load_model(cls, path, *, mmap: bool = True, block_size: int | Literal["auto"] | None = "auto") -> "SparseKNN":
         """
-        A model saved by `save`, checked before use.
+        A model saved by `save_model`, checked before use.
 
         Args:
-            path: the directory written by `save`.
+            path: the directory written by `save_model`.
             mmap: map the files read-only: one copy in the OS page cache,
                 shared by every process that loads them, and fast to load.
                 False reads them into memory (e.g. on a network file system).
@@ -680,6 +681,6 @@ def _from_parts(cls, pickle_format, *parts):
     if not isinstance(pickle_format, int) or pickle_format != _PICKLE_FORMAT:
         raise ValueError(
             "a SparseKNN pickled by another similaripy version: rebuild it, or move models between versions "
-            "with save() / SparseKNN.load()"
+            "with save_model() / SparseKNN.load_model()"
         )
     return cls._wrap(_core.ServeModel.from_parts(*parts))

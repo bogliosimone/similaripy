@@ -42,7 +42,7 @@ pub(crate) fn block_size(v: &Bound<'_, PyAny>) -> PyResult<BlockSize> {
 }
 
 /// 'auto', 'clustered', 'popularity' or 'original'.
-fn item_order(v: &str) -> PyResult<ItemOrder> {
+fn layout(v: &str) -> PyResult<ItemOrder> {
     Ok(match v {
         "auto" => ItemOrder::Auto,
         "clustered" => ItemOrder::Clustered,
@@ -50,7 +50,7 @@ fn item_order(v: &str) -> PyResult<ItemOrder> {
         "original" => ItemOrder::Original,
         _ => {
             return Err(PyValueError::new_err(format!(
-                "item_order must be 'auto', 'clustered', 'popularity' or 'original', got {v:?}"
+                "layout must be 'auto', 'clustered', 'popularity' or 'original', got {v:?}"
             )));
         }
     })
@@ -139,9 +139,9 @@ impl PyModel {
     /// S (n × n CSR over the original ids, any rows: read in place, never
     /// changed), `ext` (external id per original id, None = column
     /// indices) and `keep` (one flag per column, None = all: S trimmed to
-    /// them first, then ordered), in `item_order`.
+    /// them first, then ordered), in `layout`.
     #[new]
-    #[pyo3(signature = (*, indptr, indices, data, n, ext, keep, item_order, block_size, num_threads))]
+    #[pyo3(signature = (*, indptr, indices, data, n, ext, keep, layout, block_size, num_threads))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -151,11 +151,11 @@ impl PyModel {
         n: usize,
         ext: Option<PyReadonlyArray1<'_, i64>>,
         keep: Option<PyReadonlyArray1<'_, bool>>,
-        item_order: &str,
+        layout: &str,
         block_size: &Bound<'_, PyAny>,
         num_threads: usize,
     ) -> PyResult<Self> {
-        let order = self::item_order(item_order)?;
+        let order = self::layout(layout)?;
         let block = self::block_size(block_size)?;
         let (indptr, indices, data) = (indptr.as_slice()?, indices.as_slice()?, data.as_slice()?);
         let ext = ext.map(|e| e.as_slice().map(<[i64]>::to_vec)).transpose()?;

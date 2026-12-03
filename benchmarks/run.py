@@ -127,20 +127,20 @@ def parser():
         "--item-order",
         default=None,
         choices=["auto", "clustered", "popularity", "original"],
-        help="every model's item_order (default: the library's, not passed)",
+        help="every model's layout (default: the library's, not passed)",
     )
     v.add_argument("--transpose", action="store_true", help="serve SparseKNN(S.T) (docs/serving.md 'Orientation of S')")
     v.add_argument(
         "--candidates",
         type=positive,
         default=None,
-        help="trim every model to the N most popular items (candidate_items)",
+        help="trim every model to the N most popular items (candidate_ids)",
     )
     v.add_argument(
         "--load",
         default="build",
         choices=["build", "mmap", "read"],
-        help="time every model as built (default), or saved and loaded back: SparseKNN.load(mmap=True / False)",
+        help="time every model as built (default), or saved and loaded back: SparseKNN.load_model(mmap=True / False)",
     )
     v.add_argument(
         "--callers", type=positive, nargs="+", default=[6], help="concurrent mode: Python threads (default: 6)"

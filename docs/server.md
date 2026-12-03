@@ -1,7 +1,7 @@
 # 🖥️ Running the server
 
 `similaripy-server` serves a model saved with
-[`SparseKNN.save`](serving.md#saving-and-loading) ([format](saved-format.md)) over HTTP/JSON and gRPC, on
+[`SparseKNN.save_model`](serving.md#saving-and-loading) ([format](saved-format.md)) over HTTP/JSON and gRPC, on
 one port. It is a single binary (or a Docker image): no Python at serving
 time.
 
@@ -25,7 +25,7 @@ Save a model in Python:
 ```python
 from similaripy.serving import SparseKNN
 
-SparseKNN(S.T, item_ids=item_ids).save("models/v3")
+SparseKNN(S.T, ids=item_ids).save_model("models/v3")
 ```
 
 Run the server on it (it listens on `127.0.0.1:8080` by default):
@@ -46,7 +46,7 @@ curl -s 127.0.0.1:8080/v1/recommend -d '{"history": [10, 20], "k": 3, "sorted": 
  "history":{"sent":2,"truncated":0,"unknown":0}}
 ```
 
-Same answer as `SparseKNN.load("models/v3").recommend([10, 20], k=3)`: same
+Same answer as `SparseKNN.load_model("models/v3").recommend([10, 20], k=3)`: same
 ids, same `float32` scores, at most `k` items (only those with a positive
 score: here 2).
 
@@ -138,7 +138,7 @@ and meaning: copy it and edit.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `model.path` | (required) | A `SparseKNN.save` directory. A symlink is resolved once at start (set `model.name`, else it is the link's name). |
+| `model.path` | (required) | A `SparseKNN.save_model` directory. A symlink is resolved once at start (set `model.name`, else it is the link's name). |
 | `model.mmap` | `true` | Map the model's files instead of reading them into memory (one copy shared by every process on the machine). |
 | `model.name` | the directory's name | Returned in every answer: tells model versions apart (e.g. `itemknn-2026-11-16`). |
 | `server.addr` | `127.0.0.1:8080` | `host:port` to listen on. |
@@ -548,7 +548,7 @@ at least one of its files does.
   may have no line end; a byte-order mark before the first id is allowed.
 - A line is a decimal integer in the signed 64-bit range (`-` or `+` sign
   allowed), with optional spaces or tabs around it: the item ids of the
-  model (`SparseKNN.fit(item_ids=...)`, else column indices).
+  model (`SparseKNN(S, ids=...)`, else column indices).
 - Blank lines (empty or only spaces) and comment lines (`#` as the first
   character after optional spaces) are ignored: e.g. a first line
   `# in_stock from job inventory-export, snapshot 2026-11-24T10:00Z` says
@@ -758,7 +758,7 @@ spec:
   link is flipped during the load. Flipping it later changes nothing until a
   restart. Set `model.name` (e.g. from your deploy script), or every answer
   names the model `current`.
-- **Save with item ids** (`SparseKNN(S, item_ids=...)`): the ids in requests
+- **Save with item ids** (`SparseKNN(S, ids=...)`): the ids in requests
   are then your catalogue's ids, and a client that sends ids from another
   catalogue or model version shows up in `history.unknown` and
   `known_ids_total`. A model saved without ids accepts any id below its
