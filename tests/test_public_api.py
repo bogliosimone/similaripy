@@ -3,11 +3,13 @@ in `similaripy.similarity`, the same objects; every other module in its own path
 
 import inspect
 import math
+import subprocess
+import sys
 
 import pytest
 
 import similaripy as sim
-from similaripy import normalization, preprocessing, serving, similarity
+from similaripy import normalization, preprocessing, server, serving, similarity
 
 
 def test_top_level_similarities_are_the_module_ones():
@@ -32,6 +34,16 @@ def test_serving_has_one_path():
     assert serving.__all__ == ["SparseKNN"]
     assert not hasattr(sim, "SparseKNN")
     assert sim.serving.SparseKNN is serving.SparseKNN
+
+
+def test_server_has_one_path(tmp_path):
+    """Experimental (rule 15): `similaripy.server` only, not imported by `import similaripy`."""
+    assert server.__all__ == ["Client", "ServerError"]
+    assert not hasattr(sim, "Client")
+    code = "import sys, similaripy; print('similaripy.server' in sys.modules)"
+    # cwd=tmp_path: the installed package, not the source tree (which has no _core)
+    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
 
 
 def test_preprocessing_has_one_path():
@@ -86,6 +98,15 @@ SIGNATURES = {
     "SparseKNN.list_views": "(self)",
     "SparseKNN.set_view": "(self, name, ids, *, kind)",
     "SparseKNN.update_view": "(self, name, *, add=None, remove=None)",
+    "Client.__init__": "(self, url='http://127.0.0.1:8080', *, transport='http', timeout=10.0, max_connections=10, "
+    "max_retries=0)",
+    "Client.close": "(self)",
+    "Client.health": "(self)",
+    "Client.ready": "(self)",
+    "Client.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
+    "views=None, sorted=True, request_id=None, return_info=False)",
+    "Client.score": "(self, history, ids, *, weights=None, views=None, request_id=None, return_info=False)",
+    "ServerError.__init__": "(self, status, code, message, request_id)",
 }
 
 
@@ -107,5 +128,11 @@ def test_public_signatures():
         for n in vars(K)
         if (n == "__init__" or not n.startswith("_")) and callable(getattr(K, n))
     }
+    for C in (server.Client, server.ServerError):
+        found |= {
+            f"{C.__name__}.{n}": getattr(C, n)
+            for n in vars(C)
+            if (n == "__init__" or not n.startswith("_")) and callable(getattr(C, n))
+        }
     assert {k: _signature(f) for k, f in found.items()} == SIGNATURES
     assert [n for n, v in vars(K).items() if isinstance(v, property)] == ["ids"]
