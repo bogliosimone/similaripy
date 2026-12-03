@@ -29,7 +29,8 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   through the views store, served on the writer at once; one write at a time
   (`write_busy`), `limits.max_view_body_bytes` (64 MiB),
   `timeouts.view_write` (60 s); `SIMILARIPY_VIEWS_TOKEN` (a bearer token,
-  `unauthorized`). A writer's start checks the store takes a write and clears
+  `unauthorized`; one trailing newline dropped, a byte a header can't carry
+  a start error). A writer's start checks the store takes a write and clears
   a folder's staging files; folder writes are synced. Codes `bad_view_name`,
   `bad_view_kind`, `bad_view_update`, `views_over_max`, `store_error`,
   `not_found` (also the request address's `/v1/views/{name}`, naming the
@@ -61,8 +62,9 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   environment: keys, web identity, ECS, instance role; each check one `LIST`
   per 1000 views, a `GET` only for a changed file), the server's own (one file per view: its kind, `version`,
   `modified` and ids; an internal format, written through the view API; at
-  most `views.max_views`, default 1024: the first names served, the rest
-  listed with an error). Named per request (up to 8 in `views`, all ANDed),
+  most `views.max_views`, default 1024: more at start is a start error, a
+  file past it later is listed with an error and never replaces a served
+  view). Named per request (up to 8 in `views`, all ANDed),
   ANDed with the request's include / exclude; a request without `views`
   uses the whole model (no default view). `GET /v1/views`: each view's
   record (`kind`, `version`, `modified`, `known`, `allowed`) and its last

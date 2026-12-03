@@ -113,8 +113,9 @@ pub struct Views {
     /// rebuilds its view, a view whose file is gone for two checks in a row
     /// is removed; served from the next request on. 0 = read at start only.
     pub reload_interval: f64,
-    /// Views served at most (each holds one bit per model item); names past
-    /// it (in name order) are listed with an error, never a start error.
+    /// Views served at most (each holds one bit per model item). More in the
+    /// store at start is a start error; a file added past it later is listed
+    /// with an error, never replacing a served view.
     pub max_views: usize,
     /// The writer's own address (the view writes, JSON); "" = not a writer.
     /// One writer per store; every instance reads the store.

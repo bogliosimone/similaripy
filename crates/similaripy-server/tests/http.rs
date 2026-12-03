@@ -1658,27 +1658,36 @@ fn view_writes_put_and_delete() {
 
 #[test]
 fn view_writes_past_max_and_other_methods() {
-    // max_views 1: "even" served, "head" past it (listed with an error).
-    let (mut cfg, _d) = views_config(1);
+    // max_views 2: "even" and "head" served; "aaa" added to the folder past
+    // it (by hand: outside the contract) is listed with an error.
+    let (mut cfg, d) = views_config(1);
     cfg.views.write_addr = "127.0.0.1:0".into();
-    cfg.views.max_views = 1;
+    cfg.views.max_views = 2;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let (_, w) = start_writer(&app);
     block_on(async {
+        d.put("aaa", Kind::Exclude, &[1000]);
+        app.reload_views().await;
         let ex = Some(r#"{"ids": [1000], "kind": "exclude"}"#);
-        let (s, _, b) = call_json(w, Method::PUT, "/v1/views/head", ex, &[]).await;
+        let (s, _, b) = call_json(w, Method::PUT, "/v1/views/aaa", ex, &[]).await;
         assert_eq!(
             (s, &b["error"]["code"]),
             (StatusCode::CONFLICT, &"views_over_max".into())
         );
+        // The message says the next check serves it if a slot frees up.
+        let msg = b["error"]["message"].as_str().unwrap();
+        assert!(
+            msg.contains("at the last check") && msg.contains("reload_interval"),
+            "{msg}"
+        );
         let add = Some(r#"{"add": [1000]}"#);
-        let (s, _, b) = call_json(w, Method::PATCH, "/v1/views/head", add, &[]).await;
+        let (s, _, b) = call_json(w, Method::PATCH, "/v1/views/aaa", add, &[]).await;
         assert_eq!(
             (s, &b["error"]["code"]),
             (StatusCode::CONFLICT, &"views_over_max".into())
         );
         // Not served here either.
-        let (s, _, b) = call_json(w, Method::GET, "/v1/views/head", None, &[]).await;
+        let (s, _, b) = call_json(w, Method::GET, "/v1/views/aaa", None, &[]).await;
         assert_eq!(
             (s, &b["error"]["code"]),
             (StatusCode::NOT_FOUND, &"unknown_view".into())
@@ -1814,8 +1823,27 @@ fn write_address_reads_and_token() {
         .unwrap()
         .views_token(Some(vec![]));
     assert!(empty.err().unwrap().contains("empty"));
+    // One trailing newline dropped (a secret file written with `echo`);
+    // a token only a newline is empty; any other byte a header can't carry
+    // is a start error, naming its position, never the token.
+    let token = |t: &[u8]| {
+        App::new(model(), cfg.clone())
+            .unwrap()
+            .views_token(Some(t.to_vec()))
+            .err()
+    };
+    assert!(token(b"\r\n").unwrap().contains("empty"));
+    for (t, at) in [
+        (&b"s3cret\n\n"[..], "byte 7"),
+        (b"s3 cret", "byte 3"),
+        (b"\ts3cret", "byte 1"),
+        ("s3cr\u{e9}t".as_bytes(), "byte 5"),
+    ] {
+        let e = token(t).unwrap();
+        assert!(e.contains(at) && !e.contains("s3c"), "{e}");
+    }
     let app = App::new(model(), cfg).unwrap();
-    let app = Arc::new(app.views_token(Some(b"s3cret".to_vec())).unwrap());
+    let app = Arc::new(app.views_token(Some(b"s3cret\r\n".to_vec())).unwrap());
     let (addr, w) = start_writer(&app);
     let auth = ("authorization", "Bearer s3cret");
     block_on(async {
@@ -2221,9 +2249,9 @@ fn view_reload_never_rolls_back_a_swapped_model() {
 /// listed unloaded with its error (never a start error: a bad file on a
 /// shared volume must not crash-loop every pod) and a request naming it is
 /// a 400 with the error; other files, sub-folders and bad names are not
-/// views; a hand-written file in the documented format loads; past
-/// `max_views`: the first names served, the rest listed with an error; an
-/// unreadable folder is a start error.
+/// views; a hand-written file in the documented format loads; more views
+/// than `max_views` is a start error, a file added past it later never
+/// replaces a served view; an unreadable folder is a start error.
 #[test]
 fn view_folder_rules_at_start() {
     let (mut cfg, files) = views_config(1);
@@ -2306,20 +2334,35 @@ fn view_folder_rules_at_start() {
         assert!(app.reload_views().await);
         assert_eq!(views_listing(addr).await["head"].allowed, Some(N - 1));
     });
-    // The cap: the first names (sorted) served, the rest listed unloaded.
+    // The cap: more views than the limit at start is a start error.
     cfg.views.max_views = 2;
+    let e = App::new(model(), cfg.clone()).err().unwrap();
+    assert!(
+        e.contains("holds 4 views") && e.contains("views.max_views = 2"),
+        "{e}"
+    );
+    // At the limit, then a file added past it (first by name): listed with
+    // an error, the served views kept; a freed place serves it.
+    cfg.views.max_views = 4;
     let app = Arc::new(App::new(model(), cfg.clone()).unwrap());
     let addr = start_app(&app);
     block_on(async {
+        files.put("aaa", Kind::Exclude, &[1000]);
+        assert!(!app.reload_views().await, "nothing served changed");
         let v = views_listing(addr).await;
-        // doc and empty kept (empty: still its own error), even and head not.
+        let e = v["aaa"].error.as_deref().unwrap_or_default();
+        assert!(e.contains("views.max_views = 4"), "{e}");
+        assert_eq!(v["aaa"].allowed, None);
         assert_eq!(v["doc"].allowed, Some(2));
-        assert!(v["empty"].error.as_deref().unwrap().contains("cut"));
-        for name in ["even", "head"] {
-            let e = v[name].error.as_deref().unwrap_or_default();
-            assert!(e.contains("views.max_views = 2"), "{name}: {e}");
-            assert_eq!(v[name].allowed, None);
-        }
+        assert_eq!(v["even"].allowed, Some(N / 2));
+        // `doc` deleted: gone after two checks, then `aaa` takes its place.
+        std::fs::remove_file(files.path("doc.view")).unwrap();
+        app.reload_views().await;
+        app.reload_views().await;
+        app.reload_views().await;
+        let v = views_listing(addr).await;
+        assert!(!v.contains_key("doc"), "{v:?}");
+        assert_eq!(v["aaa"].allowed, Some(N - 1));
     });
     // The folder itself must be readable.
     cfg.views.path = "/nonexistent/similaripy-views".into();

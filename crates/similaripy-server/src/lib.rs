@@ -347,7 +347,18 @@ impl App {
             let threads = cfg.server.threads;
             let check = views::check(store, &cfg.views, &table, &mut sides, &mut reader, threads);
             // The views themselves: `describe_views`, after the config.
-            for line in rt.block_on(check)?.lines {
+            let lines = rt.block_on(check)?.lines;
+            // More views than the limit: a config to fix (delete views on
+            // the writer first, or raise it), not views to drop by name.
+            let past = reader.past_max();
+            if past > 0 {
+                let (max, n) = (cfg.views.max_views, cfg.views.max_views + past);
+                return Err(format!(
+                    "views.path holds {n} views, views.max_views = {max}: delete views (on the \
+                     writer, with the old limit) or raise views.max_views"
+                ));
+            }
+            for line in lines {
                 if !line.starts_with("view ") {
                     eprintln!("similaripy-server: {line}");
                 }
@@ -375,13 +386,33 @@ impl App {
         })
     }
 
-    /// The write address's token (main: `SIMILARIPY_VIEWS_TOKEN`); an empty
-    /// one is an error (a secret that didn't arrive must not open the writer).
+    /// The write address's token (main: `SIMILARIPY_VIEWS_TOKEN`). One
+    /// trailing `\n` or `\r\n` is dropped (a secret file written with
+    /// `echo`); empty (a secret that didn't arrive must not open the writer)
+    /// or a byte a header can't carry (never matched: every call 401) is an
+    /// error. The message never shows the token.
     pub fn views_token(mut self, token: Option<Vec<u8>>) -> Result<Self, String> {
-        if token.as_ref().is_some_and(|t| t.is_empty()) {
+        let Some(mut t) = token else {
+            self.token = None;
+            return Ok(self);
+        };
+        if t.ends_with(b"\n") {
+            t.pop();
+            if t.ends_with(b"\r") {
+                t.pop();
+            }
+        }
+        if t.is_empty() {
             return Err("SIMILARIPY_VIEWS_TOKEN is set but empty".into());
         }
-        self.token = token.map(Vec::into_boxed_slice);
+        if let Some(i) = t.iter().position(|b| !b.is_ascii_graphic()) {
+            return Err(format!(
+                "SIMILARIPY_VIEWS_TOKEN: byte {} is not printable ASCII (a space, a control \
+                 character or non-ASCII): a token travels in an HTTP header",
+                i + 1
+            ));
+        }
+        self.token = Some(t.into_boxed_slice());
         Ok(self)
     }
 

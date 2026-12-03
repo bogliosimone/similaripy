@@ -1945,7 +1945,7 @@
         }
       },
       "WriteRefused": {
-        "description": "`write_busy` (another write is running: refused before its body is read, with `Connection: close`), or `views_over_max` (a new name past `views.max_views`).",
+        "description": "`write_busy` (another write is running: refused before its body is read, with `Connection: close`), or `views_over_max` (a new name past `views.max_views`, or a name past it at the last check: served by the next check if a `DELETE` freed a slot).",
         "headers": {
           "x-request-id": {
             "$ref": "#/components/headers/RequestId"

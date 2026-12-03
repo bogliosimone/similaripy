@@ -66,8 +66,8 @@ path = ""
 # 0.1): new and changed views are served from the next request on, a view
 # whose file is gone two checks in a row is removed.
 reload_interval = 10.0
-# Views served at most (each holds one bit per model item); the first names
-# are served, the rest listed with an error.
+# Views served at most (each holds one bit per model item); more views in the
+# store at start is a start error (delete views on the writer before lowering it).
 max_views = 1024
 # The writer's own address: the view writes (JSON, the SIMILARIPY_VIEWS_TOKEN
 # bearer token when set); "" = not a writer. One writer per store.

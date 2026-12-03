@@ -157,7 +157,7 @@ and meaning: copy it and edit.
 | `timeouts.view_write` | `60` | Seconds a view write's body has to arrive (408), on `views.write_addr`. |
 | `views.path` | `""` (no views) | The views store: a folder of `NAME.view` files, or `s3://BUCKET/PREFIX` ([Views on S3](#views-on-s3)); the server's own ([Views](#views)); must list at start. |
 | `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([Updating views](#updating-views)). |
-| `views.max_views` | `1024` | Views served at most (each holds one bit per item); the first names are served, the rest listed with an error, never a start error. |
+| `views.max_views` | `1024` | Views served at most (each holds one bit per item). More views in the store at start is a start error: delete views on the writer before lowering it. |
 | `views.write_addr` | `""` (not a writer) | The writer's own address: the view writes (JSON; the `SIMILARIPY_VIEWS_TOKEN` bearer token when set). One writer per store; every instance reads it. |
 
 Relative file paths are relative to the server's working directory.
@@ -270,7 +270,7 @@ The write address (`views.write_addr`, [Writing views](#writing-views)) adds:
 | 404 | `not_found` | No such route on this address (the message names the other address) |
 | 408 | `body_timeout` | The body didn't arrive within `timeouts.view_write` |
 | 409 | `write_busy` | Another write is running (refused before its body is read; the connection closes) |
-| 409 | `views_over_max` | A new name past `views.max_views` |
+| 409 | `views_over_max` | A new name past `views.max_views`, or a name past it at the last check (served by the next check if a `DELETE` freed a slot) |
 | 413 | `body_too_large` | Body over `limits.max_view_body_bytes` (the connection closes) |
 | 503 | `store_error` | The views store failed; nothing changed |
 
@@ -392,9 +392,11 @@ views/
 - **`NAME.meta.json` is reserved** for view settings of a later server: a
   view that has one is listed with an error and not served, so an older
   server never ignores its settings.
-- **At most `views.max_views`** (default 1024): past it the first names
-  (served views first, then by name) are served, the rest skipped and
-  logged.
+- **At most `views.max_views`** (default 1024). More views in the store at
+  start is a start error (to lower it, delete views on the writer first).
+  A file that arrives later past the limit (only from outside the writer)
+  never replaces a served view: it is listed with an error and logged, and
+  served once a place frees up.
 - A file is read by one view only: for "in stock, no adult", send
   `"views": ["in_stock", "no_adult"]` (below), or write the combination as
   its own view.
@@ -471,7 +473,10 @@ curl -X PUT localhost:8081/v1/views/in_stock -H "Authorization: Bearer $SIMILARI
 - **The token:** with `SIMILARIPY_VIEWS_TOKEN` set (read at start, never
   printed), every call on the write address needs `Authorization: Bearer
   <token>`, else 401. It guards against mistakes, not attackers: plain HTTP
-  carries it in clear. Without it the writer logs a warning at start.
+  carries it in clear. Without it the writer logs a warning at start. One
+  trailing newline is dropped (a secret file written with `echo`); an empty
+  token, or one with a space, a control character or a non-ASCII byte, is a
+  start error (a header can't carry it).
 - **Start:** the writer puts and removes a probe file (a read-only mount
   or credentials that can't write fail the start, not the first write) and
   clears a folder's leftover staging files (`NAME.view#N`, from a write cut

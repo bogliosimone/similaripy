@@ -38,7 +38,7 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
                               are removed; 0 = read at start only; default 10
   --views.write_addr HOST:PORT  the writer's own address (view writes, JSON; one writer per
                               store); default empty (not a writer)
-  --views.max_views N         views served at most (the first names; the rest listed with an
+  --views.max_views N         views served at most (more in the store at start: a start
                               error); default 1024
   --timeouts.header_read S    seconds to send a request's headers (and a JSON body: else 408),
                               the first bytes after connecting, HTTP/1.1 keep-alive idle; default 30
