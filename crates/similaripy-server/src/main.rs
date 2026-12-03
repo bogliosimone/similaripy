@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use similaripy_core::serve::Model;
 use similaripy_server::config::{Cli, parse, version};
-use similaripy_server::{App, router, serve};
+use similaripy_server::{App, router, serve, serve_writes, write_router};
 
 const USAGE: &str = "\
 similaripy-server [--config FILE] [--section.key VALUE ...]
@@ -28,6 +28,7 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
   --limits.max_ids N          reject a score request with more ids; default 10000
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
+  --limits.max_view_body_bytes N  reject a larger view write body (413); default 67108864 (64 MiB)
   --views.path DIR|URL        the views store: a folder of NAME.view files or s3://BUCKET/PREFIX
                               (AWS_* env: keys / role, AWS_REGION, AWS_ENDPOINT); the server's
                               own, written through the view API; default empty (no views).
@@ -35,6 +36,8 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --views.reload_interval S   seconds between checks of the store: new / changed views are
                               served from the next request on, views gone two checks in a row
                               are removed; 0 = read at start only; default 10
+  --views.write_addr HOST:PORT  the writer's own address (view writes, JSON; one writer per
+                              store); default empty (not a writer)
   --views.max_views N         views served at most (the first names; the rest listed with an
                               error); default 1024
   --timeouts.header_read S    seconds to send a request's headers (and a JSON body: else 408),
@@ -43,6 +46,7 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
                               (Kubernetes: e.g. 5); default 0
   --timeouts.shutdown_grace S then seconds for open requests to finish; default 10
                               (a second signal exits at once, code 1)
+  --timeouts.view_write S     seconds a view write's body has to arrive (408); default 60
   e.g. SIMILARIPY_LIMITS__MAX_K=500 = --limits.max_k 500 = [limits] max_k = 500
 Short forms: --model, --addr, --threads, --block-size, --max-history, --no-mmap.
   --print-config   print the resolved config (TOML) and exit
@@ -103,8 +107,22 @@ fn run() -> Result<(), String> {
     let name = cfg.model.name.clone();
     let (items, active) = (model.n_items(), model.n_active());
     let threads = cfg.server.threads;
-    let app = Arc::new(App::new(model, cfg).map_err(|e| e.to_string())?);
+    let write_addr = cfg.views.write_addr.clone();
+    // The token's value is never printed (`/config` and `--print-config` don't have it).
+    // Read by a writer only: a reader sharing the env never fails on it.
+    let token = match write_addr.as_str() {
+        "" => None,
+        _ => std::env::var_os("SIMILARIPY_VIEWS_TOKEN").map(|t| t.into_encoded_bytes()),
+    };
+    let has_token = token.is_some();
+    let app = App::new(model, cfg).and_then(|a| a.views_token(token));
+    let app = Arc::new(app?);
     let listener = TcpListener::bind(&addr).map_err(|e| format!("{addr}: {e}"))?;
+    // Bound before serving: a taken write address is a start error.
+    let writes = match write_addr.as_str() {
+        "" => None,
+        a => Some(TcpListener::bind(a).map_err(|e| format!("views.write_addr {a}: {e}"))?),
+    };
     // The bound address (port 0 = a free one)
     let addr = listener.local_addr().map_or(addr, |a| a.to_string());
     eprintln!(
@@ -115,6 +133,23 @@ fn run() -> Result<(), String> {
     );
     for line in app.describe_views() {
         eprintln!("similaripy-server: {line}");
+    }
+    if let Some(w) = writes {
+        let at = w.local_addr().map_or(write_addr, |a| a.to_string());
+        let guard = match has_token {
+            true => "SIMILARIPY_VIEWS_TOKEN required",
+            false => "no SIMILARIPY_VIEWS_TOKEN: anyone who reaches it can change the views",
+        };
+        eprintln!("similaripy-server: view writes on {at} ({guard})");
+        let (app, r) = (app.clone(), write_router(app.clone()));
+        std::thread::Builder::new()
+            .name("similaripy-writes".into())
+            .spawn(move || {
+                if let Err(e) = serve_writes(w, app, r) {
+                    eprintln!("similaripy-server: writes: {e}: view writes stopped");
+                }
+            })
+            .map_err(|e| e.to_string())?;
     }
     serve(listener, app.clone(), router(app), shutdown()).map_err(|e| e.to_string())
 }

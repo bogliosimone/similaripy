@@ -20,13 +20,20 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - `POST /v1/score` (JSON) and gRPC `Score`: the scores of given `ids` for
   one history (a ranker's feature), the same bits as Python's
   `SparseKNN.score`; at most `limits.max_ids` ids (default 10000).
-- In the contract, served by later 1.0 changes: `POST /v1/recommend_batch`,
+- In the contract, served by a later 1.0 change: `POST /v1/recommend_batch`,
   `/v1/score_batch` and gRPC `RecommendBatch` / `ScoreBatch` (UNIMPLEMENTED
-  until then); the view writes on `views.write_addr` (`PUT`, `PATCH`,
-  `DELETE`, `GET /v1/views/{name}`).
-  Their error codes (`batch_over_max`, `bad_view_name`, `bad_view_kind`,
-  `bad_view_update`, `views_over_max`, `unauthorized`, `write_busy`,
-  `store_error`, `not_found`) come with them.
+  until then), with `batch_over_max`.
+- The view writes on the writer's own address, `views.write_addr` (HTTP/1.1,
+  JSON): `PUT`, `PATCH`, `DELETE`, `GET /v1/views/{name}` (Python's
+  `set_view`, `update_view`, `delete_view`, `get_view`) and `GET /v1/views`,
+  through the views store, served on the writer at once; one write at a time
+  (`write_busy`), `limits.max_view_body_bytes` (64 MiB),
+  `timeouts.view_write` (60 s); `SIMILARIPY_VIEWS_TOKEN` (a bearer token,
+  `unauthorized`). A writer's start checks the store takes a write and clears
+  a folder's staging files; folder writes are synced. Codes `bad_view_name`,
+  `bad_view_kind`, `bad_view_update`, `views_over_max`, `store_error`,
+  `not_found` (also the request address's `/v1/views/{name}`, naming the
+  write address).
 - An OpenAPI 3.1 spec of the JSON endpoints (`openapi.json`, in the release
   archive beside `recommender.proto`) and `server.example.toml` (every config
   key with its default, commented).
@@ -41,11 +48,11 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   (default 1024; more wait in the OS backlog); at most 64 HTTP/2 streams per
   connection and 16 KB of headers; a request body not received within
   `timeouts.header_read` is a 408 (JSON) or `CANCELLED` (gRPC), `body_timeout`;
-  weights over 1e30 in magnitude are `bad_weights`; error messages cut to 256
+  weights over 1e30 in magnitude are `weight_over_max`; error messages cut to 256
   bytes.
 - Errors as JSON `{"error": {"code", "message", "request_id"}}` (413 and 408
   included), `code` a fixed string (`bad_json`, `k_over_max`,
-  `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`,
+  `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`,
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata. One stderr line per server
   error.
@@ -82,4 +89,4 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - Release binaries for Linux x86_64 / arm64 (glibc ≥ 2.28) and macOS arm64;
   multi-arch image `ghcr.io/bogliosimone/similaripy-server` (`:1.0.0`,
   `:1.0`).
-- No auth, no TLS: private networks only.
+- No TLS, and no auth on the request address: private networks only.

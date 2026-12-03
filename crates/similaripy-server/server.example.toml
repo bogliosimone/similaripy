@@ -40,6 +40,9 @@ max_body_bytes = 1048576
 max_ids = 10000
 # Open connections; at the cap new ones wait (OS backlog) until one closes.
 max_connections = 1024
+# A larger view write body is rejected (413), on views.write_addr: about 8M ids
+# per 64 MiB in JSON.
+max_view_body_bytes = 67108864
 
 [timeouts]
 # Seconds a connection has to send a request's headers (and a JSON body: else
@@ -49,6 +52,8 @@ header_read = 30.0
 drain_delay = 0.0
 # Then seconds for open requests to finish.
 shutdown_grace = 10.0
+# Seconds a view write's body has to arrive (408), on views.write_addr.
+view_write = 60.0
 
 [views]
 # The views store ("" = no views; must list at start): a folder of NAME.view
@@ -64,3 +69,6 @@ reload_interval = 10.0
 # Views served at most (each holds one bit per model item); the first names
 # are served, the rest listed with an error.
 max_views = 1024
+# The writer's own address: the view writes (JSON, the SIMILARIPY_VIEWS_TOKEN
+# bearer token when set); "" = not a writer. One writer per store.
+write_addr = ""

@@ -13,7 +13,9 @@
 //! `views`, ANDed; the model and its views are one serving state behind one
 //! swappable pointer. A request's defaults are Python's (`k` 10, `sorted`
 //! true, `exclude_history` true), never a deployment's. Hardening: header-read timeouts,
-//! graceful shutdown (`serve`'s `shutdown`).
+//! graceful shutdown (`serve`'s `shutdown`). A writer (`views.write_addr`)
+//! also serves the view writes on that address, on a thread of its own
+//! (`serve_writes`, `write_router`; the `SIMILARIPY_VIEWS_TOKEN` token).
 
 use std::cell::{Cell, RefCell};
 use std::hash::{BuildHasher, RandomState};
@@ -30,7 +32,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use http_body_util::BodyExt;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -52,6 +54,9 @@ pub mod client;
 pub mod config;
 mod metrics;
 mod views;
+mod writes;
+
+pub use writes::{serve_writes, write_router};
 
 /// The gRPC messages, client and server (build.rs, from proto/).
 pub mod pb {
@@ -107,11 +112,30 @@ enum Code {
     TooManyViews,
     /// Weights the core refuses (`Reason::Weights`: length, finite; test
     /// `edge_rejections`; recommend and score); a cut history's weights of
-    /// the wrong length and weights over `MAX_WEIGHT` are rejected at the edge.
+    /// the wrong length are rejected at the edge.
     BadWeights,
+    /// A finite weight over `MAX_WEIGHT` in magnitude: the server's own
+    /// limit (sums would overflow), not one Python has.
+    WeightOverMax,
     BodyTimeout,
     BodyTooLarge,
     Internal,
+    /// No such route on this address (the message names the other one).
+    NotFound,
+    /// The write address: no token, or not the one set.
+    Unauthorized,
+    /// A view name outside the one rule (`Reason::ViewName`).
+    BadViewName,
+    /// A view kind other than include / exclude.
+    BadViewKind,
+    /// An id in both `add` and `remove`; a view at the last `version`.
+    BadViewUpdate,
+    /// A new view name past `views.max_views`.
+    ViewsOverMax,
+    /// Another view write is running (one at a time).
+    WriteBusy,
+    /// The views store failed; nothing changed.
+    StoreError,
 }
 
 impl Code {
@@ -125,9 +149,18 @@ impl Code {
             Code::UnknownView => "unknown_view",
             Code::TooManyViews => "too_many_views",
             Code::BadWeights => "bad_weights",
+            Code::WeightOverMax => "weight_over_max",
             Code::BodyTimeout => "body_timeout",
             Code::BodyTooLarge => "body_too_large",
             Code::Internal => "internal",
+            Code::NotFound => "not_found",
+            Code::Unauthorized => "unauthorized",
+            Code::BadViewName => "bad_view_name",
+            Code::BadViewKind => "bad_view_kind",
+            Code::BadViewUpdate => "bad_view_update",
+            Code::ViewsOverMax => "views_over_max",
+            Code::WriteBusy => "write_busy",
+            Code::StoreError => "store_error",
         }
     }
 
@@ -136,6 +169,10 @@ impl Code {
             Code::BodyTimeout => StatusCode::REQUEST_TIMEOUT,
             Code::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Code::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+            Code::NotFound => StatusCode::NOT_FOUND,
+            Code::Unauthorized => StatusCode::UNAUTHORIZED,
+            Code::ViewsOverMax | Code::WriteBusy => StatusCode::CONFLICT,
+            Code::StoreError => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -162,8 +199,10 @@ impl From<Error> for Fail {
             Error::Request(Reason::Weights, _) => Code::BadWeights,
             Error::Request(Reason::TooManyViews, _) => Code::TooManyViews,
             Error::Request(Reason::UnknownView, _) => Code::UnknownView,
-            // The view-change kinds (ViewName, ViewKind, ViewUpdate) come
-            // from the write routes, not a request; ViewFile is a store fault.
+            Error::Request(Reason::ViewName, _) => Code::BadViewName,
+            Error::Request(Reason::ViewKind, _) => Code::BadViewKind,
+            Error::Request(Reason::ViewUpdate, _) => Code::BadViewUpdate,
+            // ViewFile: a store fault.
             _ => Code::Internal,
         };
         Fail(code, e.to_string())
@@ -186,13 +225,19 @@ fn short(mut message: String) -> String {
 impl Fail {
     /// `{"error": {"code", "message", "request_id"}}` with the code's status.
     fn json(self, request_id: &str) -> Response {
+        let status = self.0.http();
+        self.json_as(status, request_id)
+    }
+
+    /// `json` with another status (the write address: `unknown_view` 404).
+    fn json_as(self, status: StatusCode, request_id: &str) -> Response {
         self.log(request_id);
         let Fail(code, message) = self;
         let message = short(message);
         let body = serde_json::json!({
             "error": {"code": code.as_str(), "message": message, "request_id": request_id}
         });
-        json(code.http(), &body)
+        json(status, &body)
     }
 
     /// The code's status, the message, `x-error-code` in the metadata.
@@ -254,6 +299,11 @@ pub struct App {
     /// stops.
     draining: AtomicBool,
     stop: tokio::sync::watch::Sender<bool>,
+    /// `SIMILARIPY_VIEWS_TOKEN` (`views_token`): every call on the write
+    /// address needs it as `Authorization: Bearer`; None = no check.
+    token: Option<Box<[u8]>>,
+    /// One view write at a time (`write_busy` for the next, before its body).
+    write_slot: Semaphore,
 }
 
 impl App {
@@ -265,6 +315,9 @@ impl App {
         cfg.model.fill_name();
         cfg.check_timeouts()?;
         cfg.check_limits()?;
+        if !cfg.views.write_addr.is_empty() && cfg.views.path.as_os_str().is_empty() {
+            return Err("views.write_addr needs views.path: the store it writes".into());
+        }
         let block = cfg
             .server
             .block_size
@@ -285,6 +338,12 @@ impl App {
                 .enable_all()
                 .build()
                 .map_err(|e| e.to_string())?;
+            if !cfg.views.write_addr.is_empty() {
+                let stale = secs(cfg.timeouts.view_write);
+                for line in rt.block_on(views::ready_to_write(store, stale))? {
+                    eprintln!("similaripy-server: {line}");
+                }
+            }
             let threads = cfg.server.threads;
             let check = views::check(store, &cfg.views, &table, &mut sides, &mut reader, threads);
             // The views themselves: `describe_views`, after the config.
@@ -311,7 +370,19 @@ impl App {
             last_reload: AtomicU64::new(0),
             draining: AtomicBool::new(false),
             stop: tokio::sync::watch::channel(false).0,
+            token: None,
+            write_slot: Semaphore::new(1),
         })
+    }
+
+    /// The write address's token (main: `SIMILARIPY_VIEWS_TOKEN`); an empty
+    /// one is an error (a secret that didn't arrive must not open the writer).
+    pub fn views_token(mut self, token: Option<Vec<u8>>) -> Result<Self, String> {
+        if token.as_ref().is_some_and(|t| t.is_empty()) {
+            return Err("SIMILARIPY_VIEWS_TOKEN is set but empty".into());
+        }
+        self.token = token.map(Vec::into_boxed_slice);
+        Ok(self)
     }
 
     /// Serves `model` with the store's views, every one read again over it
@@ -394,13 +465,7 @@ impl App {
                 return false;
             }
         };
-        if !sides.keys().eq(s.sides.keys()) {
-            self.install(Served {
-                model: s.model.view(None, None),
-                table: s.table.clone(),
-                sides: Arc::new(sides),
-            });
-        }
+        self.keep_sides(&s, sides);
         if r.changed {
             let now = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -412,6 +477,18 @@ impl App {
             eprintln!("similaripy-server: reload: {line}");
         }
         r.changed
+    }
+
+    /// `sides` served with `s`'s model and table if its names changed (a
+    /// view added or removed; a view's change alone is the table's).
+    fn keep_sides(&self, s: &Served, sides: views::Sides) {
+        if !sides.keys().eq(s.sides.keys()) {
+            self.install(Served {
+                model: s.model.view(None, None),
+                table: s.table.clone(),
+                sides: Arc::new(sides),
+            });
+        }
     }
 
     /// `s` served from each thread's next request on.
@@ -544,7 +621,7 @@ impl App {
             if let Some(w) = weights.and_then(|w| w.iter().find(huge)) {
                 m.bad_request();
                 let e = format!("weight {w:e}: |weight| over {MAX_WEIGHT:e}");
-                return Err(Fail(Code::BadWeights, e));
+                return Err(Fail(Code::WeightOverMax, e));
             }
             let weights = weights.map(|w| &w[cut..]);
             let kept = Cut {
@@ -1212,6 +1289,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/ready", get(ready))
         .route("/config", get(config))
         .route("/v1/views", get(views))
+        .route("/v1/views/{name}", any(writes::elsewhere))
         .with_state(app)
         .merge(grpc)
 }
@@ -1279,8 +1357,20 @@ async fn post_json(app: &App, req: axum::extract::Request, e: Endpoint) -> Respo
 /// connection; hyper's timer covers headers only), unreadable 400. The rest
 /// of an oversized body is read and dropped after the 413 (`drain`).
 async fn read_body(app: &App, req: axum::extract::Request) -> Result<Bytes, Fail> {
-    let limit = app.cfg.limits.max_body_bytes;
-    let deadline = secs(app.cfg.timeouts.header_read);
+    let limit = (app.cfg.limits.max_body_bytes, "limits.max_body_bytes");
+    let deadline = (secs(app.cfg.timeouts.header_read), "timeouts.header_read");
+    read_limited(req, limit, deadline, true).await
+}
+
+/// `read_body` with its own limit and deadline (and their config keys, for
+/// the messages); `drain` false: the rest of an oversized body isn't read
+/// (the caller closes the connection).
+async fn read_limited(
+    req: axum::extract::Request,
+    (limit, limit_key): (usize, &str),
+    (deadline, deadline_key): (Duration, &str),
+    drain_rest: bool,
+) -> Result<Bytes, Fail> {
     let declared = req
         .headers()
         .get(header::CONTENT_LENGTH)
@@ -1290,10 +1380,10 @@ async fn read_body(app: &App, req: axum::extract::Request) -> Result<Bytes, Fail
     let expects = req.headers().contains_key(header::EXPECT);
     let mut body = req.into_body();
     if let Some(n) = declared.filter(|&n| n > limit as u64) {
-        if !expects {
+        if !expects && drain_rest {
             drain(body, limit, deadline);
         }
-        let e = format!("body of {n} bytes > limits.max_body_bytes = {limit}");
+        let e = format!("body of {n} bytes > {limit_key} = {limit}");
         return Err(Fail(Code::BodyTooLarge, e));
     }
     // One chunk (the usual small JSON body) is kept as is (no copy, no
@@ -1322,14 +1412,16 @@ async fn read_body(app: &App, req: axum::extract::Request) -> Result<Bytes, Fail
     match tokio::time::timeout(deadline, read).await {
         Ok(Ok(true)) => Ok(first.unwrap_or_else(|| Bytes::from(joined))),
         Ok(Ok(false)) => {
-            drain(body, limit, deadline);
-            let e = format!("body over limits.max_body_bytes = {limit}");
+            if drain_rest {
+                drain(body, limit, deadline);
+            }
+            let e = format!("body over {limit_key} = {limit}");
             Err(Fail(Code::BodyTooLarge, e))
         }
         Ok(Err(e)) => Err(Fail(Code::BadBody, e)),
         Err(_) => {
-            let e = "request body not received within timeouts.header_read";
-            Err(Fail(Code::BodyTimeout, e.into()))
+            let e = format!("request body not received within {deadline_key}");
+            Err(Fail(Code::BodyTimeout, e))
         }
     }
 }
