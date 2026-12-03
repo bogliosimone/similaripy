@@ -46,7 +46,7 @@ pub fn write_router(app: Arc<App>) -> Router {
                 .patch(patch_view)
                 .delete(delete_view),
         )
-        .method_not_allowed_fallback(not_found)
+        .method_not_allowed_fallback(wrong_method)
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app)
@@ -361,6 +361,16 @@ async fn not_found(Extension(Id(id)): Extension<Id>, req: axum::extract::Request
     let e = format!(
         "{} {}: not a route of the write address (views.write_addr); requests go to \
          server.addr",
+        req.method(),
+        req.uri().path()
+    );
+    fail(Fail(Code::NotFound, e), &id)
+}
+
+/// A write route asked with a method it doesn't take: 404 `not_found` too.
+async fn wrong_method(Extension(Id(id)): Extension<Id>, req: axum::extract::Request) -> Response {
+    let e = format!(
+        "{} {}: not a method of the write address (views.write_addr)",
         req.method(),
         req.uri().path()
     );

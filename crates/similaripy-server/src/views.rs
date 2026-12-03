@@ -679,9 +679,18 @@ pub async fn delete_view(
     // Known here, or a file this instance hasn't listed yet (S3 deletes a
     // missing key without an error: ask first).
     let known = table.load().get(name).is_some() || sides.contains_key(name);
-    if !known && store.inner.head(&at).await.is_err() {
-        let e = format!("no view named {name:?}");
-        return Err(Fail(Code::UnknownView, e));
+    if !known {
+        match store.inner.head(&at).await {
+            Ok(_) => {}
+            Err(object_store::Error::NotFound { .. }) => {
+                let e = format!("no view named {name:?}");
+                return Err(Fail(Code::UnknownView, e));
+            }
+            Err(e) => {
+                let e = format!("view {name:?}: delete: {e}");
+                return Err(Fail(Code::StoreError, e));
+            }
+        }
     }
     match store.inner.delete(&at).await {
         Ok(()) | Err(object_store::Error::NotFound { .. }) => {}

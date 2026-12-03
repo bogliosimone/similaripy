@@ -1694,6 +1694,8 @@ fn view_writes_past_max_and_other_methods() {
                 (StatusCode::NOT_FOUND, &"not_found".into()),
                 "{method} {path}"
             );
+            let msg = b["error"]["message"].as_str().unwrap();
+            assert!(msg.contains("not a method of the write address"), "{msg}");
             assert!(h.contains_key("x-request-id"));
         }
     });
