@@ -51,7 +51,7 @@ curl -s 127.0.0.1:8080/v1/recommend -d '{"history": [10, 20], "k": 3}'
 
 Same answer as `SparseKNN.load_model("models/v3").recommend([10, 20], k=3)`: same
 ids, same `float32` scores, at most `k` items (only those with a positive
-score: here 2). From Python, `similaripy.server.Client` makes the same calls
+score: here 2). From Python, [`similaripy.server.Client`](client.md) makes the same calls
 with the same arguments and results as `SparseKNN`.
 
 ## Install
