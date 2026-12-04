@@ -1,7 +1,7 @@
 # Server + Prometheus + Grafana + steady loadgen traffic (JSON and gRPC).
 # Up: podman compose up -d --build   (or docker compose)
 # Grafana: http://localhost:3000 (no login)  Prometheus: http://localhost:9090
-# Server: http://localhost:18080   Down: podman compose down
+# Server: http://localhost:18080 (requests), :18081 (view writes)   Down: podman compose down
 # Bigger model: podman compose --env-file ml-32m.env up -d   (README.md)
 name: similaripy-observability
 
@@ -16,13 +16,47 @@ services:
       SIMILARIPY_MODEL__PATH: /model
       SIMILARIPY_MODEL__NAME: ${MODEL_NAME:-demo}
       SIMILARIPY_SERVER__THREADS: ${THREADS:-4}
+      # the writer: view writes on their own address (no token: a local demo;
+      # the server logs a warning)
+      SIMILARIPY_VIEWS__WRITE_ADDR: 0.0.0.0:8081
     volumes:
       - ${MODEL_DIR:-../../../tests/data/sparseknn-format1}:/model:ro
       - ${SERVER_CONFIG:-./demo/server.toml}:/config/server.toml:ro
-      - ./demo/views:/views:ro
+      - views:/views
     ports:
       # 18080: something on macOS intercepts 8080 for h2c (S5g notes)
       - 127.0.0.1:18080:8080
+      - 127.0.0.1:18081:8081
+
+  # A second instance, a reader: the same model and store, mounted read-only;
+  # no traffic, it shows the views reaching another instance (the dashboard's
+  # view panels, one line per instance)
+  replica:
+    image: localhost/similaripy-server:observability
+    depends_on: [server]
+    command: ["--config", "/config/server.toml"]
+    environment:
+      SIMILARIPY_MODEL__PATH: /model
+      SIMILARIPY_MODEL__NAME: ${MODEL_NAME:-demo}
+      SIMILARIPY_SERVER__THREADS: "1"
+    volumes:
+      - ${MODEL_DIR:-../../../tests/data/sparseknn-format1}:/model:ro
+      - ${SERVER_CONFIG:-./demo/server.toml}:/config/server.toml:ro
+      - views:/views:ro
+
+  # The views job, once at start: the two views the requests name, written
+  # through the writer (PUT = Python's Client.set_view). Until it has run, the
+  # requests naming them are 400 unknown_view.
+  views-job:
+    image: docker.io/curlimages/curl:8.11.1
+    depends_on: [server]
+    network_mode: service:server
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        curl -sSf --retry 30 --retry-connrefused --retry-delay 1 -X PUT 127.0.0.1:8081/v1/views/in_stock
+        -d '{"ids": [10, 20, 30, 40, 50], "kind": "include"}' &&
+        curl -sSf -X PUT 127.0.0.1:8081/v1/views/blocked -d '{"ids": [30], "kind": "exclude"}'
 
   # loadgen takes an IP, not a host name: it shares the server's network
   # (127.0.0.1 = the server). One --duration step, restarted at the end, so
@@ -69,3 +103,6 @@ services:
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - 127.0.0.1:3000:3000
+
+volumes:
+  views:   # the views store; podman compose down -v empties it

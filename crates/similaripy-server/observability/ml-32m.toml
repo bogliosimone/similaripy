@@ -1,1 +1,5 @@
-# ML-32M: the server's default limits, no views.
+# ML-32M: the server's default limits, and the demo's views store
+# (the views job's ids are ML-32M movie ids too).
+[views]
+path = "/views"
+reload_interval = 2
