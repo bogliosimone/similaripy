@@ -28,7 +28,7 @@ from typing import Literal
 import numpy as np
 from scipy.sparse import issparse, sparray, spmatrix
 
-from . import _core  # ty: ignore[unresolved-import]  (compiled, no stub)
+from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 from ._s_plus import SparseInput, _canonical_csr
 
 __all__ = ["SparseKNN"]

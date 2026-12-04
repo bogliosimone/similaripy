@@ -7,7 +7,7 @@ from typing import Literal
 import numpy as np
 import scipy.sparse as sps
 
-from . import _core  # ty: ignore[unresolved-import]  (compiled, no stub)
+from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 from ._s_plus import Csr, SparseInput, _canonical_csr, _indptr_dtype
 
 __all__ = ["binarize", "bm25", "bm25plus", "normalize", "tfidf"]

@@ -18,7 +18,7 @@ import numpy as np
 import scipy.sparse as sp
 from numpy.typing import ArrayLike
 
-from . import _core  # ty: ignore[unresolved-import]  (compiled, no stub)
+from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 from ._s_plus import _canonical_csr, _indptr_dtype
 from .serving import _check_ids, _ids
 
