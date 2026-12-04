@@ -41,26 +41,51 @@ def _wait(pred, what, timeout=10.0):
         time.sleep(0.05)
 
 
-@pytest.fixture(scope="module")
-def url(tmp_path_factory):
-    """A server on MODEL, a free port, idle keep-alive connections closed after 1 s."""
+def _server(tmp_path_factory, *extra, env=None):
+    """A server on MODEL, free ports, idle keep-alive connections closed after 1 s: (process,
+    stderr log)."""
     binary = os.environ.get("SIMILARIPY_SERVER_BIN")
     if not binary:
         pytest.skip("SIMILARIPY_SERVER_BIN not set (cargo build -p similaripy-server)")
     log = tmp_path_factory.mktemp("server") / "stderr.log"
     args = [binary, "--model", str(MODEL), "--model.name", "fmt1", "--addr", "127.0.0.1:0"]
-    args += ["--timeouts.header_read", "1"]
+    args += ["--timeouts.header_read", "1", *extra]
     with open(log, "w") as err:
-        proc = subprocess.Popen(args, stderr=err)
+        proc = subprocess.Popen(args, stderr=err, env=None if env is None else {**os.environ, **env})
+    return proc, log
+
+
+def _addr(proc, log, pattern):
+    def addr():
+        assert proc.poll() is None, log.read_text()  # exited: its error
+        m = re.search(pattern, log.read_text())
+        return m and m.group(1)
+
+    _wait(addr, pattern)
+    return f"http://{addr()}"
+
+
+@pytest.fixture(scope="module")
+def url(tmp_path_factory):
+    proc, log = _server(tmp_path_factory)
     try:
+        yield _addr(proc, log, r"listening on (\S+)")
+    finally:
+        proc.terminate()
+        proc.wait(10)
 
-        def addr():
-            assert proc.poll() is None, log.read_text()  # exited: its error
-            m = re.search(r"listening on (\S+)", log.read_text())
-            return m and m.group(1)
 
-        _wait(addr, "the server's address")
-        yield f"http://{addr()}"
+TOKEN = "tok-1"  # a made-up test token
+
+
+@pytest.fixture(scope="module")
+def writer(tmp_path_factory):
+    """A writer (views.write_addr, a token) on an empty views folder: (request url, write url)."""
+    store = tmp_path_factory.mktemp("views")
+    args = ["--views.path", str(store), "--views.write_addr", "127.0.0.1:0"]
+    proc, log = _server(tmp_path_factory, *args, env={"SIMILARIPY_VIEWS_TOKEN": TOKEN})
+    try:
+        yield _addr(proc, log, r"listening on (\S+)"), _addr(proc, log, r"view writes on (\S+)")
     finally:
         proc.terminate()
         proc.wait(10)
@@ -130,6 +155,7 @@ def test_return_info_and_request_id(client):
         (lambda c: c.recommend([20], views=["nope"]), "unknown_view", True),
         (lambda c: c.score([20], [30], views=["nope"]), "unknown_view", True),
         (lambda c: c.recommend([20], views=["a"] * 9), "too_many_views", True),
+        (lambda c: c.recommend([20], weights=[1e31]), "weight_over_max", False),  # in process: no limit
     ],
 )
 def test_server_errors(client, model, call, code, value_error):
@@ -142,6 +168,8 @@ def test_server_errors(client, model, call, code, value_error):
     if value_error:
         with pytest.raises(ValueError):
             call(model)
+    else:
+        call(model)
     assert client.recommend([20], k=1)[0].tolist() == [30]  # the connection still works
 
 
@@ -215,13 +243,16 @@ def test_bad_client_arguments():
 
 def test_same_signatures_as_the_library():
     """Rule 13: every call both have takes SparseKNN's arguments with its defaults, plus
-    request_id and return_info (no num_threads: the server has its own threads)."""
-    extra = ["request_id=None", "return_info=False"]
-    for name in ("recommend", "score"):
-        params = lambda f: [
-            str(p.replace(annotation=inspect.Parameter.empty)) for p in inspect.signature(f).parameters.values()
-        ]
-        lib = [s for s in params(getattr(SparseKNN, name)) if not s.startswith("num_threads")]
+    request_id (and return_info for the request calls; no num_threads: the server has its own
+    threads)."""
+    params = lambda f: [
+        f"{p.kind.name} {p.replace(annotation=inspect.Parameter.empty)}"
+        for p in inspect.signature(f).parameters.values()
+    ]
+    for name in ("recommend", "score", "set_view", "update_view", "delete_view", "get_view", "list_views"):
+        extra = ["request_id=None", "return_info=False"] if name in ("recommend", "score") else ["request_id=None"]
+        extra = [f"KEYWORD_ONLY {e}" for e in extra]
+        lib = [s for s in params(getattr(SparseKNN, name)) if "num_threads" not in s]
         assert params(getattr(Client, name)) == lib + extra, name
 
 
@@ -346,7 +377,7 @@ def test_retries_a_draining_server_only(monkeypatch):
     """503 is tried again, other error answers never are."""
     answers = []
 
-    def fake_send(self, method, path, body, request_id):
+    def fake_send(self, method, path, body, request_id, write=False):
         return answers.pop(0), {}, b'{"error": {"code": "x", "message": "m", "request_id": "r"}}'
 
     monkeypatch.setattr(Client, "_send", fake_send)
@@ -398,3 +429,214 @@ def test_waiting_for_a_free_connection_is_bounded_by_the_timeout():
     c._slots.release()
     with pytest.raises(ServerError):  # free again: the call goes out
         c.recommend([1])
+
+
+# --- views: the writer (views.write_addr) against SparseKNN doing the same calls
+
+
+def _record(r):
+    """A record without what differs by design: `modified` (the time) and `error` (server only)."""
+    return {k: v for k, v in r.items() if k not in ("modified", "error")}
+
+
+def _server_raises_like_the_library(model, client, call):
+    """A bad value only the server can see (no such view, an id in add and remove): a
+    ServerError that is SparseKNN's ValueError, with its message."""
+    with pytest.raises(ValueError) as want:
+        call(model)
+    with pytest.raises(ServerError) as got:
+        call(client)
+    assert isinstance(got.value, ValueError) and got.value.message == str(want.value)
+
+
+def test_views_same_as_the_library(writer):
+    req_url, write_url = writer
+    m = SparseKNN.load_model(MODEL)
+    with Client(write_url, token=TOKEN) as w, Client(req_url) as c:
+        both = lambda f: (f(w), f(m))
+        for f in (
+            lambda x: x.set_view("stock", [10, 30, 50, 99], kind="include"),
+            lambda x: x.set_view("blocked", np.array([60], dtype=np.int32), kind="exclude"),
+            lambda x: x.update_view("stock", add=[70], remove=[10]),
+            lambda x: x.update_view("stock", add=[30]),  # no change: version kept
+            lambda x: x.update_view("stock"),
+            lambda x: x.set_view("stock", [30, 50, 70, 99], kind="include"),  # the same set
+        ):
+            got, want = both(f)
+            assert _record(got) == _record(want) and "error" not in got
+        got, want = both(lambda x: x.get_view("stock"))
+        assert got["kind"] == want["kind"] and got["ids"].dtype == np.int64
+        assert np.array_equal(got["ids"], want["ids"])
+        listed = w.list_views()
+        assert listed == c.list_views()  # the request address lists the same
+        assert [_record(r) for r in listed] == [_record(r) for r in m.list_views()] and all(
+            r["error"] is None for r in listed
+        )
+        for views in (["stock"], ["blocked"], ["stock", "blocked"]):
+            assert _same(c.recommend([20, 40], views=views), m.recommend([20, 40], views=views))
+            assert np.array_equal(c.score([20], [30, 60, 70], views=views), m.score([20], [30, 60, 70], views=views))
+        # unknown ids only: a change in the store (kept for a later model), none in process
+        got, want = both(lambda x: x.update_view("stock", add=[999]))
+        assert got["version"] == want["version"] + 1 and got["unknown"] == want["unknown"] == 1
+        copy = w.get_view("stock")
+        assert w.set_view("copy", **copy)["known"] == copy["ids"].size  # get_view's answer is set_view's arguments
+        for name in ("stock", "blocked", "copy"):
+            assert w.delete_view(name) is None
+        assert w.list_views() == [] == c.list_views()
+
+
+@pytest.mark.parametrize(
+    "call, exc",
+    [
+        (lambda m: m.set_view("A", [1], kind="include"), ValueError),
+        (lambda m: m.set_view("", [1], kind="include"), ValueError),
+        (lambda m: m.set_view("a/b", [1], kind="include"), ValueError),  # would reach another route
+        (lambda m: m.set_view("é\n", [1], kind="include"), ValueError),
+        (lambda m: m.set_view("x" * 65, [1], kind="include"), ValueError),
+        (lambda m: m.set_view("a", [1], kind="x"), ValueError),
+        (lambda m: m.set_view(5, [1], kind="include"), TypeError),
+        (lambda m: m.set_view("a", [1], kind=None), TypeError),
+        (lambda m: m.set_view("a", [1.5], kind="include"), TypeError),
+        (lambda m: m.update_view("A", add=[1]), ValueError),
+        (lambda m: m.update_view("a", remove=[0.5]), TypeError),
+        (lambda m: m.get_view(None), TypeError),
+        (lambda m: m.delete_view("a b"), ValueError),
+        # two errors: the one SparseKNN checks first
+        (lambda m: m.set_view("A", [1], kind="x"), ValueError),
+        (lambda m: m.set_view(5, [1.5], kind=None), TypeError),
+        (lambda m: m.update_view(5, add=[1.5]), TypeError),
+    ],
+)
+def test_bad_view_arguments_raise_as_the_library_and_never_reach_the_server(call, exc):
+    _raises_like_the_library(SparseKNN.load_model(MODEL), Client("http://127.0.0.1:9", token=TOKEN), call, exc)
+
+
+def test_view_values_only_the_server_sees(writer):
+    m = SparseKNN.load_model(MODEL)
+    with Client(writer[1], token=TOKEN) as w:
+        for x in (w, m):
+            x.set_view("a", [10], kind="include")
+        for call in (
+            lambda x: x.get_view("nope"),
+            lambda x: x.delete_view("nope"),
+            lambda x: x.update_view("nope", add=[10]),
+            lambda x: x.update_view("a", add=[20], remove=[20]),
+            lambda x: x.update_view("nope", add=[20], remove=[20]),  # both: the overlap first
+        ):
+            _server_raises_like_the_library(m, w, call)
+        w.delete_view("a")
+
+
+def test_view_calls_on_the_wrong_address_or_token(writer):
+    req_url, write_url = writer
+    with Client(req_url, token=TOKEN) as c:  # the request address serves no view call but the list
+        for call in (lambda: c.set_view("a", [10], kind="include"), lambda: c.get_view("a")):
+            with pytest.raises(ServerError) as e:
+                call()
+            assert e.value.status == 404 and e.value.code == "not_found" and not isinstance(e.value, ValueError)
+    for token in (None, "wrong"):
+        with Client(write_url, token=token) as w:
+            for call in (w.list_views, lambda: w.set_view("a", [10], kind="include")):
+                with pytest.raises(ServerError) as e:
+                    call()
+                assert e.value.status == 401 and e.value.code == "unauthorized"
+    with Client(write_url, token=TOKEN + "\n") as w:  # a secret file's newline: dropped, as the server does
+        assert w.list_views() == []
+
+
+def test_bad_tokens():
+    for token in ("", "\n", "a b", "é", "a\tb", 5):
+        with pytest.raises(ValueError, match="token") as e:
+            Client(token=token)
+        assert "a b" not in str(e.value)  # never echoed
+    assert TOKEN not in repr(Client(token=TOKEN))
+
+
+def _hold_the_write_slot(write_url):
+    """A write whose body never finishes: the writer's one write slot is taken."""
+    host, port = write_url.removeprefix("http://").rsplit(":", 1)
+    s = socket.create_connection((host, int(port)))
+    s.sendall(b"PUT /v1/views/held HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n" % TOKEN.encode())
+    s.sendall(b"Content-Length: 100\r\n\r\n{")
+    return s
+
+
+@pytest.mark.parametrize("n", [10, 300_000])  # 300k ids: a body past 1 MiB asks first
+def test_a_refused_write_is_the_servers_answer(writer, n):
+    """write_busy / unauthorized close the connection unread: a large body asks first
+    (Expect: 100-continue), so the refusal arrives as itself, not as a reset mid-body."""
+    ids = list(range(n))
+    held = _hold_the_write_slot(writer[1])
+    try:
+        time.sleep(0.2)
+        with Client(writer[1], token=TOKEN) as w:
+            for _ in range(2):  # the refused connection is dropped, not pooled
+                with pytest.raises(ServerError) as e:
+                    w.set_view("big", ids, kind="exclude")
+                assert e.value.status == 409 and e.value.code == "write_busy"
+    finally:
+        held.close()
+    with Client(writer[1], token="wrong") as w, pytest.raises(ServerError, match="unauthorized"):
+        w.set_view("big", ids, kind="exclude")
+    with Client(writer[1], token=TOKEN) as w:
+        _wait(lambda: _set_or_busy(w, ids), "the held write to end")
+        t = time.monotonic()
+        assert w.set_view("big", ids[::-1], kind="exclude")["given"] == n  # no change, no 1 s wait
+        assert time.monotonic() - t < 0.9
+        w.delete_view("big")
+
+
+def _set_or_busy(w, ids):
+    try:
+        return w.set_view("big", ids, kind="exclude")["given"] == len(ids)
+    except ServerError as e:
+        assert e.code == "write_busy"
+        return False
+
+
+def test_writes_are_sent_once_reads_retried(monkeypatch):
+    """A write is never sent again (one that landed and timed out would be applied twice, and a
+    second DELETE answers unknown_view); reads retry as the request calls; DNS never."""
+    sends = []
+
+    def no_answer(self, method, *args, **kwargs):
+        sends.append(method)
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(Client, "_send", no_answer)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    c = Client(max_retries=2, token=TOKEN)
+    for call in (
+        lambda: c.set_view("a", [1], kind="include"),
+        lambda: c.update_view("a", add=[1]),
+        lambda: c.delete_view("a"),
+    ):
+        sends.clear()
+        with pytest.raises(ConnectionError):
+            call()
+        assert len(sends) == 1
+    for call in (lambda: c.get_view("a"), c.list_views):
+        sends.clear()
+        with pytest.raises(ConnectionError):
+            call()
+        assert sends == ["GET"] * 3
+    monkeypatch.undo()
+    tries = []
+    orig = Client._send_on_pool
+    monkeypatch.setattr(Client, "_send_on_pool", lambda self, *a: tries.append(1) or orig(self, *a))
+    with pytest.raises(ConnectionError):
+        Client("http://does-not-exist.invalid", timeout=1.0, max_retries=2).recommend([1])
+    assert len(tries) == 1
+
+
+def test_a_write_after_idle_takes_a_new_connection(writer):
+    """The writer closed the idle connection (timeouts.header_read = 1 s): a write never uses
+    it, so it neither fails on it nor is sent again."""
+    with Client(writer[1], token=TOKEN) as w:
+        assert w.list_views() == [] and len(w._idle) == 1
+        time.sleep(1.5)
+        assert w.set_view("fresh", [10], kind="include")["version"] == 1
+        for _ in range(3):
+            w.update_view("fresh", add=[20])
+        w.delete_view("fresh")
+        assert len(w._idle) <= 1  # a write's connection is closed, never pooled

@@ -20,11 +20,14 @@ at once.
 import http.client
 import json
 import os
+import select
+import socket
+import ssl
 import threading
 import time
 import urllib.parse
 import weakref
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 import numpy as np
 
@@ -66,7 +69,12 @@ class _ServerValueError(ServerError, ValueError):
 # The server's codes for what SparseKNN raises as ValueError
 # (`bad_weights`: a wrong length or a non-finite weight, both checked here first;
 # `weight_over_max`, |w| > 1e30, is a server-only limit: a ServerError)
-_VALUE_CODES = frozenset({"unknown_view", "too_many_views", "bad_weights"})
+_VALUE_CODES = frozenset(
+    {"unknown_view", "too_many_views", "bad_weights", "bad_view_name", "bad_view_kind", "bad_view_update"}
+)
+
+# No answer that a retry can't fix: a name that doesn't resolve, a refused certificate.
+_FINAL = (socket.gaierror, ssl.SSLCertVerificationError)
 
 # Errors of a kept-alive connection the server closed while idle: the request
 # never reached it, so it is sent again once on a new connection.
@@ -88,9 +96,13 @@ if hasattr(os, "register_at_fork"):  # not on Windows
 
 class Client:
     """
-    A client of `similaripy-server`: `recommend` and `score` as
-    `SparseKNN`'s, over HTTP / JSON. The answers are the bits of
+    A client of `similaripy-server`: `recommend`, `score` and the view calls
+    as `SparseKNN`'s, over HTTP / JSON. The answers are the bits of
     `SparseKNN.load_model` on the server's model with the same views.
+
+    The request calls go to the server's address; the view writes and
+    `get_view` to the writer's (`views.write_addr`, with its `token`): one
+    client per address. `list_views` works on both.
 
     Safe to share across threads: calls take a kept-alive connection from a
     pool of at most `max_connections` (a call waits while all are in use), so
@@ -101,6 +113,9 @@ class Client:
         url: the server's request address, e.g. 'http://127.0.0.1:8080'
             (https: behind a TLS proxy; the server itself has no TLS). A
             path is a prefix of every route.
+        token: the writer's `SIMILARIPY_VIEWS_TOKEN`, sent as
+            `Authorization: Bearer` on the view calls (never on the
+            request calls, never shown); one trailing newline is dropped.
         transport: 'http' (HTTP / JSON).
         timeout: seconds to connect, to wait for each answer, and to wait
             for a free connection.
@@ -108,10 +123,12 @@ class Client:
         max_retries: times a call is tried again on no answer (a refused
             connection, a timeout, a cut answer) or a 503 (e.g. a load
             balancer with no ready server), after 0.1 s, 0.2 s, 0.4 s, ...;
-            other error answers never are.
+            other error answers never are, nor are view writes, a name that
+            doesn't resolve or a refused certificate.
 
     Raises:
-        ValueError: on a bad `url`, `transport`, `timeout`,
+        ValueError: on a bad `url`, `token` (1 or more printable ASCII
+            characters without spaces), `transport`, `timeout`,
             `max_connections` or `max_retries`.
 
     Examples:
@@ -127,6 +144,7 @@ class Client:
         self,
         url: str = "http://127.0.0.1:8080",
         *,
+        token: str | None = None,
         transport: str = "http",
         timeout: float = 10.0,
         max_connections: int = 10,
@@ -141,6 +159,11 @@ class Client:
             raise ValueError(f"url must be http://host[:port][/prefix] or https://..., got {url!r}")
         if any(ch <= " " or ch == "\x7f" for ch in u.netloc + u.path):
             raise ValueError(f"url must have no spaces or control characters, got {url!r}")
+        if token is not None:
+            t = token.removesuffix("\n") if isinstance(token, str) else None
+            if not (t and all("!" <= ch <= "~" for ch in t)):
+                raise ValueError("token must be 1 or more printable ASCII characters without spaces")  # never echoed
+            token = t
         if transport != "http":
             raise ValueError(f"transport must be 'http', got {transport!r}")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
@@ -155,6 +178,7 @@ class Client:
         self._timeout = float(timeout)
         self._max_connections = max_connections
         self._max_retries = max_retries
+        self._auth = None if token is None else f"Bearer {token}"
         self._reset()
         _CLIENTS.add(self)
 
@@ -311,6 +335,151 @@ class Client:
         del a["scores"]
         return (scores, a) if return_info else scores
 
+    def set_view(
+        self,
+        name: str,
+        ids: list[int] | np.ndarray,
+        *,
+        kind: Literal["include", "exclude"],
+        request_id: str | None = None,
+    ) -> dict:
+        """
+        Creates view `name` on the writer, or replaces it whole
+        (`PUT /v1/views/{name}`), as `SparseKNN.set_view`; every instance
+        reading the views store serves it within `views.reload_interval`.
+
+        Unlike in process, a change only to ids the model doesn't have is a
+        change: the store keeps them for a later model, so `version` + 1.
+
+        Args:
+            name: 1 to 64 characters of a-z, 0-9, _ and -.
+            ids: item ids; ids the model doesn't have are kept, not served.
+            kind: "include" or "exclude", required.
+            request_id: the call's id, as `recommend`'s.
+
+        Returns:
+            record: the view's record (as `list_views`, without `error`) plus
+                `given` (ids passed) and `unknown` (those the model doesn't
+                have).
+
+        Raises:
+            TypeError: on non-integer ids, or a `name` or `kind` that isn't a
+                str.
+            ValueError: on a bad name or kind.
+            ServerError: on another refusal (e.g. `write_busy`: another write
+                is running, retry; `unauthorized`; `not_found` on the request
+                address).
+            ConnectionError: on no answer (never sent again: retry yourself).
+            TimeoutError: on no answer within `timeout`.
+        """
+        ids = _ids("ids", ids)  # SparseKNN's order of checks
+        _str(name), _str(kind)
+        if kind not in ("include", "exclude"):
+            raise ValueError(f'kind must be "include" or "exclude", got {_dbg(kind)}')
+        return self._write("PUT", name, {"ids": ids.tolist(), "kind": kind}, request_id)
+
+    def update_view(
+        self,
+        name: str,
+        *,
+        add: list[int] | np.ndarray | None = None,
+        remove: list[int] | np.ndarray | None = None,
+        request_id: str | None = None,
+    ) -> dict:
+        """
+        Adds ids to and removes ids from view `name`'s list in one change on
+        the writer (`PATCH /v1/views/{name}`), as `SparseKNN.update_view`.
+
+        Args:
+            name: an existing view.
+            add: ids to add to the list.
+            remove: ids to remove from the list.
+            request_id: the call's id, as `recommend`'s.
+
+        Returns:
+            record: as `set_view`'s.
+
+        Raises:
+            TypeError: on non-integer ids or a `name` that isn't a str.
+            ValueError: on a bad name, no view `name`, or an id in both `add`
+                and `remove`.
+            ServerError: as `set_view`'s.
+            ConnectionError: on no answer (never sent again).
+            TimeoutError: on no answer within `timeout`.
+        """
+        body = {"add": _json_ids("add", add), "remove": _json_ids("remove", remove)}
+        return self._write("PATCH", name, body, request_id)
+
+    def delete_view(self, name: str, *, request_id: str | None = None) -> None:
+        """
+        Removes view `name` on the writer (`DELETE /v1/views/{name}`), as
+        `SparseKNN.delete_view`.
+
+        Args:
+            name: an existing view.
+            request_id: the call's id, as `recommend`'s.
+
+        Raises:
+            TypeError: on a `name` that isn't a str.
+            ValueError: on a bad name or no view `name`.
+            ServerError: as `set_view`'s.
+            ConnectionError: on no answer (never sent again).
+            TimeoutError: on no answer within `timeout`.
+        """
+        self._write("DELETE", name, None, request_id)
+
+    def get_view(self, name: str, *, request_id: str | None = None) -> dict:
+        """
+        View `name`'s list and kind on the writer (`GET /v1/views/{name}`),
+        as `SparseKNN.get_view`: `client.set_view(other, **client.get_view(name))`
+        copies a view.
+
+        Args:
+            name: an existing view.
+            request_id: the call's id, as `recommend`'s.
+
+        Returns:
+            view: `{"ids": ..., "kind": ...}`: the ids of its list the model
+                has (int64, ascending) and "include" or "exclude".
+
+        Raises:
+            TypeError: on a `name` that isn't a str.
+            ValueError: on a bad name or no view `name`.
+            ServerError: on another refusal (e.g. `not_found` on the request
+                address).
+            ConnectionError: on no answer.
+            TimeoutError: on no answer within `timeout`.
+        """
+        status, headers, a = self._call("GET", _view_path(name), None, request_id)
+        try:
+            return {"ids": np.array(a["ids"], dtype=np.int64), "kind": a["kind"]}
+        except (KeyError, TypeError, ValueError):
+            raise _not_the_servers(status, headers, a) from None
+
+    def list_views(self, *, request_id: str | None = None) -> list[dict]:
+        """
+        Every view's record, by name (`GET /v1/views`), as
+        `SparseKNN.list_views`, plus `error`.
+
+        Args:
+            request_id: the call's id, as `recommend`'s.
+
+        Returns:
+            records: one dict per view, `SparseKNN.list_views`' keys plus
+                `error`: None, or why the view's file failed to read (the
+                view is served as it was; never read: `kind`, `version`,
+                `modified`, `known` and `allowed` are None).
+
+        Raises:
+            ServerError: on a refusal (e.g. `unauthorized` on the writer).
+            ConnectionError: on no answer.
+            TimeoutError: on no answer within `timeout`.
+        """
+        status, headers, a = self._call("GET", "/v1/views", None, request_id)
+        if not isinstance(a.get("views"), list):
+            raise _not_the_servers(status, headers, a)
+        return a["views"]
+
     def health(self) -> bool:
         """
         Whether the server's process answers, e.g. for a probe.
@@ -331,16 +500,29 @@ class Client:
         """
         return self._probe("/ready")
 
+    def _write(self, method, name, body, request_id):
+        """A view write: sent once (LC5: a write that landed and timed out
+        would be sent twice; a second DELETE answers `unknown_view`)."""
+        status, headers, a = self._call(method, _view_path(name), body, request_id, write=True)
+        if method == "DELETE":
+            return None
+        if not isinstance(a.get("version"), int):
+            raise _not_the_servers(status, headers, a)
+        return a
+
     def _probe(self, path):
         try:
             return self._send("GET", path, None, None)[0] == 200
         except OSError:  # no answer (TimeoutError and ConnectionError too)
             return False
 
-    def _send(self, method, path, body, request_id):
+    def _send(self, method, path, body, request_id, write=False):
         """One request on a pooled connection: (status, headers, raw body). A
-        kept-alive connection the server closed while idle is replaced once."""
+        kept-alive connection the server closed while idle is replaced once;
+        a write takes a new connection (never sent twice)."""
         headers = {} if request_id is None else {"x-request-id": _request_id(request_id)}
+        if self._auth is not None and path.startswith("/v1/views"):
+            headers["authorization"] = self._auth
         data = None
         if body is not None:
             data = json.dumps({k: v for k, v in body.items() if v is not None}).encode()
@@ -348,22 +530,24 @@ class Client:
         if not self._slots.acquire(timeout=self._timeout):
             raise TimeoutError(f"{self.url}: no free connection within {self._timeout} s (max_connections)")
         try:
-            return self._send_on_pool(method, path, data, headers)
+            return self._send_on_pool(method, path, data, headers, write)
         finally:
             self._slots.release()
 
-    def _send_on_pool(self, method, path, data, headers):
+    def _send_on_pool(self, method, path, data, headers, write):
         """`_send` on a connection of the pool (a slot held)."""
         for attempt in (0, 1):
             c = None
-            if attempt == 0:
+            # ponytail: a write opens a new connection and closes it after (one connect, writes
+            # are rare), so a stale idle one can't fail it and it is never resent
+            if attempt == 0 and not write:
                 with self._lock:
                     c = self._idle.pop() if self._idle else None
             reused = c is not None
             if c is None:
                 c = self._cls(self._host, timeout=self._timeout)
             try:
-                c.request(method, self._prefix + path, data, headers)
+                sent = _request(c, method, self._prefix + path, data, headers)
                 r = c.getresponse()
                 raw = r.read()
             except _STALE:
@@ -383,7 +567,7 @@ class Client:
             except BaseException:
                 c.close()  # half a request or answer on it: never reuse
                 raise
-            if r.will_close:
+            if r.will_close or not sent or write:
                 c.close()
             else:
                 with self._lock:
@@ -391,15 +575,18 @@ class Client:
             return r.status, r.headers, raw
         raise AssertionError("unreachable")
 
-    def _call(self, method, path, body=None, request_id=None):
-        for attempt in range(self._max_retries + 1):
-            last = attempt == self._max_retries
+    def _call(self, method, path, body=None, request_id=None, write=False):
+        tries = 1 if write else self._max_retries + 1
+        for attempt in range(tries):
+            last = attempt == tries - 1
             try:
-                status, headers, raw = self._send(method, path, body, request_id)
-            except OSError:
-                if last:
+                status, headers, raw = self._send(method, path, body, request_id, write)
+            except OSError as e:
+                if last or isinstance(e.__cause__, _FINAL):
                     raise
             else:
+                if status == 204 and method == "DELETE":
+                    return status, headers, None
                 if status == 200:
                     try:
                         answer = json.loads(raw)
@@ -412,6 +599,34 @@ class Client:
                     raise _server_error(status, headers, raw)
             time.sleep(0.1 * 2**attempt)
         raise AssertionError("unreachable")
+
+
+# Bodies past this size ask first (`Expect: 100-continue`, curl's threshold): a
+# refusal before the body is read (409 `write_busy`, 401, 413) closes the
+# connection, which mid-body reaches the client as a reset, not as the answer.
+_EXPECT_BYTES = 1 << 20
+
+
+def _request(c, method, url, data, headers):
+    """`c.request`, a large body sent only on the server's 100 Continue (or
+    after 1 s of silence, as curl): False when the server refused first and
+    the body was never sent (the connection is then closed)."""
+    # ponytail: plain HTTP only (an SSL socket can't peek); https sends at once
+    if data is None or len(data) <= _EXPECT_BYTES or isinstance(c, http.client.HTTPSConnection):
+        c.request(method, url, data, headers)
+        return True
+    c.putrequest(method, url)
+    for k, v in {**headers, "content-length": str(len(data)), "expect": "100-continue"}.items():
+        c.putheader(k, v)
+    c.endheaders()
+    if select.select([c.sock], [], [], 1.0)[0]:
+        head = c.sock.recv(64, socket.MSG_PEEK)
+        if not head.startswith(b"HTTP/1.1 100 "):
+            return False  # the final answer already: getresponse reads it
+        # ponytail: "HTTP/1.1 100 Continue\r\n\r\n" arrives in one segment (25 bytes)
+        c.sock.recv(head.index(b"\r\n\r\n") + 4)
+    c.send(data)
+    return True
 
 
 def _not_the_servers(status, headers, answer):
@@ -438,13 +653,40 @@ def _request_id(rid):
     return rid
 
 
+def _not_instance(x, typ):
+    what = "'None'" if x is None else f"{type(x).__name__!r} object"  # PyO3's wording
+    return TypeError(f"{what} is not an instance of {typ!r}")
+
+
 def _bool(x):
     """A bool as `SparseKNN` takes it (the JSON server would answer a
     `bad_json` ServerError, not SparseKNN's TypeError)."""
     if not isinstance(x, (bool, np.bool_)):
-        what = "'None'" if x is None else f"{type(x).__name__!r} object"  # PyO3's wording
-        raise TypeError(f"{what} is not an instance of 'bool'")
+        raise _not_instance(x, "bool")
     return bool(x)
+
+
+def _str(x):
+    if not isinstance(x, str):
+        raise _not_instance(x, "str")
+    return x
+
+
+def _dbg(s):
+    """`s` quoted as the core's messages quote it (Rust's `{:?}`; the same
+    for printable text and the usual escapes)."""
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _view_path(name):
+    """`/v1/views/{name}`, the name checked here: an empty name or one with a
+    `/` would reach another route."""
+    if not (1 <= len(_str(name)) <= 64 and all(ch in _NAME_CHARS for ch in name)):
+        raise ValueError(f"view name {_dbg(name)}: 1-64 of a-z 0-9 _ -")
+    return f"/v1/views/{name}"
+
+
+_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-")
 
 
 def _json_ids(name, ids):
