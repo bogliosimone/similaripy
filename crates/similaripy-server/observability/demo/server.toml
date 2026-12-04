@@ -1,10 +1,13 @@
 # The demo model (tests/data/sparseknn-format1: ids 10..70) with small limits,
-# so demo/requests.jsonl moves every panel: k 100 > k_max (bad request),
-# 10 ids > max_history (truncated), ids 99 / 1000 (unknown), a view.
+# so demo/requests.jsonl moves every panel: k 100 > max_k (bad request),
+# 10 ids > max_history (truncated), ids 99 / 1000 (unknown), two views.
 [limits]
-k_max = 50
+max_k = 50
 max_history = 8
 
-# demo/views/in_stock.include.txt, mounted as /views
+# The views store, a volume shared by the two instances (compose.yaml): the
+# writer (`server`, views.write_addr set in compose.yaml) writes it, the
+# reader (`replica`) mounts it read-only; the `views-job` service fills it.
 [views]
-dir = "/views"
+path = "/views"
+reload_interval = 2

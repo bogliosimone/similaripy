@@ -11,10 +11,14 @@ COPY crates crates
 RUN --mount=type=cache,target=/src/target \
     --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p similaripy-server --bins \
-    && cp target/release/similaripy-server target/release/loadgen /usr/local/bin/
+    && cp target/release/similaripy-server target/release/loadgen /usr/local/bin/ \
+    && mkdir /views
 
 # Same base as the release image (Debian 12 glibc, like the build stage)
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /usr/local/bin/similaripy-server /usr/local/bin/loadgen /usr/local/bin/
+# An empty /views owned by the image's user: a named volume mounted there starts
+# with this owner, so the writer can write the views store
+COPY --from=build --chown=65532:65532 /views /views
 ENV SIMILARIPY_SERVER__ADDR=0.0.0.0:8080
 ENTRYPOINT ["similaripy-server"]

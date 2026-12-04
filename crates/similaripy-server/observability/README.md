@@ -17,9 +17,11 @@ containers share its network.
 
 | Service | What it does | Local URL |
 |---|---|---|
-| `server` | built from this checkout (`Dockerfile`, first build a few minutes), 4 threads | <http://localhost:18080> |
+| `server` | built from this checkout (`Dockerfile`, first build a few minutes), 4 threads; the views writer (`views.write_addr`) | <http://localhost:18080>, view writes <http://localhost:18081> |
+| `replica` | a second instance, 1 thread, no traffic: a reader of the same views store (read-only mount) | (inside the network) |
+| `views-job` | runs once at start: `PUT`s the views `in_stock` and `blocked` through the writer, then exits | `podman compose logs views-job` |
 | `loadgen-json`, `loadgen-grpc` | `loadgen --rate 200` each, steps of 300 s, restarted forever | `podman compose logs loadgen-json` |
-| `prometheus` | scrapes `server:8080/metrics` every 5 s | <http://localhost:9090> |
+| `prometheus` | scrapes `server:8080/metrics` and `replica:8080/metrics` every 5 s | <http://localhost:9090> |
 | `grafana` | Prometheus data source + the dashboard, provisioned from files | <http://localhost:3000> |
 
 ## How the pieces connect
@@ -38,17 +40,34 @@ containers share its network.
   to keep the change.
 - **loadgen** takes an IP, not a host name, so its containers share the
   server's network namespace and call `127.0.0.1:8080`.
+- **The views store** is a volume, `views`: `server` writes it (the views
+  job's `PUT`s, or yours), `replica` reads it read-only and picks up each
+  change within `views.reload_interval` (2 s here). It outlives `down`;
+  `podman compose down -v` empties it.
 
 ## The demo data
 
 The default model is the committed `tests/data/sparseknn-format1` (ids 10..70)
-with `demo/server.toml` (k_max 50, max_history 8, view `in_stock` from `demo/views/`) and
-`demo/requests.jsonl`, whose 20 lines are mostly valid but include one
+with `demo/server.toml` (max_k 50, max_history 8, the views store at
+`/views`) and `demo/requests.jsonl`, whose 21 lines are mostly valid but include one
 `k: 100` (a 400), one 10-id history (truncated), unknown ids 99 and 1000, and
-`in_stock` requests, so every panel has data.
+requests naming the views `in_stock` and `blocked`, so every panel has data
+(the view requests are 400 `unknown_view` for the first seconds, until the
+views job has run).
+
+Change a view from your machine and watch both instances follow (the
+dashboard's view panels), with Python's client or curl:
+
+```python
+from similaripy.server import Client
+
+with Client("http://127.0.0.1:18081") as writer:     # the writer's address
+    writer.update_view("in_stock", remove=[50])
+```
 
 A real model, ML-32M (from `benchmarks/server_prep.py`, not in the repo;
-the model and request files must match the server's version):
+the model and request files must match the server's version; both
+instances map it):
 
 ```bash
 podman compose --env-file ml-32m.env up -d
@@ -69,6 +88,8 @@ Knobs (env vars or an env file): `MODEL_DIR`, `REQUESTS`, `SERVER_CONFIG`,
 | Unknown history ids | `1 - rate(known_ids_total) / rate(history_ids_total)` |
 | Requests/s per view | `view_requests_total` by view, the rest = whole model |
 | Requests/s per thread | `requests_total` by thread (round-robin balance) |
+| Views: items allowed, version | `view_allowed`, `view_version` by instance and view: equal everywhere = a change is live on every instance |
+| Seconds since a check changed a view | `time() - view_last_reload_timestamp_seconds` per instance (no line while it is 0: none since start), and `view_reload_errors_total` by view |
 
 Quantiles are interpolated inside the server's buckets (10 us .. 100 ms), so
 they are approximate between bucket bounds.
