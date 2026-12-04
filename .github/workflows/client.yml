@@ -33,8 +33,20 @@ permissions:
 
 jobs:
   client:
-    name: Client vs server (HTTP)
+    # Every request-call test on HTTP and gRPC (similaripy[grpc]): the newest grpcio / protobuf, and
+    # the extra's lower bounds
+    name: Client vs server (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: "HTTP + gRPC, Python 3.14"
+            python: "3.14"
+            pins: ""
+          - name: "HTTP + gRPC minimum versions, Python 3.11"
+            python: "3.11"
+            pins: "grpcio==1.62.3 protobuf==4.25.8"
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +54,7 @@ jobs:
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: "3.14"
+        python-version: ${{ matrix.python }}
 
     - name: Install the pinned toolchain
       uses: ./.github/actions/rust-toolchain
@@ -53,10 +65,19 @@ jobs:
     - name: Build and install the package
       run: |
         python -m pip install --upgrade pip
-        python -m pip install .
+        python -m pip install ".[grpc]" ${{ matrix.pins }}
         python -m pip install --group test
+
+    - name: The compiled proto matches the proto
+      if: matrix.python == '3.11'  # grpcio-tools 1.62.3 has no newer wheels
+      run: |
+        python -m pip install grpcio-tools==1.62.3
+        python -m grpc_tools.protoc -Icrates/similaripy-server/proto --descriptor_set_out="$RUNNER_TEMP/r.binpb" \
+          crates/similaripy-server/proto/similaripy/v1/recommender.proto
+        cmp similaripy/_proto/recommender.binpb "$RUNNER_TEMP/r.binpb"
 
     - name: Run the client tests
       env:
         SIMILARIPY_SERVER_BIN: ${{ github.workspace }}/target/debug/similaripy-server
+      # -rs: a skipped test is listed (e.g. gRPC if the extra didn't install)
       run: pytest tests/test_client.py tests/test_public_api.py -rs
