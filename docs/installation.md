@@ -18,6 +18,18 @@ No compiler is needed on these platforms. Elsewhere, pip builds the package from
 
 Free-threaded Python (3.14t, 3.15t) is supported: the GIL stays disabled. Calls from several Python threads share one thread pool by default and queue on it; `num_threads=n` gives each calling thread its own pool of `n` threads.
 
+### Optional: the server client over gRPC
+
+The [server client](client.md) speaks HTTP / JSON with no extra package. For
+gRPC (`Client(url, transport="grpc")`):
+
+```cmd
+pip install "similaripy[grpc]"
+```
+
+This adds `grpcio` and `protobuf`. `grpcio` has no free-threaded build yet:
+on 3.14t / 3.15t, use HTTP / JSON.
+
 ## Build from source
 
 Building from source is needed only when no wheel matches your platform (pip then builds the source distribution), or to build for your exact CPU. It needs a Rust toolchain; no C compiler or OpenMP.

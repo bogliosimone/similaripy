@@ -136,9 +136,9 @@ uv run --group bench python benchmarks/gate.py quick --base ~/wt/base/.venv/bin/
 | Other libraries (adapter, pin bump) | `make bench-crosslib-test`, then `crosslib --check` on ML-32M per library (see "Other libraries") |
 | Release history / other versions | `abba.py --base pypi:0.7.0 ...` (total only; the PyPI wheel is not the `v1-cython-ref` local build behind older "vs cpp" numbers: different compiler and flags, not comparable) |
 
-## Internal server (`similaripy-server`, `loadgen`)
+## Server (`similaripy-server`, `loadgen`)
 
-The internal server (`crates/similaripy-server`, not released) over the network: `server_prep.py` writes a saved
+The server (`crates/similaripy-server`, experimental) over the network: `server_prep.py` writes a saved
 model (the serve workload's cached S), request bodies (URM rows, capped like the serve workload) and Python's
 answers; `loadgen` checks the server against them (`--check`: ids + score bits), then steps the rate up 1.5x and
 prints the best requests/s with p99 <= 10 ms. Open loop: request i is due at t0 + i / rate; a request whose
@@ -170,17 +170,8 @@ one connection, so on one server thread). What differs from JSON:
 - one HTTP/2 connection = one server thread for life: a client sends from several channels (grpcio: a channel per
   thread or a pool) and a Kubernetes balancer must be HTTP/2-aware.
 
-```python
-# pip install grpcio grpcio-tools; flat modules (a generated similaripy/ folder would shadow the package):
-# python -m grpc_tools.protoc -I crates/similaripy-server/proto/similaripy/v1 \
-#     --python_out=. --grpc_python_out=. recommender.proto
-import grpc
-import recommender_pb2 as pb, recommender_pb2_grpc as rpc
-
-stub = rpc.RecommenderStub(grpc.insecure_channel("127.0.0.1:8080"))
-r = stub.Recommend(pb.RecommendRequest(ids=[12, 7, 99], weights=[1.0, 0.5, 2.0], k=100))
-r.ids, r.scores  # a float field rounds a Python float to f32 (as numpy.float32) on assignment
-```
+From Python, `similaripy.server.Client(url, transport="grpc")` (`pip install "similaripy[grpc]"`) sends the request
+calls over gRPC: see the [client page](../docs/client.md).
 
 Server threads default to the P-cores on macOS (`hw.perflevel0.physicalcpu`), `available_parallelism` on Linux.
 On a laptop, loadgen shares the machine: macOS QoS puts the server threads on the P-cores and loadgen's on

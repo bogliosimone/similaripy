@@ -220,7 +220,11 @@ the ids (`get_view(name)` returns the ids and the kind):
 | `given`, `unknown` | `set_view` / `update_view` only: the ids passed in this call, and how many of them the model doesn't know. |
 
 `update_view` with nothing to change, and `set_view` with the kind and ids the
-view already has, change nothing and keep the `version`.
+view already has, change nothing and keep the `version`. A change only to ids
+the model doesn't know is no change either. On the server it is one: its
+views store keeps the ids as given, for a later model, so the
+[`Client`](client.md)'s same call gets `version` + 1: one of the [two
+differences](client.md#same-as-in-process-with-two-exceptions) between them.
 `model.set_view(name, **model.get_view(name))` copies a view within the same
 model (not to a new model: see [Saving and loading](#saving-and-loading)).
 
@@ -337,21 +341,26 @@ serving while the GIL-free call runs:
 
 ## Errors
 
-The same failure raises the same Python exception type:
+The same failure raises the same Python exception type in process and from
+the [`Client`](client.md), which checks what it can before sending; the
+code is the server's JSON answer ([its codes](server.md#errors); gRPC: [its statuses](server.md#grpc)):
 
-| Failure | In process (`SparseKNN`) |
-|---|---|
-| A view name in `views=` that doesn't exist | `ValueError` |
-| `views=` a bare string instead of a list | `TypeError` |
-| More than 8 views in one request | `ValueError` |
-| A bad view name (`set_view`), a bad `kind` | `ValueError` |
-| `set_view` without `kind`; `update_view` with `ids=` (it takes `add` / `remove`) | `TypeError` |
-| `update_view` / `delete_view` / `get_view` of a view that doesn't exist | `ValueError` |
-| The same id in `add` and `remove` | `ValueError` |
-| `k` not an integer ≥ 0 | `ValueError` |
-| `weights` of another length than the history, or not finite | `ValueError` |
-| In batch: lists with another number of entries than `histories` | `ValueError` |
-| History ids the model doesn't know; an empty history | no error: ignored; an empty answer |
+| Failure | In process (`SparseKNN`) | On the wire (JSON `code`) | From the `Client` |
+|---|---|---|---|
+| A view name in `views=` that doesn't exist | `ValueError` | 400 `unknown_view` | `ValueError` (a `ServerError` too) |
+| `views=` a bare string instead of a list | `TypeError` | 400 `bad_json` | `TypeError` |
+| More than 8 views in one request | `ValueError` | 400 `too_many_views` | `ValueError` (a `ServerError` too) |
+| A bad view name (`set_view`), a bad `kind` | `ValueError` | 400 `bad_view_name`, `bad_view_kind` | `ValueError` |
+| `set_view` without `kind`; `update_view` with `ids=` (it takes `add` / `remove`) | `TypeError` | 400 `bad_json` | `TypeError` |
+| `update_view` / `delete_view` / `get_view` of a view that doesn't exist | `ValueError` | 404 `unknown_view` | `ValueError` (a `ServerError` too) |
+| The same id in `add` and `remove` | `ValueError` | 400 `bad_view_update` | `ValueError` (a `ServerError` too) |
+| `k` not an integer ≥ 0 | `ValueError` | 400 `bad_json` | `ValueError` |
+| `weights` of another length than the history, or not finite | `ValueError` | 400 `bad_weights` | `ValueError` |
+| In batch: lists with another number of entries than `histories` | `ValueError` | (one object per query) | `ValueError` |
+| History ids the model doesn't know; an empty history | no error: ignored; an empty answer | no error: counted in the answer's `history` | no error |
+| A server limit: `k`, score `ids`, batch size, history length, body size | (no limits) | 400 `k_over_max`, `ids_over_max`, `batch_over_max`, `history_over_max` (with `history_policy = reject`); 413 `body_too_large` | `ServerError` |
+| A refused write: the request address, no or a wrong token, another write running | (none) | 404 `not_found`, 401 `unauthorized`, 409 `write_busy` | `ServerError` |
+| No answer | (none) | | `ConnectionError`, `TimeoutError` |
 
 ## Beyond items
 
@@ -398,7 +407,8 @@ A server that answers many users, one `recommend` per request:
 - **Deploy a new model version** by saving it to a new directory and switching
   what the workers load ([Saving and loading](#saving-and-loading)).
 - **No Python service to write?** [`similaripy-server`](server.md) serves a
-  saved model over HTTP/JSON and gRPC (experimental).
+  saved model over HTTP/JSON and gRPC (experimental); [`Client`](client.md)
+  makes the same calls on it.
 
 A minimal FastAPI service (`fetch_history` is your store):
 
