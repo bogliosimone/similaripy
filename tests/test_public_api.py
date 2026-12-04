@@ -108,7 +108,10 @@ SIGNATURES = {
     "Client.ready": "(self)",
     "Client.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
     "views=None, sorted=True, request_id=None, return_info=False)",
+    "Client.recommend_batch": "(self, histories, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
+    "views=None, sorted=True, request_id=None, return_info=False)",
     "Client.score": "(self, history, ids, *, weights=None, views=None, request_id=None, return_info=False)",
+    "Client.score_batch": "(self, histories, ids, *, weights=None, views=None, request_id=None, return_info=False)",
     "Client.set_view": "(self, name, ids, *, kind, request_id=None)",
     "Client.update_view": "(self, name, *, add=None, remove=None, request_id=None)",
     "ServerError.__init__": "(self, status, code, message, request_id)",

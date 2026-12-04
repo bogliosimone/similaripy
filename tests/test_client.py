@@ -16,6 +16,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import scipy.sparse as sp
 
 from similaripy.server import Client, ServerError
 from similaripy.serving import SparseKNN
@@ -41,14 +42,14 @@ def _wait(pred, what, timeout=10.0):
         time.sleep(0.05)
 
 
-def _server(tmp_path_factory, *extra, env=None):
-    """A server on MODEL, free ports, idle keep-alive connections closed after 1 s: (process,
+def _server(tmp_path_factory, *extra, env=None, model=MODEL):
+    """A server on `model`, free ports, idle keep-alive connections closed after 1 s: (process,
     stderr log)."""
     binary = os.environ.get("SIMILARIPY_SERVER_BIN")
     if not binary:
         pytest.skip("SIMILARIPY_SERVER_BIN not set (cargo build -p similaripy-server)")
     log = tmp_path_factory.mktemp("server") / "stderr.log"
-    args = [binary, "--model", str(MODEL), "--model.name", "fmt1", "--addr", "127.0.0.1:0"]
+    args = [binary, "--model", str(model), "--model.name", "fmt1", "--addr", "127.0.0.1:0"]
     args += ["--timeouts.header_read", "1", *extra]
     with open(log, "w") as err:
         proc = subprocess.Popen(args, stderr=err, env=None if env is None else {**os.environ, **env})
@@ -156,6 +157,12 @@ def test_return_info_and_request_id(client):
         (lambda c: c.score([20], [30], views=["nope"]), "unknown_view", True),
         (lambda c: c.recommend([20], views=["a"] * 9), "too_many_views", True),
         (lambda c: c.recommend([20], weights=[1e31]), "weight_over_max", False),  # in process: no limit
+        (lambda c: c.recommend_batch([[20]] * 65), "batch_over_max", False),  # never split by the client
+        (lambda c: c.score_batch([[20]] * 65, [[30]] * 65), "batch_over_max", False),
+        (lambda c: c.recommend_batch([[20], [30]], views=["nope"]), "unknown_view", True),
+        (lambda c: c.score_batch([[20]], [[30]], views=["nope"]), "unknown_view", True),
+        (lambda c: c.recommend_batch([[20], [30]], k=5000), "k_over_max", False),
+        (lambda c: c.recommend_batch([[20], [30]], weights=[None, [1e31]]), "weight_over_max", False),
     ],
 )
 def test_server_errors(client, model, call, code, value_error):
@@ -177,6 +184,45 @@ def test_request_id_of_an_error(client):
     with pytest.raises(ServerError, match="k_over_max") as e:
         client.recommend([20], k=5000, request_id="mine-7")
     assert e.value.request_id == "mine-7"
+
+
+def test_batches_same_answer_as_the_library(client, model):
+    """Every CASES history in one batch, its weights per user (None: all 1.0); the shared
+    options as recommend's."""
+    hists = [h for h, _ in CASES]
+    weights = [o.get("weights") for _, o in CASES]
+    ids = [[70, 10, 99, 10, 30]] * len(hists)
+    for opts in ({}, {"include": [10, 30, 60]}, {"exclude": [30], "exclude_history": False}):
+        for k in (0, 3, 10):
+            got = client.recommend_batch(hists, weights=weights, k=k, **opts)
+            want = model.recommend_batch(hists, weights=weights, k=k, **opts)
+            assert len(got[0]) == len(hists) and all(map(_same, zip(*got), zip(*want))), (opts, k)
+            got = client.recommend_batch(hists, weights=weights, k=k, sorted=False, **opts)
+            want = model.recommend_batch(hists, weights=weights, k=k, sorted=False, **opts)
+            assert all(map(_same_set, zip(*got), zip(*want))), (opts, k)
+    got, want = client.score_batch(hists, ids, weights=weights), model.score_batch(hists, ids, weights=weights)
+    assert all(g.dtype == np.float32 and np.array_equal(g.view(np.int32), w.view(np.int32)) for g, w in zip(got, want))
+    assert client.recommend_batch([]) == ([], []) and client.score_batch([], []) == []
+
+
+def test_batch_return_info(client):
+    ids, scores, info = client.recommend_batch([[20, 40, 99], [30]], k=2, request_id="b-1", return_info=True)
+    assert [i.tolist() for i in ids] == [[30, 10], [20, 40]] and len(scores) == 2
+    assert info["request_id"] == "b-1" and info["model"]["name"] == "fmt1"
+    assert info["k"] == 2 and info["sorted"] is True and info["views"] == []
+    assert info["queries"] == [
+        {"history": {"given": 3, "truncated": 0, "unknown": 1}},
+        {"history": {"given": 1, "truncated": 0, "unknown": 0}},
+    ]
+    scores, info = client.score_batch([[20], [99]], [[30], [30, 40]], return_info=True)
+    assert [s.size for s in scores] == [1, 2] and [q["history"]["unknown"] for q in info["queries"]] == [0, 1]
+    assert "k" not in info and re.fullmatch(r"\S{1,128}", info["request_id"])
+
+
+def test_batch_errors_name_the_query(client):
+    with pytest.raises(ServerError, match=r"queries\[1\]") as e:
+        client.recommend_batch([[20], [30]], weights=[None, [1e31]], request_id="b-2")
+    assert e.value.code == "weight_over_max" and e.value.request_id == "b-2"
 
 
 def _raises_like_the_library(model, client, call, exc):
@@ -209,6 +255,26 @@ def _raises_like_the_library(model, client, call, exc):
         (lambda m: m.recommend([1, 2], weights=[1.0], sorted=1), TypeError),
         (lambda m: m.recommend([1.5], k=-1), ValueError),
         (lambda m: m.score([1, 2], [3], weights=[1.0], views="x"), TypeError),
+        (lambda m: m.recommend_batch(np.array([[1, 2]])), TypeError),
+        (lambda m: m.recommend_batch([[1], None]), TypeError),
+        (lambda m: m.recommend_batch([[1], [1.5]]), TypeError),
+        (lambda m: m.recommend_batch([[1], [2, 3]], weights=[None, [1.0]]), ValueError),
+        (lambda m: m.recommend_batch([[1], [2]], weights=[[1.0]]), ValueError),
+        (lambda m: m.recommend_batch([[1], [2]], weights=[None, [np.nan]]), ValueError),
+        (lambda m: m.recommend_batch([[1]], k=-1), ValueError),
+        (lambda m: m.recommend_batch([[1]], include=[[1], [2]]), TypeError),
+        (lambda m: m.recommend_batch([[1]], exclude=[0.5]), TypeError),
+        (lambda m: m.recommend_batch([[1]], sorted=1), TypeError),
+        (lambda m: m.recommend_batch([[1]], views="eu"), TypeError),
+        (lambda m: m.score_batch([[1]], [[2], [3]]), ValueError),
+        (lambda m: m.score_batch([[1]], [None]), TypeError),
+        (lambda m: m.score_batch([[1]], None), TypeError),
+        (lambda m: m.score_batch([[1]], [[2.5]]), TypeError),
+        (lambda m: m.score_batch([[1]], [[2]], weights=[[np.inf]]), ValueError),
+        # two errors: the one SparseKNN checks first
+        (lambda m: m.recommend_batch([[1.5]], k=-1), ValueError),
+        (lambda m: m.recommend_batch([[1]], weights=[[1.0, 2.0]], include=[[1]]), ValueError),
+        (lambda m: m.score_batch([[1.5]], [None]), TypeError),
     ],
 )
 def test_bad_arguments_raise_as_the_library_and_never_reach_the_server(model, call, exc):
@@ -249,8 +315,9 @@ def test_same_signatures_as_the_library():
         f"{p.kind.name} {p.replace(annotation=inspect.Parameter.empty)}"
         for p in inspect.signature(f).parameters.values()
     ]
-    for name in ("recommend", "score", "set_view", "update_view", "delete_view", "get_view", "list_views"):
-        extra = ["request_id=None", "return_info=False"] if name in ("recommend", "score") else ["request_id=None"]
+    calls = ("recommend", "score", "recommend_batch", "score_batch")
+    for name in (*calls, "set_view", "update_view", "delete_view", "get_view", "list_views"):
+        extra = ["request_id=None", "return_info=False"] if name in calls else ["request_id=None"]
         extra = [f"KEYWORD_ONLY {e}" for e in extra]
         lib = [s for s in params(getattr(SparseKNN, name)) if "num_threads" not in s]
         assert params(getattr(Client, name)) == lib + extra, name
@@ -373,6 +440,14 @@ def test_answers_that_are_not_the_servers(reply, want):
     assert not isinstance(e.value, ValueError)
 
 
+@pytest.mark.parametrize("body", [b'{"queries": []}', b'{"queries": {"a": 1}}', b'{"queries": [1]}'])
+def test_batch_answers_that_are_not_the_servers(body):
+    """One answer per query sent, or it is not the server's answer (no silent misalignment)."""
+    with pytest.raises(ServerError) as e:
+        Client(_serve(_http(200, body), 1)).recommend_batch([[1]])
+    assert e.value.code is None and e.value.message == body.decode()
+
+
 def test_retries_a_draining_server_only(monkeypatch):
     """503 is tried again, other error answers never are."""
     answers = []
@@ -432,6 +507,58 @@ def test_waiting_for_a_free_connection_is_bounded_by_the_timeout():
 
 
 # --- views: the writer (views.write_addr) against SparseKNN doing the same calls
+
+
+@pytest.fixture(scope="module")
+def synthetic(tmp_path_factory):
+    """C3: a seeded model of 2000 items (ids 3, 10, 17, ...; signed scores) served with small
+    blocks on 2 threads, and a writer for its views: (model, request url, write url)."""
+    rng = np.random.default_rng(7)
+    n = 2000
+    S = sp.random(n, n, density=0.01, format="csr", dtype=np.float32, rng=rng)
+    S.data -= 0.2
+    path = tmp_path_factory.mktemp("synthetic") / "model"
+    SparseKNN(S, ids=np.arange(n) * 7 + 3).save_model(path)
+    store = tmp_path_factory.mktemp("views")
+    args = ["--views.path", str(store), "--views.write_addr", "127.0.0.1:0"]
+    args += ["--server.block_size", "64", "--server.threads", "2"]
+    proc, log = _server(tmp_path_factory, *args, env={"SIMILARIPY_VIEWS_TOKEN": TOKEN}, model=path)
+    try:
+        req_url, write_url = _addr(proc, log, r"listening on (\S+)"), _addr(proc, log, r"view writes on (\S+)")
+        yield SparseKNN.load_model(path), req_url, write_url
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+def test_same_answers_as_the_library_on_a_larger_model(synthetic):
+    """C3, the client's CI check: random histories, weights and options, with views, single and
+    batch calls; sorted = the same bits, unsorted = the same set."""
+    m, req_url, write_url = synthetic
+    rng = np.random.default_rng(11)
+    ids = m.ids
+    pick = lambda size: rng.choice(ids, size, replace=False)
+    with Client(write_url, token=TOKEN) as w, Client(req_url) as c:
+        stock, blocked = pick(1500), pick(100)
+        for x in (w, m):
+            x.set_view("stock", stock, kind="include")
+            x.set_view("blocked", blocked, kind="exclude")
+        hists = [pick(rng.integers(0, 40)) for _ in range(40)]
+        weights = [None if i % 3 == 0 else rng.normal(size=h.size).astype(np.float32) for i, h in enumerate(hists)]
+        to_score = [rng.choice(ids, 30) for _ in hists]
+        for views in (None, ["stock"], ["stock", "blocked"]):
+            for opts in ({"k": 10}, {"k": 100, "include": pick(500)}, {"k": 2000, "exclude": pick(300)}):
+                opts = {**opts, "views": views}
+                for srt, same in ((True, _same), (False, _same_set)):
+                    got = c.recommend_batch(hists, weights=weights, sorted=srt, **opts)
+                    want = m.recommend_batch(hists, weights=weights, sorted=srt, **opts)
+                    assert all(map(same, zip(*got), zip(*want))), (views, opts, srt)
+                    for h, wt, g in list(zip(hists, weights, zip(*got)))[:5]:
+                        assert same(c.recommend(h, weights=wt, sorted=srt, **opts), g)
+            got = c.score_batch(hists, to_score, weights=weights, views=views)
+            want = m.score_batch(hists, to_score, weights=weights, views=views)
+            assert all(np.array_equal(g.view(np.int32), x.view(np.int32)) for g, x in zip(got, want)), views
+            assert np.array_equal(c.score(hists[1], to_score[1], weights=weights[1], views=views), got[1])
 
 
 def _record(r):
