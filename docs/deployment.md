@@ -25,6 +25,11 @@ network, sizing, shutdown, Kubernetes and new models.
   way is repaired by the next whole replace.
 - **The views job** should refuse to send a list that shrank a lot; the
   per-view gauges (`view_allowed{view}`) are the second net.
+- **Memory and disk for views:** each instance holds views × items / 8
+  bytes (one bit per model item per view); the store holds each view's list
+  as given, ids the model doesn't know included, so it grows with the lists
+  (a `PATCH` adds to the stored list: one write's body limit doesn't bound a
+  view).
 
 ## In production
 
@@ -162,6 +167,57 @@ spec:
   under 30 s, or retry.
 - A new model = a new directory and a new `--model` path: a rolling update
   replaces the pods one by one.
+
+**With views: a writer and the readers.** The views store is shared (here
+S3, with the pod's role from a service account). The Deployment above
+becomes the readers: add the store's env entries and a service account whose
+role can list and read the prefix. One more Deployment is the writer: one
+replica, `strategy: Recreate` (a rolling update would run two writers), its
+write address reachable only by the views job.
+
+```yaml
+# the readers: in the Deployment above, under spec.template.spec
+#   serviceAccountName: recommender          # may list and read the prefix
+#   and in the container's env, the three views entries of the writer below
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recommender-writer
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: recommender-writer}
+  template:
+    metadata:
+      labels: {app: recommender-writer}
+    spec:
+      serviceAccountName: recommender-writer   # may also write and delete in the prefix
+      containers:
+        - name: server
+          image: ghcr.io/bogliosimone/similaripy-server:1.0.0
+          args: ["--model", "/models/itemknn-2026-11-16"]
+          env:
+            - {name: SIMILARIPY_MODEL__NAME, value: itemknn-2026-11-16}
+            - {name: SIMILARIPY_VIEWS__PATH, value: "s3://my-bucket/recs/views"}
+            - {name: SIMILARIPY_VIEWS__RELOAD_INTERVAL, value: "2"}
+            - {name: AWS_REGION, value: eu-west-1}
+            - {name: SIMILARIPY_VIEWS__WRITE_ADDR, value: "0.0.0.0:8081"}
+            - name: SIMILARIPY_VIEWS_TOKEN
+              valueFrom: {secretKeyRef: {name: recommender-views, key: token}}
+          ports:
+            - containerPort: 8080   # requests, as every instance
+            - containerPort: 8081   # view writes: a Service of its own, for the views job only
+          # probes, resources, volumes: as above
+```
+
+- The views job calls the writer's Service with `similaripy.server.Client`
+  (`set_view`, `update_view`); the request traffic goes to the readers'.
+- A check every 2 s is one S3 `LIST` per 1000 views per instance: about
+  43,000 a day each ([Views on S3](server.md#views-on-s3)).
+- The writer is replaced, not rolled: while it restarts (a new model, a new
+  image), view writes fail with `ConnectionError`. The readers keep serving
+  the views they have; the job retries.
 
 ### Changing the model
 

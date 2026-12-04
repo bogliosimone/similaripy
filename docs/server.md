@@ -18,6 +18,9 @@ time.
     - **No auth, no TLS:** run it on a private network only
       ([In production](deployment.md#in-production)).
 
+Running it in production (the writer, the views job, Kubernetes, new
+models): [Deploying the server](deployment.md).
+
 ## Quick start
 
 Save a model in Python:
@@ -48,7 +51,8 @@ curl -s 127.0.0.1:8080/v1/recommend -d '{"history": [10, 20], "k": 3}'
 
 Same answer as `SparseKNN.load_model("models/v3").recommend([10, 20], k=3)`: same
 ids, same `float32` scores, at most `k` items (only those with a positive
-score: here 2).
+score: here 2). From Python, `similaripy.server.Client` makes the same calls
+with the same arguments and results as `SparseKNN`.
 
 ## Install
 
@@ -339,7 +343,7 @@ Differences from JSON (protobuf's rules):
 | `GET /ready` | `ok`, or 503 `draining` after SIGTERM (readiness) |
 | `GET /metrics` | Prometheus text ([Metrics](#metrics)) |
 | `GET /config` | The resolved config (JSON) |
-| `GET /v1/views` | The views, their sizes, their files' known ids and modification times, a failed read's error ([Views](#views)) |
+| `GET /v1/views` | Every view's record (`name`, `kind`, `version`, `modified`, `known`, `allowed`) and a failed read's `error` ([Views](#views)) |
 
 ## Answers
 
@@ -387,6 +391,9 @@ The history is used oldest → newest, whole by default (as Python). With
 - `truncate` (default): the oldest ids are cut, the last `max_history` kept;
   cut ids are still excluded from the answer when `exclude_history` is on.
 - `reject`: a longer history is a 400 / `INVALID_ARGUMENT`.
+
+With no cap, a history (and a batch) is bounded by the request body,
+`limits.max_body_bytes` (1 MiB, about 100k ids in JSON).
 
 An empty history (a new user) is not an error: the answer has no items
 (`"ids": []`; `/v1/score`: all scores 0). Fall back to something else, e.g. popular items.
