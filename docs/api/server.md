@@ -7,6 +7,8 @@
           members:
             - recommend
             - score
+            - recommend_batch
+            - score_batch
             - set_view
             - update_view
             - delete_view

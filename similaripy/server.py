@@ -31,7 +31,7 @@ from typing import Any, Literal, Self
 
 import numpy as np
 
-from .serving import _check_k, _ids, _opt_ids, _views, _weights
+from .serving import _check_k, _histories, _ids, _opt_ids, _per_user, _shared_ids, _views, _weights
 
 __all__ = ["Client", "ServerError"]
 
@@ -96,7 +96,7 @@ if hasattr(os, "register_at_fork"):  # not on Windows
 
 class Client:
     """
-    A client of `similaripy-server`: `recommend`, `score` and the view calls
+    A client of `similaripy-server`: `recommend`, `score`, their batches and the view calls
     as `SparseKNN`'s, over HTTP / JSON. The answers are the bits of
     `SparseKNN.load_model` on the server's model with the same views.
 
@@ -333,6 +333,132 @@ class Client:
         except (KeyError, TypeError, ValueError):
             raise _not_the_servers(status, headers, a) from None
         del a["scores"]
+        return (scores, a) if return_info else scores
+
+    def recommend_batch(
+        self,
+        histories: list[list[int] | np.ndarray],
+        *,
+        weights: list[list[float] | np.ndarray | None] | None = None,
+        k: int = 10,
+        exclude_history: bool = True,
+        include: list[int] | np.ndarray | None = None,
+        exclude: list[int] | np.ndarray | None = None,
+        views: list[str] | None = None,
+        sorted: bool = True,
+        request_id: str | None = None,
+        return_info: bool = False,
+    ) -> tuple[list[np.ndarray], list[np.ndarray]] | tuple[list[np.ndarray], list[np.ndarray], dict[str, Any]]:
+        """
+        `recommend` for many histories in one request (`POST
+        /v1/recommend_batch`), as `SparseKNN.recommend_batch`: element u
+        equals `recommend(histories[u], weights=weights[u], ...)`.
+
+        One call is one request, never split: a batch over the server's
+        `limits.max_batch` (or a body over `limits.max_body_bytes`) is
+        refused; split it into several calls, which also spreads it over the
+        server's threads (a batch runs on one, query after query).
+
+        Args:
+            histories: a list with one array of item ids per user.
+            weights: None, or a list with one array of weights per user (an
+                entry may be None: all 1.0).
+            k: as `recommend`, for every user.
+            exclude_history: as `recommend`, for every user.
+            include: only these items can be recommended, for every user
+                (None = all).
+            exclude: never recommend these items, for every user.
+            views: as `recommend`, for every user.
+            sorted: as `recommend`, for every user.
+            request_id: the call's id, as `recommend`'s.
+            return_info: also return the answer's info.
+
+        Returns:
+            ids: one int64 array of item ids per user.
+            scores: one float32 array of scores per user.
+            info: with `return_info=True` only: `request_id`, `model`, `k`,
+                `sorted`, `views`, and `queries`: one `{"history": ...}`
+                per user, as `recommend`'s.
+
+        Raises:
+            TypeError: as `SparseKNN.recommend_batch`.
+            ValueError: as `SparseKNN.recommend_batch`, and on a bad
+                `request_id`.
+            ServerError: on another refusal of the server (e.g. more
+                histories than its `limits.max_batch`); its message names
+                the query, e.g. `queries[3]: ...`.
+            ConnectionError: on no answer.
+            TimeoutError: on no answer within `timeout`.
+        """
+        k = _check_k(k)  # SparseKNN's order of checks
+        queries, w = _queries(histories, weights)
+        body = {
+            "queries": queries,
+            "k": k,
+            "include": _json_ids("include", _shared_ids("include", include)),
+            "exclude": _json_ids("exclude", _shared_ids("exclude", exclude)),
+            "views": _views(views),
+            "exclude_history": _bool(exclude_history),
+            "sorted": _bool(sorted),
+        }
+        _finite(w)
+        status, headers, a = self._call("POST", "/v1/recommend_batch", body, request_id)
+        try:
+            _same_count(a, queries)
+            ids = [np.array(q.pop("ids"), dtype=np.int64) for q in a["queries"]]
+            scores = [np.array(q.pop("scores"), dtype=np.float32) for q in a["queries"]]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise _not_the_servers(status, headers, a) from None
+        return (ids, scores, a) if return_info else (ids, scores)
+
+    def score_batch(
+        self,
+        histories: list[list[int] | np.ndarray],
+        ids: list[list[int] | np.ndarray],
+        *,
+        weights: list[list[float] | np.ndarray | None] | None = None,
+        views: list[str] | None = None,
+        request_id: str | None = None,
+        return_info: bool = False,
+    ) -> list[np.ndarray] | tuple[list[np.ndarray], dict[str, Any]]:
+        """
+        `score` for many histories in one request (`POST /v1/score_batch`),
+        as `SparseKNN.score_batch`: element u equals `score(histories[u],
+        ids[u], weights=weights[u])`. One call is one request, as
+        `recommend_batch`'s.
+
+        Args:
+            histories: a list with one array of item ids per user.
+            ids: a list with one array of item ids to score per user.
+            weights: None, or a list with one array of weights per user (an
+                entry may be None: all 1.0).
+            views: as `score`, for every user.
+            request_id: the call's id, as `recommend`'s.
+            return_info: also return the answer's info.
+
+        Returns:
+            scores: one float32 array per user, aligned with its ids.
+            info: with `return_info=True` only: as `recommend_batch`'s,
+                without `k` and `sorted`.
+
+        Raises:
+            TypeError: as `SparseKNN.score_batch`.
+            ValueError: as `SparseKNN.score_batch`, and on a bad
+                `request_id`.
+            ServerError: on another refusal of the server, as
+                `recommend_batch`'s.
+            ConnectionError: on no answer.
+            TimeoutError: on no answer within `timeout`.
+        """
+        queries, w = _queries(histories, weights, ids)
+        body = {"queries": queries, "views": _views(views)}
+        _finite(w)
+        status, headers, a = self._call("POST", "/v1/score_batch", body, request_id)
+        try:
+            _same_count(a, queries)
+            scores = [np.array(q.pop("scores"), dtype=np.float32) for q in a["queries"]]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise _not_the_servers(status, headers, a) from None
         return (scores, a) if return_info else scores
 
     def set_view(
@@ -702,6 +828,36 @@ def _json_weights(w, history):
         return None
     if w.size != history.size:
         raise ValueError("len(weights) != len(history)")
-    if not np.isfinite(w).all():
-        raise ValueError("weights must be finite")
+    _finite(w)
     return w.tolist()
+
+
+def _finite(w):
+    """JSON has no NaN / inf: SparseKNN's core error, raised here."""
+    if w is not None and not np.isfinite(w).all():
+        raise ValueError("weights must be finite")
+
+
+def _same_count(a, queries):
+    """One answer per query sent (else not the server's answer)."""
+    if not isinstance(a["queries"], list) or len(a["queries"]) != len(queries):
+        raise ValueError
+
+
+def _queries(histories, weights, ids=...):
+    """SparseKNN's batch checks (`_histories`, then `ids` per user), then one
+    JSON query per history: (queries, the flat weights or None)."""
+    offsets, flat, w = _histories(histories, weights)
+    cuts = list(zip(offsets[:-1].tolist(), offsets[1:].tolist()))
+    hs = flat.tolist()
+    queries = [{"history": hs[a:b]} for a, b in cuts]
+    if w is not None:
+        ws = w.tolist()
+        for q, (a, b) in zip(queries, cuts):
+            q["weights"] = ws[a:b]
+    if ids is not ...:  # score_batch's (None too: SparseKNN's TypeError)
+        id_offsets, id_flat, _ = _per_user("ids", ids, len(queries), allow_none=False)
+        xs = id_flat.tolist()
+        for q, a, b in zip(queries, id_offsets[:-1].tolist(), id_offsets[1:].tolist()):
+            q["ids"] = xs[a:b]
+    return queries, w
