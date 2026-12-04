@@ -80,7 +80,9 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   retried once. Metrics `view_reloads_total`,
   `view_reload_errors_total{view}`, `view_last_reload_timestamp_seconds`,
   and per served view `view_allowed`, `view_version`,
-  `view_modified_microseconds`.
+  `view_modified_microseconds`. Tested on a local disk and an S3-compatible
+  store, not yet on a real NFS / EFS share (by default the NFS client's
+  cache delays a change up to ~60 s more).
 - `model.path` is resolved once at start: a symlink flipped during the load
   can't mix two model versions.
 - `GET /metrics` (Prometheus: `similaripy_server_info{version, model}`,
