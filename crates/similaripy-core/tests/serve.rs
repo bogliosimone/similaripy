@@ -8,8 +8,7 @@ use proptest::prelude::*;
 use similaripy_core::CsrView;
 use similaripy_core::serve::{
     BatchRequest, BlockSize, Entry, ItemOrder, Lists, MAX_VIEWS, Model, Request, ScoreRequest,
-    Stats, Worker, recommend, recommend_batch, recommend_batch_seq, score, score_batch,
-    score_batch_seq,
+    Stats, Worker, recommend, recommend_batch, score, score_batch,
 };
 
 #[derive(Debug, Clone)]
@@ -451,8 +450,7 @@ proptest! {
             prop_assert_eq!(bits(&run(&d, &m).1), bits(&want.1));
         }
         // Batch of [history, empty, history] with the case's include / exclude
-        // shared (one masked model) == single, any block size, in parallel
-        // and in turn on one worker.
+        // shared (one masked model) == single, any block size, in parallel.
         let ids = ids(&c);
         let n = ids.len() as i64;
         let (both, w2) = twice(&c, &ids);
@@ -466,11 +464,6 @@ proptest! {
             ..Default::default()
         };
         let (o, got_ids, got_scores) = recommend_batch(&m, block_size(block), &b).unwrap();
-        let mut w = Worker::new(&m, block_size(block), 1).unwrap();
-        let seq = recommend_batch_seq(&mut w, &m, &b).unwrap();
-        prop_assert_eq!(&seq.0, &o);
-        prop_assert_eq!(&seq.1, &got_ids);
-        prop_assert_eq!(bits(&seq.2), bits(&got_scores));
         let l = want.0.len();
         prop_assert_eq!(o, vec![0, l as i64, l as i64, 2 * l as i64]);
         prop_assert_eq!(&got_ids[..l], &want.0[..]);
@@ -558,16 +551,6 @@ proptest! {
         ).unwrap();
         prop_assert_eq!(bits(&flat[..k as usize]), bits(&single));
         prop_assert!(flat[k as usize..].iter().all(|&v| v == 0.0));
-        let mut w = Worker::new(&m, block_size(block), 1).unwrap();
-        let seq = score_batch_seq(
-            &mut w,
-            &m,
-            Lists { offsets: &[0, h, h, 2 * h], ids: &both },
-            w2.as_deref(),
-            Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
-            &[],
-        ).unwrap();
-        prop_assert_eq!(bits(&seq), bits(&flat));
     }
 }
 

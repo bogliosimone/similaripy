@@ -4,8 +4,8 @@
 //! `include` / `exclude` become one masked model of the served one, built
 //! once per batch; each history then runs the single-request path on it, so
 //! user u's answer equals the single call with the same options, bit for bit
-//! (sorted). In parallel (`recommend_batch`, `score_batch`: rayon over users)
-//! or one after another on one worker (`*_seq`: a server's thread, rule 11).
+//! (sorted). In parallel (`recommend_batch`, `score_batch`: rayon over users;
+//! a server loops the single path on its own thread instead, rule 11).
 //! One bad history fails the whole call.
 
 use rayon::prelude::*;
@@ -117,21 +117,6 @@ pub fn recommend_batch(
     Ok(assemble(model, rows))
 }
 
-/// `recommend_batch` one history after another on `worker` (its block): the
-/// same answers, for a server's thread.
-pub fn recommend_batch_seq(
-    worker: &mut Worker,
-    model: &Model,
-    b: &BatchRequest,
-) -> Result<Batch, Error> {
-    let (users, masked) = prepare(model, b)?;
-    let model = masked.as_ref().unwrap_or(model);
-    let rows = (0..users)
-        .map(|u| row(worker, model, b, u))
-        .collect::<Result<_, _>>()?;
-    Ok(assemble(model, rows))
-}
-
 /// The batch checked, and its shared include / exclude as one masked model
 /// of `model` (None without them: the unmasked drain stays).
 fn prepare(model: &Model, b: &BatchRequest) -> Result<(usize, Option<Model>), Error> {
@@ -212,31 +197,6 @@ pub fn score_batch(
         })
         .collect::<Result<_, _>>()?;
     Ok(rows.concat())
-}
-
-/// `score_batch` one history after another on `worker` (its block): the
-/// same scores, for a server's thread.
-pub fn score_batch_seq(
-    worker: &mut Worker,
-    model: &Model,
-    histories: Lists,
-    weights: Option<&[f32]>,
-    items: Lists,
-    views: &[&Model],
-) -> Result<Vec<f32>, Error> {
-    let users = score_check(model, histories, weights, items, views)?;
-    let s = Scores {
-        histories,
-        weights,
-        items,
-        views,
-    };
-    let (mut all, mut out) = (Vec::with_capacity(items.ids.len()), Vec::new());
-    for u in 0..users {
-        worker.score(model, &s.get(u), &mut out)?;
-        all.extend_from_slice(&out);
-    }
-    Ok(all)
 }
 
 fn score_check(

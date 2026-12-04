@@ -35,9 +35,11 @@ const PROTOS: [&str; 2] = ["json", "grpc"];
 pub enum Endpoint {
     Recommend,
     Score,
+    RecommendBatch,
+    ScoreBatch,
 }
 
-const ENDPOINTS: [&str; 2] = ["recommend", "score"];
+const ENDPOINTS: [&str; 4] = ["recommend", "score", "recommend_batch", "score_batch"];
 
 #[derive(Default)]
 pub struct Histogram {
@@ -89,12 +91,13 @@ pub struct Thread {
     pub bad_requests: AtomicU64,
     /// Histories cut to their last `max_history` ids.
     pub truncated: AtomicU64,
-    /// The worker's call alone, per `Endpoint` and `Proto`.
-    pub compute: [[Histogram; 2]; 2],
+    /// The worker's call alone (a batch: its queries' summed), per
+    /// `Endpoint` and `Proto`.
+    pub compute: [[Histogram; 2]; 4],
     /// The handler, per `Endpoint` and `Proto`: JSON body parsed → response serialized;
     /// gRPC message decoded → answer copied (tonic's decode and encode are
     /// outside). Queue wait and HTTP reads are not in it.
-    pub total: [[Histogram; 2]; 2],
+    pub total: [[Histogram; 2]; 4],
 }
 
 impl Thread {
@@ -323,7 +326,8 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         "similaripy_server_view_last_reload_timestamp_seconds {}",
         info.last_view_reload
     );
-    let help = "Worker time (recommend or score), per endpoint and request format.";
+    let help = "Worker time (recommend or score; a batch: its queries' sum), per endpoint and \
+        request format.";
     histogram(&mut o, "compute_seconds", help, threads, |t| &t.compute);
     let help = "Handler time, per endpoint and request format: JSON parsed, computed, \
         serialized; gRPC computed, answer copied (decode and encode outside).";
@@ -401,7 +405,7 @@ fn histogram(
     name: &str,
     help: &str,
     threads: &[Thread],
-    h: fn(&Thread) -> &[[Histogram; 2]; 2],
+    h: fn(&Thread) -> &[[Histogram; 2]; 4],
 ) {
     head(o, name, "histogram", help);
     let name = format!("similaripy_server_{name}");

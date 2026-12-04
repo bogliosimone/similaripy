@@ -35,9 +35,7 @@ mod request;
 pub mod view_file;
 pub mod views;
 
-pub use batch::{
-    Batch, BatchRequest, Lists, recommend_batch, recommend_batch_seq, score_batch, score_batch_seq,
-};
+pub use batch::{Batch, BatchRequest, Lists, recommend_batch, score_batch};
 pub use model::{BlockSize, CLUSTER_HEAD, Core, Entry, FORMAT, ItemOrder, Model, Parts};
 pub use request::{MAX_VIEWS, Request, ScoreRequest, Stats, Worker, recommend, score};
 

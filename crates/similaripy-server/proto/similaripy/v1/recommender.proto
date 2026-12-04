@@ -17,9 +17,10 @@ service Recommender {
   rpc Score(ScoreRequest) returns (ScoreResponse);
   // Several histories with shared options (at most `limits.max_batch`, more =
   // INVALID_ARGUMENT, x-error-code batch_over_max); answer u = Recommend's
-  // answer for history u. Not served yet: UNIMPLEMENTED.
+  // answer for history u (same bits). An error names its query
+  // (`queries[u]: ...`) and fails the whole call.
   rpc RecommendBatch(RecommendBatchRequest) returns (RecommendBatchResponse);
-  // As RecommendBatch, for Score. Not served yet: UNIMPLEMENTED.
+  // As RecommendBatch, for Score.
   rpc ScoreBatch(ScoreBatchRequest) returns (ScoreBatchResponse);
 }
 
@@ -120,8 +121,8 @@ message RecommendQuery {
   repeated float weights = 2;
 }
 
-// RecommendRequest's options, shared by every query (one mask for include /
-// exclude per call, one picture of the views). No queries = no answers.
+// RecommendRequest's options, shared by every query (one picture of the
+// views per call). No queries = no answers.
 message RecommendBatchRequest {
   repeated RecommendQuery queries = 1;
   optional uint32 k = 2;

@@ -1,6 +1,7 @@
 //! The server (experimental; released as its own artifact, `server-v*` tags):
-//! `POST /v1/recommend` and `POST /v1/score` (JSON), gRPC
-//! `similaripy.v1.Recommender/Recommend` and `/Score` (proto/; the JSON
+//! `POST /v1/recommend`, `/v1/score`, `/v1/recommend_batch` and
+//! `/v1/score_batch` (JSON), gRPC `similaripy.v1.Recommender/Recommend`,
+//! `/Score`, `/RecommendBatch` and `/ScoreBatch` (proto/; the JSON
 //! endpoints' OpenAPI spec: openapi.json), `GET /v1/views`, `GET /metrics`,
 //! `GET /health` (liveness: always ok), `GET /ready` (readiness: 503 once
 //! draining), `GET /config` (the resolved [`Config`]), all on one port and N
@@ -105,6 +106,8 @@ enum Code {
     KOverMax,
     /// A score request with more `ids` than `limits.max_ids`.
     IdsOverMax,
+    /// A batch with more queries than `limits.max_batch`.
+    BatchOverMax,
     /// Over `max_history` under `history_policy = reject`.
     HistoryOverMax,
     UnknownView,
@@ -145,6 +148,7 @@ impl Code {
             Code::BadBody => "bad_body",
             Code::KOverMax => "k_over_max",
             Code::IdsOverMax => "ids_over_max",
+            Code::BatchOverMax => "batch_over_max",
             Code::HistoryOverMax => "history_over_max",
             Code::UnknownView => "unknown_view",
             Code::TooManyViews => "too_many_views",
@@ -223,6 +227,11 @@ fn short(mut message: String) -> String {
 }
 
 impl Fail {
+    /// The message prefixed with the batch query it is about.
+    fn at(self, u: usize) -> Self {
+        Fail(self.0, format!("queries[{u}]: {}", self.1))
+    }
+
     /// `{"error": {"code", "message", "request_id"}}` with the code's status.
     fn json(self, request_id: &str) -> Response {
         let status = self.0.http();
@@ -551,28 +560,14 @@ impl App {
         self.block
     }
 
-    /// A history (whole, with its weights) through the edge checks, the
-    /// history cap and this thread's worker (`call`, given the kept ids and
-    /// weights, the request's `views` and the reused outputs), over the model
-    /// ANDed with the named `views` (at most `MAX_VIEWS`); `encode` turns
-    /// the answer into the response while the worker's buffers are borrowed.
-    #[allow(clippy::too_many_arguments)]
-    fn run<T>(
+    /// One call on this thread: `f` gets its context (`Ctx`), the request's
+    /// named `views` (at most `MAX_VIEWS`) resolved once, from one picture
+    /// of the table: every query of a batch sees the same views.
+    fn with_call<T>(
         &self,
         m: &metrics::Thread,
-        (e, p): (Endpoint, Proto),
-        history: &[i64],
-        weights: Option<&[f32]>,
         views: &[String],
-        call: impl FnOnce(
-            &mut Worker,
-            &Model,
-            &[&Model],
-            Cut,
-            &mut Vec<i64>,
-            &mut Vec<f32>,
-        ) -> Result<(), Error>,
-        encode: impl FnOnce(&Answer) -> T,
+        f: impl FnOnce(&mut Ctx) -> Result<T, Fail>,
     ) -> Result<T, Fail> {
         if views.len() > MAX_VIEWS {
             m.bad_request();
@@ -582,7 +577,6 @@ impl App {
                 format!("{n} views > {MAX_VIEWS} per request"),
             ));
         }
-        let limits = &self.cfg.limits;
         LOCAL.with_borrow_mut(|l| {
             let l = l.as_mut().expect("a request on a server thread");
             // The version first, then the state (as new or newer)
@@ -609,8 +603,7 @@ impl App {
                 };
                 Fail(Code::UnknownView, e)
             };
-            let model = &state.model;
-            // One picture of the views for the request (a pointer load), only
+            // One picture of the views for the call (a pointer load), only
             // when it names some (gate window #2: c10 without views +2% CPU
             // with the load); on the stack: no allocation.
             let picture;
@@ -624,81 +617,158 @@ impl App {
                     }
                 }
             }
-            let extra = &extra[..views.len()];
-            let n = history.len();
-            let cut = limits.history_cut(n);
-            if cut > 0 {
-                if limits.history_policy == HistoryPolicy::Reject {
-                    m.bad_request();
-                    return Err(Fail(
-                        Code::HistoryOverMax,
-                        format!("{n} history ids > max_history = {}", limits.max_history),
-                    ));
-                }
-                m.truncated();
-            }
-            // Weights of another length aren't cut: the worker rejects them,
-            // unless they match the kept ids (it can't see the cut): here.
-            if let Some(w) = weights
-                && cut > 0
-                && w.len() != n
-            {
-                m.bad_request();
-                let e = format!("len(weights) = {} != len(history) = {n}", w.len());
-                return Err(Fail(Code::BadWeights, e));
-            }
-            // Finite only: the worker rejects inf / NaN with its own message
-            let huge = |w: &&f32| w.is_finite() && w.abs() > MAX_WEIGHT;
-            if let Some(w) = weights.and_then(|w| w.iter().find(huge)) {
-                m.bad_request();
-                let e = format!("weight {w:e}: |weight| over {MAX_WEIGHT:e}");
-                return Err(Fail(Code::WeightOverMax, e));
-            }
-            let weights = weights.map(|w| &w[cut..]);
-            let kept = Cut {
-                ids: &history[cut..],
-                weights,
+            let mut c = Ctx {
+                worker,
+                base: *base,
+                ids,
+                scores,
+                state,
+                views: &extra[..views.len()],
             };
-            ids.clear();
-            scores.clear();
-            let before = worker.stats();
-            let t = Instant::now();
-            let r = call(worker, model, extra, kept, ids, scores);
-            let compute = t.elapsed();
-            m.compute[e as usize][p as usize].record(compute);
-            let stats = worker.stats();
-            m.set_stats(since(stats, *base));
-            // This request's counts: the worker's counters, before vs after.
-            let d = since(stats, before);
-            let history = History {
-                given: n as u64,
-                truncated: cut as u64,
-                unknown: d.ids - d.known_ids,
-            };
-            match r {
-                Ok(()) => {
-                    let t = THREAD.get();
-                    // ponytail: a view put before the check installs its
-                    // name's side data is not counted (one check's window).
-                    for name in views {
-                        if let Some(s) = state.sides.get(name) {
-                            s.served[t].add();
-                        }
-                    }
-                    Ok(encode(&Answer {
-                        ids,
-                        scores,
-                        views,
-                        history,
-                        compute,
-                    }))
-                }
-                Err(e) => Err(e.into()),
-            }
+            f(&mut c)
         })
     }
 
-    /// `q` (the whole history): `k` checked, then `run` with
+    /// One history (whole, with its weights) through the edge checks, the
+    /// history cap and the worker (`call`, given the kept ids and weights,
+    /// the call's views and the cleared outputs) over `model`: the answer in
+    /// `c.ids` / `c.scores`, its history numbers returned. The worker's time
+    /// is added to `spent` whenever it ran (a refused history too: the
+    /// compute histogram counts worker calls).
+    #[allow(clippy::too_many_arguments)]
+    fn query(
+        &self,
+        m: &metrics::Thread,
+        c: &mut Ctx,
+        model: &Model,
+        history: &[i64],
+        weights: Option<&[f32]>,
+        views: &[String],
+        call: impl FnOnce(
+            &mut Worker,
+            &Model,
+            &[&Model],
+            Cut,
+            &mut Vec<i64>,
+            &mut Vec<f32>,
+        ) -> Result<(), Error>,
+        spent: &mut Option<Duration>,
+    ) -> Result<History, Fail> {
+        let limits = &self.cfg.limits;
+        let n = history.len();
+        let cut = limits.history_cut(n);
+        if cut > 0 {
+            if limits.history_policy == HistoryPolicy::Reject {
+                m.bad_request();
+                return Err(Fail(
+                    Code::HistoryOverMax,
+                    format!("{n} history ids > max_history = {}", limits.max_history),
+                ));
+            }
+            m.truncated();
+        }
+        // Weights of another length aren't cut: the worker rejects them,
+        // unless they match the kept ids (it can't see the cut): here.
+        if let Some(w) = weights
+            && cut > 0
+            && w.len() != n
+        {
+            m.bad_request();
+            let e = format!("len(weights) = {} != len(history) = {n}", w.len());
+            return Err(Fail(Code::BadWeights, e));
+        }
+        // Finite only: the worker rejects inf / NaN with its own message
+        let huge = |w: &&f32| w.is_finite() && w.abs() > MAX_WEIGHT;
+        if let Some(w) = weights.and_then(|w| w.iter().find(huge)) {
+            m.bad_request();
+            let e = format!("weight {w:e}: |weight| over {MAX_WEIGHT:e}");
+            return Err(Fail(Code::WeightOverMax, e));
+        }
+        let weights = weights.map(|w| &w[cut..]);
+        let kept = Cut {
+            ids: &history[cut..],
+            weights,
+        };
+        c.ids.clear();
+        c.scores.clear();
+        let before = c.worker.stats();
+        let t = Instant::now();
+        let r = call(
+            &mut *c.worker,
+            model,
+            c.views,
+            kept,
+            &mut *c.ids,
+            &mut *c.scores,
+        );
+        *spent = Some(spent.unwrap_or_default() + t.elapsed());
+        let stats = c.worker.stats();
+        m.set_stats(since(stats, c.base));
+        // This query's counts: the worker's counters, before vs after.
+        let d = since(stats, before);
+        let history = History {
+            given: n as u64,
+            truncated: cut as u64,
+            unknown: d.ids - d.known_ids,
+        };
+        r?;
+        let t = THREAD.get();
+        // ponytail: a view put before the check installs its name's side
+        // data is not counted (one check's window).
+        for name in views {
+            if let Some(s) = c.state.sides.get(name) {
+                s.served[t].add();
+            }
+        }
+        Ok(history)
+    }
+
+    /// `q.k` within `limits.max_k`.
+    fn check_k(&self, m: &metrics::Thread, k: usize) -> Result<(), Fail> {
+        let max_k = self.cfg.limits.max_k;
+        if k > max_k {
+            m.bad_request();
+            return Err(Fail(Code::KOverMax, format!("k = {k} > max_k = {max_k}")));
+        }
+        Ok(())
+    }
+
+    /// A score request's ids within `limits.max_ids` (never cut).
+    fn check_ids(&self, m: &metrics::Thread, n: usize) -> Result<(), Fail> {
+        let max = self.cfg.limits.max_ids;
+        if n > max {
+            m.bad_request();
+            return Err(Fail(Code::IdsOverMax, format!("{n} ids > max_ids = {max}")));
+        }
+        Ok(())
+    }
+
+    /// A batch's queries within `limits.max_batch`.
+    fn check_batch(&self, m: &metrics::Thread, n: usize) -> Result<(), Fail> {
+        let max = self.cfg.limits.max_batch;
+        if n > max {
+            m.bad_request();
+            return Err(Fail(
+                Code::BatchOverMax,
+                format!("{n} queries > max_batch = {max}"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The exclude list a recommend with `q`'s options sends the worker for
+    /// a history of `n` ids: its cut ids (still excluded under
+    /// `exclude_history`, the policy truncating) and `exclude`; None when
+    /// nothing is cut (no allocation).
+    fn cut_exclude(&self, q: &Request, n: usize, exclude: Option<&[i64]>) -> Option<Vec<i64>> {
+        let limits = &self.cfg.limits;
+        let cut = limits.history_cut(n);
+        let truncate = limits.history_policy == HistoryPolicy::Truncate;
+        (cut > 0 && q.exclude_history && truncate)
+            .then(|| [&q.ids[..cut], exclude.unwrap_or_default()].concat())
+    }
+
+    /// `q` (the whole history): `k` checked, then `query` with
     /// `Worker::recommend`; cut ids are still seen (excluded with the
     /// request's own: an allocation only for a cut history).
     fn recommend<T>(
@@ -709,44 +779,41 @@ impl App {
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
-        let max_k = self.cfg.limits.max_k;
-        if q.k > max_k {
-            m.bad_request();
-            return Err(Fail(
-                Code::KOverMax,
-                format!("k = {} > max_k = {max_k}", q.k),
-            ));
-        }
-        // Built before `run` (outside the compute timer, as before score):
-        // `run` cuts the same `cut` oldest ids.
-        let limits = &self.cfg.limits;
-        let cut = limits.history_cut(q.ids.len());
-        let truncate = limits.history_policy == HistoryPolicy::Truncate;
-        let exclude = match (cut, q.exclude_history && truncate) {
-            (0, _) | (_, false) => None,
-            (_, true) => Some([&q.ids[..cut], q.exclude.unwrap_or_default()].concat()),
-        };
-        let call = |w: &mut Worker,
-                    model: &Model,
-                    views: &[&Model],
-                    c: Cut,
-                    ids: &mut _,
-                    scores: &mut _| {
-            let req = Request {
-                ids: c.ids,
-                weights: c.weights,
-                exclude: exclude.as_deref().or(q.exclude),
+        self.check_k(m, q.k)?;
+        // Built before `query` (outside the compute timer, as before score):
+        // `query` cuts the same `cut` oldest ids.
+        let exclude = self.cut_exclude(q, q.ids.len(), q.exclude);
+        let call = recommend_call(q, exclude.as_deref().or(q.exclude));
+        self.with_call(m, views, |c| {
+            let state = c.state;
+            let mut spent = None;
+            let r = self.query(
+                m,
+                c,
+                &state.model,
+                q.ids,
+                q.weights,
                 views,
-                ..*q
-            };
-            w.recommend(model, &req, ids, scores)
-        };
-        let at = (Endpoint::Recommend, p);
-        self.run(m, at, q.ids, q.weights, views, call, encode)
+                call,
+                &mut spent,
+            );
+            let compute = spent.unwrap_or_default();
+            if spent.is_some() {
+                m.compute[Endpoint::Recommend as usize][p as usize].record(compute);
+            }
+            let history = r?;
+            Ok(encode(&Answer {
+                ids: &c.ids[..],
+                scores: &c.scores[..],
+                views,
+                history,
+                compute,
+            }))
+        })
     }
 
     /// The scores of `ids` (at most `limits.max_ids`) for a history:
-    /// `run` with `Worker::score`.
+    /// `query` with `Worker::score`.
     #[allow(clippy::too_many_arguments)]
     fn score<T>(
         &self,
@@ -758,26 +825,132 @@ impl App {
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
-        let max = self.cfg.limits.max_ids;
-        if items.len() > max {
-            m.bad_request();
-            return Err(Fail(
-                Code::IdsOverMax,
-                format!("{} ids > max_ids = {max}", items.len()),
-            ));
-        }
-        let call =
-            |w: &mut Worker, model: &Model, views: &[&Model], c: Cut, _: &mut _, scores: &mut _| {
-                let req = ScoreRequest {
-                    ids: c.ids,
-                    weights: c.weights,
-                    items,
-                    views,
-                };
-                w.score(model, &req, scores)
+        self.check_ids(m, items.len())?;
+        self.with_call(m, views, |c| {
+            let state = c.state;
+            let call = score_call(items);
+            let mut spent = None;
+            let r = self.query(
+                m,
+                c,
+                &state.model,
+                history,
+                weights,
+                views,
+                call,
+                &mut spent,
+            );
+            let compute = spent.unwrap_or_default();
+            if spent.is_some() {
+                m.compute[Endpoint::Score as usize][p as usize].record(compute);
+            }
+            let history = r?;
+            Ok(encode(&Answer {
+                ids: &c.ids[..],
+                scores: &c.scores[..],
+                views,
+                history,
+                compute,
+            }))
+        })
+    }
+
+    /// Many histories with `q`'s options (its `ids` / `weights` unused):
+    /// the batch size and `k` checked, one picture of the views, then each
+    /// query in order on this thread through the single call's path (its
+    /// include / exclude per query, as a single call's: no mask of the
+    /// whole catalog; query u's answer = the single call's, bit for bit),
+    /// `each` getting its answer. One bad query fails
+    /// the call (its message names it). The queries' summed worker time.
+    fn recommend_batch(
+        &self,
+        m: &metrics::Thread,
+        p: Proto,
+        q: &Request,
+        queries: &[(&[i64], Option<&[f32]>)],
+        views: &[String],
+        mut each: impl FnMut(&[i64], &[f32], History),
+    ) -> Result<Duration, Fail> {
+        self.check_batch(m, queries.len())?;
+        self.check_k(m, q.k)?;
+        self.with_call(m, views, |c| {
+            let state = c.state;
+            let mut spent = None;
+            // ponytail: a large shared include is set per query (O(len) each);
+            // one masked model per batch wins only for a big include x many
+            // queries: add it (by size) if that case is measured.
+            let mut all = || -> Result<(), Fail> {
+                for (u, &(history, weights)) in queries.iter().enumerate() {
+                    let one = Request { ids: history, ..*q };
+                    let exclude = self.cut_exclude(&one, history.len(), q.exclude);
+                    let call = recommend_call(q, exclude.as_deref().or(q.exclude));
+                    let h = self
+                        .query(
+                            m,
+                            c,
+                            &state.model,
+                            history,
+                            weights,
+                            views,
+                            call,
+                            &mut spent,
+                        )
+                        .map_err(|f| f.at(u))?;
+                    each(&c.ids[..], &c.scores[..], h);
+                }
+                Ok(())
             };
-        let at = (Endpoint::Score, p);
-        self.run(m, at, history, weights, views, call, encode)
+            let r = all();
+            if let Some(d) = spent {
+                m.compute[Endpoint::RecommendBatch as usize][p as usize].record(d);
+            }
+            r.map(|()| spent.unwrap_or_default())
+        })
+    }
+
+    /// `recommend_batch` for scores: per query (history, weights, ids at
+    /// most `limits.max_ids`), the views shared.
+    fn score_batch(
+        &self,
+        m: &metrics::Thread,
+        p: Proto,
+        queries: &[ScoreQ],
+        views: &[String],
+        mut each: impl FnMut(&[f32], History),
+    ) -> Result<Duration, Fail> {
+        self.check_batch(m, queries.len())?;
+        // Before any query runs, as the single call's (ids, then views)
+        for (u, &(_, _, items)) in queries.iter().enumerate() {
+            self.check_ids(m, items.len()).map_err(|f| f.at(u))?;
+        }
+        self.with_call(m, views, |c| {
+            let state = c.state;
+            let mut spent = None;
+            let mut all = || -> Result<(), Fail> {
+                for (u, &(history, weights, items)) in queries.iter().enumerate() {
+                    let call = score_call(items);
+                    let h = self
+                        .query(
+                            m,
+                            c,
+                            &state.model,
+                            history,
+                            weights,
+                            views,
+                            call,
+                            &mut spent,
+                        )
+                        .map_err(|f| f.at(u))?;
+                    each(&c.scores[..], h);
+                }
+                Ok(())
+            };
+            let r = all();
+            if let Some(d) = spent {
+                m.compute[Endpoint::ScoreBatch as usize][p as usize].record(d);
+            }
+            r.map(|()| spent.unwrap_or_default())
+        })
     }
 
     fn recommend_json(
@@ -847,6 +1020,93 @@ impl App {
         )
     }
 
+    fn recommend_batch_json(
+        &self,
+        m: &metrics::Thread,
+        body: &[u8],
+        request_id: &str,
+    ) -> Result<Response, Fail> {
+        let mut q: BatchQuery = parse(m, body)?;
+        let weights: Vec<_> = q
+            .queries
+            .iter_mut()
+            .map(|x| f32s(x.weights.take()))
+            .collect();
+        let queries: Vec<_> = q
+            .queries
+            .iter()
+            .zip(&weights)
+            .map(|(x, w)| (&x.history[..], w.as_deref()))
+            .collect();
+        let req = Request {
+            k: q.k.unwrap_or(default_k()),
+            exclude_history: q.exclude_history,
+            include: q.include.as_deref(),
+            exclude: q.exclude.as_deref(),
+            sorted: q.sorted.unwrap_or(default_sorted()),
+            ..Default::default()
+        };
+        let views = q.views.as_deref().unwrap_or_default();
+        let mut out = BatchBody::new();
+        let compute =
+            self.recommend_batch(m, Proto::Json, &req, &queries, views, |ids, scores, h| {
+                out.answer(h, |v| {
+                    v.extend_from_slice(b"\"ids\":[");
+                    push_ids(v, ids);
+                    v.extend_from_slice(b"],\"scores\":[");
+                    push_scores(v, scores);
+                    v.push(b']');
+                })
+            })?;
+        let tail = BatchTail {
+            model: ModelInfo {
+                name: &self.cfg.model.name,
+            },
+            request_id,
+            k: req.k,
+            sorted: req.sorted,
+            views,
+        };
+        Ok(timed(json_bytes(out.finish(&tail)), compute))
+    }
+
+    fn score_batch_json(
+        &self,
+        m: &metrics::Thread,
+        body: &[u8],
+        request_id: &str,
+    ) -> Result<Response, Fail> {
+        let mut q: ScoreBatchQuery = parse(m, body)?;
+        let weights: Vec<_> = q
+            .queries
+            .iter_mut()
+            .map(|x| f32s(x.weights.take()))
+            .collect();
+        let queries: Vec<_> = q
+            .queries
+            .iter()
+            .zip(&weights)
+            .map(|(x, w)| (&x.history[..], w.as_deref(), &x.ids[..]))
+            .collect();
+        let views = q.views.as_deref().unwrap_or_default();
+        let mut out = BatchBody::new();
+        let compute = self.score_batch(m, Proto::Json, &queries, views, |scores, h| {
+            out.answer(h, |v| {
+                v.extend_from_slice(b"\"scores\":[");
+                push_scores(v, scores);
+                v.push(b']');
+            })
+        })?;
+        let tail = ScoreBatchTail {
+            model: ModelInfo {
+                name: &self.cfg.model.name,
+            },
+            request_id,
+            views,
+        };
+        Ok(timed(json_bytes(out.finish(&tail)), compute))
+    }
+
     fn recommend_grpc(
         &self,
         m: &metrics::Thread,
@@ -892,6 +1152,85 @@ impl App {
                 views: a.views.to_vec(),
                 history: Some(a.history.into()),
             }
+        })
+    }
+
+    fn recommend_batch_grpc(
+        &self,
+        m: &metrics::Thread,
+        q: &pb::RecommendBatchRequest,
+        request_id: &str,
+    ) -> Result<pb::RecommendBatchResponse, Fail> {
+        let req = Request {
+            k: q.k.map_or(default_k(), |k| k as usize),
+            exclude_history: q.exclude_history.unwrap_or(default_exclude_history()),
+            include: q.include.as_ref().map(|l| &l.ids[..]),
+            exclude: (!q.exclude.is_empty()).then_some(&q.exclude[..]),
+            sorted: q.sorted.unwrap_or(default_sorted()),
+            ..Default::default()
+        };
+        // proto3: an empty weights list is not sent; unweighted
+        let queries: Vec<_> = q
+            .queries
+            .iter()
+            .map(|x| {
+                (
+                    &x.history[..],
+                    (!x.weights.is_empty()).then_some(&x.weights[..]),
+                )
+            })
+            .collect();
+        let mut answers = Vec::with_capacity(queries.len());
+        self.recommend_batch(
+            m,
+            Proto::Grpc,
+            &req,
+            &queries,
+            &q.views,
+            |ids, scores, h| {
+                answers.push(pb::RecommendAnswer {
+                    ids: ids.to_vec(),
+                    scores: scores.to_vec(),
+                    history: Some(h.into()),
+                })
+            },
+        )?;
+        Ok(pb::RecommendBatchResponse {
+            queries: answers,
+            model: Some(self.model_info()),
+            request_id: request_id.to_string(),
+            k: req.k as u32, // <= max_k: checked in recommend_batch
+            sorted: req.sorted,
+            views: q.views.clone(),
+        })
+    }
+
+    fn score_batch_grpc(
+        &self,
+        m: &metrics::Thread,
+        q: &pb::ScoreBatchRequest,
+        request_id: &str,
+    ) -> Result<pb::ScoreBatchResponse, Fail> {
+        let queries: Vec<_> = q
+            .queries
+            .iter()
+            .map(|x| {
+                let w = (!x.weights.is_empty()).then_some(&x.weights[..]);
+                (&x.history[..], w, &x.ids[..])
+            })
+            .collect();
+        let mut answers = Vec::with_capacity(queries.len());
+        self.score_batch(m, Proto::Grpc, &queries, &q.views, |scores, h| {
+            answers.push(pb::ScoreAnswer {
+                scores: scores.to_vec(),
+                history: Some(h.into()),
+            })
+        })?;
+        Ok(pb::ScoreBatchResponse {
+            queries: answers,
+            model: Some(self.model_info()),
+            request_id: request_id.to_string(),
+            views: q.views.clone(),
         })
     }
 
@@ -1002,6 +1341,74 @@ struct ScoreQuery {
     views: Option<Vec<String>>,
 }
 
+/// `POST /v1/recommend_batch`'s body: per query its history and weights
+/// (as `Query`'s), the options shared by every query (as `Query`'s, the
+/// same defaults). Unknown fields are an error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchQuery {
+    queries: Vec<HistoryOnly>,
+    #[serde(default)]
+    k: Option<usize>,
+    #[serde(default = "default_exclude_history")]
+    exclude_history: bool,
+    #[serde(default)]
+    include: Option<Vec<i64>>,
+    #[serde(default)]
+    exclude: Option<Vec<i64>>,
+    #[serde(default)]
+    sorted: Option<bool>,
+    #[serde(default)]
+    views: Option<Vec<String>>,
+}
+
+/// One query of a recommend batch.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryOnly {
+    history: Vec<i64>,
+    #[serde(default)]
+    weights: Option<Vec<f64>>,
+}
+
+/// `POST /v1/score_batch`'s body: per query its history, weights and ids,
+/// the views shared.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScoreBatchQuery {
+    queries: Vec<ScoreOnly>,
+    #[serde(default)]
+    views: Option<Vec<String>>,
+}
+
+/// One query of a score batch.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScoreOnly {
+    history: Vec<i64>,
+    #[serde(default)]
+    weights: Option<Vec<f64>>,
+    ids: Vec<i64>,
+}
+
+/// A recommend batch's context, after its answers (as `Reply`'s).
+#[derive(Serialize)]
+struct BatchTail<'a> {
+    model: ModelInfo<'a>,
+    request_id: &'a str,
+    k: usize,
+    sorted: bool,
+    views: &'a [String],
+}
+
+/// A score batch's context, after its answers.
+#[derive(Serialize)]
+struct ScoreBatchTail<'a> {
+    model: ModelInfo<'a>,
+    request_id: &'a str,
+    views: &'a [String],
+}
+
 /// A JSON body as `T`, else a counted `bad_json`.
 fn parse<'a, T: Deserialize<'a>>(m: &metrics::Thread, body: &'a [u8]) -> Result<T, Fail> {
     serde_json::from_slice(body).map_err(|e| {
@@ -1031,6 +1438,59 @@ fn timed(mut r: Response, compute: Duration) -> Response {
 struct Cut<'a> {
     ids: &'a [i64],
     weights: Option<&'a [f32]>,
+}
+
+/// One call's context on a server thread (`App::with_call`).
+struct Ctx<'a> {
+    worker: &'a mut Worker,
+    /// The worker's stats after warm-up.
+    base: Stats,
+    /// Reused outputs: a query's answer.
+    ids: &'a mut Vec<i64>,
+    scores: &'a mut Vec<f32>,
+    state: &'a Served,
+    /// The call's named views, resolved once.
+    views: &'a [&'a Model],
+}
+
+/// A score batch's query: its history, weights and the ids to score.
+type ScoreQ<'a> = (&'a [i64], Option<&'a [f32]>, &'a [i64]);
+
+/// `Worker::recommend` with `q`'s options and `exclude` (the cut ids and
+/// the request's own) as `App::query`'s call: single and batch alike.
+#[allow(clippy::type_complexity)]
+fn recommend_call<'a>(
+    q: &'a Request<'a>,
+    exclude: Option<&'a [i64]>,
+) -> impl FnOnce(&mut Worker, &Model, &[&Model], Cut, &mut Vec<i64>, &mut Vec<f32>) -> Result<(), Error>
++ 'a {
+    move |w, model, views, c, ids, scores| {
+        let req = Request {
+            ids: c.ids,
+            weights: c.weights,
+            exclude,
+            views,
+            ..*q
+        };
+        w.recommend(model, &req, ids, scores)
+    }
+}
+
+/// `Worker::score` of `items` as `App::query`'s call.
+#[allow(clippy::type_complexity)]
+fn score_call(
+    items: &[i64],
+) -> impl FnOnce(&mut Worker, &Model, &[&Model], Cut, &mut Vec<i64>, &mut Vec<f32>) -> Result<(), Error>
++ '_ {
+    move |w, model, views, c, _, scores| {
+        let req = ScoreRequest {
+            ids: c.ids,
+            weights: c.weights,
+            items,
+            views,
+        };
+        w.score(model, &req, scores)
+    }
 }
 
 /// A request's defaults when it leaves a field out: the core's (Python's).
@@ -1147,6 +1607,103 @@ unsafe fn put(dst: *mut u8, src: &[u8]) -> usize {
     n
 }
 
+/// JSON bytes per id: <= 20 digits + a comma; per score: <= 24 (zmij's
+/// whole buffer) + a comma.
+const ID_BYTES: usize = 21;
+const SCORE_BYTES: usize = 25;
+
+/// `ids` as JSON numbers, comma-separated, appended to `v` (`Reply::body`'s
+/// writer).
+#[inline(always)]
+fn push_ids(v: &mut Vec<u8>, ids: &[i64]) {
+    v.reserve(ids.len() * ID_BYTES);
+    let mut ib = itoa::Buffer::new();
+    // SAFETY: the capacity covers ID_BYTES per id; each writes at most that.
+    unsafe {
+        let mut p = v.as_mut_ptr().add(v.len());
+        let start = p;
+        for &id in ids {
+            p = p.add(put(p, ib.format(id).as_bytes()));
+            p.write(b',');
+            p = p.add(1);
+        }
+        let n = p.offset_from(start) as usize - usize::from(p != start); // the last comma
+        v.set_len(v.len() + n);
+    }
+}
+
+/// `scores` as JSON numbers (non-finite: null), comma-separated, appended
+/// to `v`.
+#[inline(always)]
+fn push_scores(v: &mut Vec<u8>, scores: &[f32]) {
+    v.reserve(scores.len() * SCORE_BYTES);
+    let mut fb = zmij::Buffer::new();
+    // SAFETY: the capacity covers SCORE_BYTES per score; each writes at most that.
+    unsafe {
+        let mut p = v.as_mut_ptr().add(v.len());
+        let start = p;
+        for &score in scores {
+            let text = if score.is_finite() {
+                fb.format_finite(score)
+            } else {
+                "null"
+            };
+            p = p.add(put(p, text.as_bytes()));
+            p.write(b',');
+            p = p.add(1);
+        }
+        let n = p.offset_from(start) as usize - usize::from(p != start);
+        v.set_len(v.len() + n);
+    }
+}
+
+/// A JSON body already written.
+fn json_bytes(v: Vec<u8>) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        v,
+    )
+        .into_response()
+}
+
+/// A batch's JSON answer: `{"queries":[` answer by answer (`answer` writes
+/// one object's fields), then `tail`'s fields; checked as valid JSON in
+/// debug builds (tests compare it with the single answers).
+struct BatchBody(Vec<u8>, bool);
+
+impl BatchBody {
+    fn new() -> Self {
+        let mut v = Vec::with_capacity(256);
+        v.extend_from_slice(b"{\"queries\":[");
+        Self(v, false)
+    }
+
+    /// One answer: `{` + `fields` + `,"history":{...}}`.
+    fn answer(&mut self, h: History, fields: impl FnOnce(&mut Vec<u8>)) {
+        let v = &mut self.0;
+        if self.1 {
+            v.push(b',');
+        }
+        self.1 = true;
+        v.push(b'{');
+        fields(v);
+        v.extend_from_slice(b",\"history\":");
+        serde_json::to_writer(&mut *v, &h).expect("plain numbers serialize");
+        v.push(b'}');
+    }
+
+    fn finish(mut self, tail: &impl Serialize) -> Vec<u8> {
+        let v = &mut self.0;
+        v.push(b']');
+        let at = v.len();
+        serde_json::to_writer(&mut *v, tail).expect("plain numbers and strings serialize");
+        v[at] = b','; // over the tail's own `{`
+        debug_assert!(serde_json::from_slice::<serde::de::IgnoredAny>(v).is_ok());
+        self.0
+    }
+}
+
 impl Reply<'_> {
     /// The JSON answer: `body`'s bytes.
     fn response(&self) -> Response {
@@ -1167,9 +1724,6 @@ impl Reply<'_> {
     fn body(&self) -> Vec<u8> {
         const HEAD: &[u8] = b"{\"ids\":[";
         const MID: &[u8] = b"],\"scores\":[";
-        // Per id: <= 20 digits + a comma; per score: <= 24 (zmij's whole buffer) + a comma.
-        const ID: usize = 21;
-        const SCORE: usize = 25;
         // Every field by name: a new one is a compile error here, not a silent drop.
         let Reply {
             ids,
@@ -1181,38 +1735,12 @@ impl Reply<'_> {
             views,
             history,
         } = self;
-        let n = HEAD.len() + MID.len() + ids.len() * ID + scores.len() * SCORE + 256;
+        let n = HEAD.len() + MID.len() + ids.len() * ID_BYTES + scores.len() * SCORE_BYTES + 256;
         let mut v: Vec<u8> = Vec::with_capacity(n);
         v.extend_from_slice(HEAD);
-        let (mut ib, mut fb) = (itoa::Buffer::new(), zmij::Buffer::new());
-        // SAFETY: capacity covers both heads, ID bytes per id and SCORE per
-        // score; each writes at most that.
-        unsafe {
-            let mut p = v.as_mut_ptr().add(v.len());
-            let start = p;
-            for &id in ids.iter() {
-                p = p.add(put(p, ib.format(id).as_bytes()));
-                p.write(b',');
-                p = p.add(1);
-            }
-            let n = p.offset_from(start) as usize - usize::from(p != start); // the last comma
-            v.set_len(v.len() + n);
-            v.extend_from_slice(MID);
-            let mut p = v.as_mut_ptr().add(v.len());
-            let start = p;
-            for &score in scores.iter() {
-                let text = if score.is_finite() {
-                    fb.format_finite(score)
-                } else {
-                    "null"
-                };
-                p = p.add(put(p, text.as_bytes()));
-                p.write(b',');
-                p = p.add(1);
-            }
-            let n = p.offset_from(start) as usize - usize::from(p != start);
-            v.set_len(v.len() + n);
-        }
+        push_ids(&mut v, ids);
+        v.extend_from_slice(MID);
+        push_scores(&mut v, scores);
         v.push(b']');
         let tail = ReplyTail {
             model,
@@ -1315,6 +1843,8 @@ pub fn router(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/recommend", post(recommend))
         .route("/v1/score", post(score))
+        .route("/v1/recommend_batch", post(recommend_batch))
+        .route("/v1/score_batch", post(score_batch))
         .route("/metrics", get(metrics))
         .route("/health", get(|| async { "ok" }))
         .route("/ready", get(ready))
@@ -1359,6 +1889,14 @@ async fn score(State(app): State<Arc<App>>, req: axum::extract::Request) -> Resp
     post_json(&app, req, Endpoint::Score).await
 }
 
+async fn recommend_batch(State(app): State<Arc<App>>, req: axum::extract::Request) -> Response {
+    post_json(&app, req, Endpoint::RecommendBatch).await
+}
+
+async fn score_batch(State(app): State<Arc<App>>, req: axum::extract::Request) -> Response {
+    post_json(&app, req, Endpoint::ScoreBatch).await
+}
+
 /// A JSON endpoint: the body read, answered (or the error), the request id
 /// on both.
 async fn post_json(app: &App, req: axum::extract::Request, e: Endpoint) -> Response {
@@ -1370,6 +1908,8 @@ async fn post_json(app: &App, req: axum::extract::Request, e: Endpoint) -> Respo
             let r = match e {
                 Endpoint::Recommend => app.recommend_json(m, &body, &id),
                 Endpoint::Score => app.score_json(m, &body, &id),
+                Endpoint::RecommendBatch => app.recommend_batch_json(m, &body, &id),
+                Endpoint::ScoreBatch => app.score_batch_json(m, &body, &id),
             };
             m.total[e as usize][Proto::Json as usize].record(t.elapsed());
             r
@@ -1492,21 +2032,18 @@ impl pb::recommender_server::Recommender for Grpc {
         self.call(r, Endpoint::Score, App::score_grpc)
     }
 
-    // ponytail: in the contract (lane C builds on it), served from B6
     async fn recommend_batch(
         &self,
-        _: tonic::Request<pb::RecommendBatchRequest>,
+        r: tonic::Request<pb::RecommendBatchRequest>,
     ) -> Result<tonic::Response<pb::RecommendBatchResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented(
-            "RecommendBatch: not served yet",
-        ))
+        self.call(r, Endpoint::RecommendBatch, App::recommend_batch_grpc)
     }
 
     async fn score_batch(
         &self,
-        _: tonic::Request<pb::ScoreBatchRequest>,
+        r: tonic::Request<pb::ScoreBatchRequest>,
     ) -> Result<tonic::Response<pb::ScoreBatchResponse>, tonic::Status> {
-        Err(tonic::Status::unimplemented("ScoreBatch: not served yet"))
+        self.call(r, Endpoint::ScoreBatch, App::score_batch_grpc)
     }
 }
 

@@ -495,6 +495,239 @@ async fn ask_json(addr: SocketAddr, body: &str) -> (Vec<i64>, Vec<u32>) {
     serde_json::from_str::<Reply>(&text).unwrap().answer()
 }
 
+/// A batch's answers are the single calls', bit for bit, over JSON and gRPC:
+/// the options shared (k, include / exclude, views, sorted or not), per
+/// query its history (one cut past max_history, one empty, unknown ids)
+/// and weights; the score batch the same. 0 queries, the batch cap, a bad
+/// query named by its index.
+#[test]
+fn batch_answers_are_the_single_answers() {
+    let (mut cfg, _d) = views_config(2);
+    cfg.limits.max_batch = 5;
+    let addr = start(cfg, false);
+    let item = |i: usize| 1000 + 7 * (i % N) as i64;
+    let histories: Vec<(Vec<i64>, Option<Vec<f64>>)> = vec![
+        (vec![item(1), item(2), 5], None),
+        // Past max_history = 20: cut, the cut ids still excluded.
+        (
+            (0..25).map(|i| item(i * 2)).collect(),
+            Some((0..25).map(|i| 0.5 + f64::from(i) / 10.0).collect()),
+        ),
+        (vec![], None),
+        (
+            vec![item(10), item(11), item(12)],
+            Some(vec![1.0, 2.0, 0.1]),
+        ),
+    ];
+    let include: Vec<i64> = (0..N).step_by(3).map(item).collect();
+    let options = [
+        String::new(),
+        r#""k": 50"#.into(),
+        // Items the "even" view allows (an exclude it already drops is a no-op)
+        format!(
+            r#""k": 7, "views": ["even"], "exclude": {:?}"#,
+            [4, 6, 8, 14, 16, 50, 52].map(item)
+        ),
+        format!(r#""k": 50, "include": {include:?}, "sorted": false"#),
+        r#""exclude_history": false, "views": ["even", "head"]"#.into(),
+        r#""include": []"#.into(),
+    ];
+    let query = |(h, w): &(Vec<i64>, Option<Vec<f64>>)| match w {
+        Some(w) => format!(r#""history": {h:?}, "weights": {w:?}"#),
+        None => format!(r#""history": {h:?}"#),
+    };
+    let with = |a: String, b: &str| match b {
+        "" => format!("{{{a}}}"),
+        b => format!("{{{a}, {b}}}"),
+    };
+    let json = |path: &'static str, body: String| async move {
+        let (s, _, t) = post_to_with(addr, path, &body, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{body}: {t}");
+        serde_json::from_str::<serde_json::Value>(&t).unwrap()
+    };
+    block_on(async {
+        let mut g = grpc(addr).await;
+        for opts in &options {
+            let qs: Vec<String> = histories
+                .iter()
+                .map(|q| format!("{{{}}}", query(q)))
+                .collect();
+            let batch = format!(r#""queries": [{}]"#, qs.join(", "));
+            let b = json("/v1/recommend_batch", with(batch, opts)).await;
+            let mut gb = similaripy_server::pb::RecommendBatchRequest::default();
+            for (u, q) in histories.iter().enumerate() {
+                let single = with(query(q), opts);
+                let s = json("/v1/recommend", single.clone()).await;
+                let a = &b["queries"][u];
+                for key in ["ids", "scores", "history"] {
+                    assert_eq!(a[key], s[key], "{opts} query {u} {key}");
+                }
+                for key in ["k", "sorted", "views", "model"] {
+                    assert_eq!(b[key], s[key], "{opts} {key}");
+                }
+                // gRPC: the same request, its options once.
+                let p = proto_from_json(single.as_bytes()).unwrap();
+                gb.queries.push(similaripy_server::pb::RecommendQuery {
+                    history: p.history.clone(),
+                    weights: p.weights.clone(),
+                });
+                gb.k = p.k;
+                gb.exclude_history = p.exclude_history;
+                gb.include = p.include.clone();
+                gb.exclude = p.exclude.clone();
+                gb.sorted = p.sorted;
+                gb.views = p.views.clone();
+            }
+            let singles: Vec<_> = gb
+                .queries
+                .iter()
+                .map(|q| RecommendRequest {
+                    history: q.history.clone(),
+                    weights: q.weights.clone(),
+                    k: gb.k,
+                    exclude_history: gb.exclude_history,
+                    include: gb.include.clone(),
+                    exclude: gb.exclude.clone(),
+                    sorted: gb.sorted,
+                    views: gb.views.clone(),
+                })
+                .collect();
+            let r = g.recommend_batch(gb).await.unwrap().into_inner();
+            assert_eq!(r.queries.len(), histories.len());
+            for (u, (a, q)) in r.queries.iter().zip(singles).enumerate() {
+                let bits = a.scores.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+                assert_eq!(
+                    (a.ids.clone(), bits),
+                    ask(&mut g, q).await,
+                    "{opts} grpc {u}"
+                );
+                // JSON's answer, the same bits.
+                let ids: Vec<i64> = serde_json::from_value(b["queries"][u]["ids"].clone()).unwrap();
+                assert_eq!(a.ids, ids);
+            }
+        }
+
+        // Scores: per query its ids, the views shared.
+        let ids = [item(3), item(4), 5, item(3), item(40)];
+        for views in ["", r#""views": ["even"]"#] {
+            let qs: Vec<String> = histories
+                .iter()
+                .map(|q| format!("{{{}, \"ids\": {ids:?}}}", query(q)))
+                .collect();
+            let batch = format!(r#""queries": [{}]"#, qs.join(", "));
+            let b = json("/v1/score_batch", with(batch, views)).await;
+            for (u, q) in histories.iter().enumerate() {
+                let single = with(format!("{}, \"ids\": {ids:?}", query(q)), views);
+                let s = json("/v1/score", single).await;
+                for key in ["scores", "history"] {
+                    assert_eq!(b["queries"][u][key], s[key], "{views} score {u} {key}");
+                }
+                assert_eq!(b["views"], s["views"]);
+            }
+            let views: Vec<String> = serde_json::from_value(b["views"].clone()).unwrap();
+            let gq = similaripy_server::pb::ScoreBatchRequest {
+                queries: histories
+                    .iter()
+                    .map(|(h, w)| similaripy_server::pb::ScoreQuery {
+                        history: h.clone(),
+                        weights: w.iter().flatten().map(|&x| x as f32).collect(),
+                        ids: ids.to_vec(),
+                    })
+                    .collect(),
+                views: views.clone(),
+            };
+            let r = g.score_batch(gq).await.unwrap().into_inner();
+            for (u, a) in r.queries.iter().enumerate() {
+                let (h, w) = &histories[u];
+                let one = ScoreRequest {
+                    history: h.clone(),
+                    weights: w.iter().flatten().map(|&x| x as f32).collect(),
+                    ids: ids.to_vec(),
+                    views: views.clone(),
+                };
+                let s = g.score(one).await.unwrap().into_inner();
+                let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&a.scores), bits(&s.scores), "grpc score {u}");
+                assert_eq!(a.history, s.history);
+            }
+        }
+
+        // No queries: no answers, the context.
+        let b = json("/v1/recommend_batch", r#"{"queries": []}"#.into()).await;
+        assert_eq!(b["queries"], serde_json::json!([]));
+        assert_eq!(b["k"], 10);
+        let b = json("/v1/score_batch", r#"{"queries": []}"#.into()).await;
+        assert_eq!(b["queries"], serde_json::json!([]));
+        let r = g
+            .recommend_batch(similaripy_server::pb::RecommendBatchRequest::default())
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(r.queries.is_empty());
+
+        // Over limits.max_batch = 5: refused, both formats.
+        let six = format!(
+            r#"{{"queries": [{}]}}"#,
+            [r#"{"history": [1000]}"#; 6].join(",")
+        );
+        let (s, h, t) = post_to_with(addr, "/v1/recommend_batch", &six, &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let e = error_of(&h, &t);
+        assert!(
+            e.code == "batch_over_max" && e.message.contains("max_batch = 5"),
+            "{t}"
+        );
+        let many = similaripy_server::pb::RecommendBatchRequest {
+            queries: vec![Default::default(); 6],
+            ..Default::default()
+        };
+        let e = g.recommend_batch(many).await.unwrap_err();
+        assert_eq!(
+            (e.code(), grpc_code(&e)),
+            (Code::InvalidArgument, "batch_over_max")
+        );
+
+        // One bad query fails the call; the message names it.
+        let bad =
+            r#"{"queries": [{"history": [1000]}, {"history": [1000, 1007], "weights": [1]}]}"#;
+        let (s, h, t) = post_to_with(addr, "/v1/recommend_batch", bad, &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let e = error_of(&h, &t);
+        assert!(
+            e.code == "bad_weights" && e.message.starts_with("queries[1]: "),
+            "{t}"
+        );
+        let bad = r#"{"queries": [{"history": [1000], "ids": [1000, 1000]}], "views": ["nope"]}"#;
+        let (s, h, t) = post_to_with(addr, "/v1/score_batch", bad, &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(error_of(&h, &t).code, "unknown_view", "{t}");
+        // Too many ids in query 1: refused before any query runs (no
+        // score_batch compute sample below).
+        let over = vec!["1000"; 10_001].join(",");
+        let bad = format!(
+            r#"{{"queries": [{{"history": [1000], "ids": [1000]}}, {{"history": [1000], "ids": [{over}]}}]}}"#
+        );
+        let (s, h, t) = post_to_with(addr, "/v1/score_batch", &bad, &[]).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let e = error_of(&h, &t);
+        assert!(
+            e.code == "ids_over_max" && e.message.starts_with("queries[1]: 10001 ids"),
+            "{t}"
+        );
+
+        // The batch endpoints' own series.
+        let m = get_text(addr, "/metrics").await;
+        for line in [
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend_batch\",proto=\"json\"} 7\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend_batch\",proto=\"grpc\"} 6\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"score_batch\",proto=\"json\"} 2\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"score_batch\",proto=\"grpc\"} 2\n",
+        ] {
+            assert!(m.contains(line), "{line:?} not in\n{m}");
+        }
+    });
+}
+
 #[test]
 fn grpc_answers_equal_json() {
     // Random requests both ways on one port: sorted / unsorted, weighted,
@@ -3035,16 +3268,27 @@ impl Spec {
 /// The fields a JSON endpoint accepts, from serde's unknown-field error
 /// ("unknown field `x`, expected one of `a`, `b`").
 async fn accepted_fields(addr: SocketAddr, path: &str) -> std::collections::BTreeSet<String> {
+    accepted_fields_in(addr, path, r#"{"zz_not_a_field": 1}"#).await
+}
+
+/// `accepted_fields` of the object holding `zz_not_a_field` in `body` (a
+/// batch's query).
+async fn accepted_fields_in(
+    addr: SocketAddr,
+    path: &str,
+    body: &'static str,
+) -> std::collections::BTreeSet<String> {
     let mut c = connect(addr).await.unwrap();
-    let body = Some(Bytes::from_static(br#"{"zz_not_a_field": 1}"#));
+    let body = Some(Bytes::from_static(body.as_bytes()));
     let (_, _, b) = send_with(&mut c, path, body, &[]).await.unwrap();
     let text = String::from_utf8(b.to_vec()).unwrap();
     let msg = serde_json::from_str::<ErrorBody>(&text)
         .unwrap()
         .error
         .message;
+    // serde: "expected one of `a`, `b`, `c`", or "expected `a` or `b`".
     let list = msg
-        .split_once("expected one of ")
+        .split_once("expected ")
         .unwrap_or_else(|| panic!("{msg}"))
         .1;
     list.split('`')
@@ -3076,6 +3320,14 @@ fn openapi_spec_matches_the_server() {
         for (path, minimal) in [
             ("/v1/recommend", r#"{"history": [1000]}"#),
             ("/v1/score", r#"{"history": [1000], "ids": [1007]}"#),
+            (
+                "/v1/recommend_batch",
+                r#"{"queries": [{"history": [1000]}]}"#,
+            ),
+            (
+                "/v1/score_batch",
+                r#"{"queries": [{"history": [1000], "ids": [1007]}]}"#,
+            ),
         ] {
             let s = spec.schema(path, "post", None);
             let props: std::collections::BTreeSet<String> = s["properties"]
@@ -3099,6 +3351,31 @@ fn openapi_spec_matches_the_server() {
                 v.as_object_mut().unwrap().remove(r.as_str().unwrap());
                 let (st, h, t) = post_to_with(addr, path, &v.to_string(), &[]).await;
                 assert_eq!(st, StatusCode::BAD_REQUEST, "{path} without {r}");
+                assert!(error_of(&h, &t).message.contains("missing field"), "{t}");
+            }
+        }
+        // A batch's query: the same, one level down.
+        for (path, minimal) in [
+            ("/v1/recommend_batch", r#"{"history": [1000]}"#),
+            ("/v1/score_batch", r#"{"history": [1000], "ids": [1007]}"#),
+        ] {
+            let s =
+                spec.resolve(&spec.schema(path, "post", None)["properties"]["queries"]["items"]);
+            let props: std::collections::BTreeSet<String> = s["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            let body = r#"{"queries": [{"zz_not_a_field": 1}]}"#;
+            assert_eq!(props, accepted_fields_in(addr, path, body).await, "{path}");
+            assert_eq!(s["additionalProperties"], false, "{path}");
+            for r in s["required"].as_array().unwrap() {
+                let mut v: serde_json::Value = serde_json::from_str(minimal).unwrap();
+                v.as_object_mut().unwrap().remove(r.as_str().unwrap());
+                let body = format!(r#"{{"queries": [{v}]}}"#);
+                let (st, h, t) = post_to_with(addr, path, &body, &[]).await;
+                assert_eq!(st, StatusCode::BAD_REQUEST, "{path} query without {r}");
                 assert!(error_of(&h, &t).message.contains("missing field"), "{t}");
             }
         }
@@ -3140,6 +3417,47 @@ fn openapi_spec_matches_the_server() {
                 "400",
                 post_to_with(addr, "/v1/score", r#"{"history": []}"#, &[]).await,
             ),
+            (
+                "/v1/recommend_batch",
+                "200",
+                post_to_with(
+                    addr,
+                    "/v1/recommend_batch",
+                    r#"{"queries": [{"history": [1000, 1007], "weights": [1, 2]}, {"history": []}],
+                        "k": 3, "exclude_history": true, "include": null, "exclude": [1014],
+                        "sorted": true, "views": ["head", "even"]}"#,
+                    &[],
+                )
+                .await,
+            ),
+            (
+                "/v1/score_batch",
+                "200",
+                post_to_with(
+                    addr,
+                    "/v1/score_batch",
+                    r#"{"queries": [{"history": [1000], "weights": [2], "ids": [1007]}],
+                        "views": ["even"]}"#,
+                    &[],
+                )
+                .await,
+            ),
+            (
+                "/v1/recommend_batch",
+                "400",
+                post_to_with(
+                    addr,
+                    "/v1/recommend_batch",
+                    r#"{"queries": [], "k": 99999}"#,
+                    &[],
+                )
+                .await,
+            ),
+            (
+                "/v1/score_batch",
+                "400",
+                post_to_with(addr, "/v1/score_batch", "[]", &[]).await,
+            ),
         ];
         for (path, status, (st, _, text)) in answers {
             assert_eq!(st.as_str(), status, "{path}: {text}");
@@ -3154,13 +3472,12 @@ fn openapi_spec_matches_the_server() {
             assert!(spec.0["paths"][path]["get"]["responses"]["200"].is_object());
             get_text(addr, path).await;
         }
-        // Every route and method of the spec: checked above, or not served
-        // yet; one of those the test client reaches falls through to tonic's
-        // fallback (gRPC UNIMPLEMENTED: grpc-status 12) until it is served
-        // (then it moves up: the list empties).
+        // Every route and method of the spec: checked above.
         let checked = [
             ("/v1/recommend", "post"),
             ("/v1/score", "post"),
+            ("/v1/recommend_batch", "post"),
+            ("/v1/score_batch", "post"),
             ("/config", "get"),
             ("/health", "get"),
             ("/ready", "get"),
@@ -3180,23 +3497,10 @@ fn openapi_spec_matches_the_server() {
                 }
             }
         }
-        let listed: std::collections::BTreeSet<_> =
-            checked.iter().chain(&NOT_SERVED_YET).copied().collect();
+        let listed: std::collections::BTreeSet<_> = checked.iter().copied().collect();
         assert_eq!(in_spec, listed);
-        for (path, method) in NOT_SERVED_YET {
-            let body = (method == "post").then(|| Bytes::from_static(b"{}"));
-            if method == "post" || method == "get" {
-                let mut c = connect(addr).await.unwrap();
-                let (_, h, _) = send_with(&mut c, path, body, &[]).await.unwrap();
-                assert_eq!(h["grpc-status"], "12", "{method} {path}");
-            }
-        }
     });
 }
-
-/// The contract's routes the server doesn't answer yet (lane B): batch (B6).
-const NOT_SERVED_YET: [(&str, &str); 2] =
-    [("/v1/recommend_batch", "post"), ("/v1/score_batch", "post")];
 
 #[test]
 fn openapi_spec_matches_the_writer() {
