@@ -98,14 +98,19 @@ SIGNATURES = {
     "SparseKNN.list_views": "(self)",
     "SparseKNN.set_view": "(self, name, ids, *, kind)",
     "SparseKNN.update_view": "(self, name, *, add=None, remove=None)",
-    "Client.__init__": "(self, url='http://127.0.0.1:8080', *, transport='http', timeout=10.0, max_connections=10, "
+    "Client.__init__": "(self, url='http://127.0.0.1:8080', *, token=None, transport='http', timeout=10.0, max_connections=10, "
     "max_retries=0)",
     "Client.close": "(self)",
+    "Client.delete_view": "(self, name, *, request_id=None)",
+    "Client.get_view": "(self, name, *, request_id=None)",
     "Client.health": "(self)",
+    "Client.list_views": "(self, *, request_id=None)",
     "Client.ready": "(self)",
     "Client.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
     "views=None, sorted=True, request_id=None, return_info=False)",
     "Client.score": "(self, history, ids, *, weights=None, views=None, request_id=None, return_info=False)",
+    "Client.set_view": "(self, name, ids, *, kind, request_id=None)",
+    "Client.update_view": "(self, name, *, add=None, remove=None, request_id=None)",
     "ServerError.__init__": "(self, status, code, message, request_id)",
 }
 

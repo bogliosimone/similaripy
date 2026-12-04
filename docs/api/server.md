@@ -7,6 +7,11 @@
           members:
             - recommend
             - score
+            - set_view
+            - update_view
+            - delete_view
+            - get_view
+            - list_views
             - health
             - ready
             - close
