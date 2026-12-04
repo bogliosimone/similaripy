@@ -7,7 +7,9 @@ import contextlib
 import inspect
 import os
 import re
+import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -316,6 +318,9 @@ def test_bad_client_arguments():
         ({"max_connections": 0}, "max_connections"),
         ({"max_retries": -1}, "max_retries"),
         ({"max_retries": 1.0}, "max_retries"),
+        ({"verify": False}, "verify must be"),  # never off
+        ({"verify": None}, "verify must be"),
+        ({"verify": "ca.pem"}, "verify is for an https url"),
     ]:
         with pytest.raises(ValueError, match=match):
             Client(**kwargs)
@@ -385,9 +390,66 @@ def test_health_ready_and_connection_failures(url):
     t = time.monotonic()
     with pytest.raises(ConnectionError):
         retrying.recommend([1])
-    assert time.monotonic() - t >= 0.3  # 0.1 s + 0.2 s of backoff
+    assert time.monotonic() - t >= 0.15  # 0.1 s + 0.2 s of backoff, at least half of each
     with pytest.raises(ConnectionError):  # DNS: an OSError, raised as ConnectionError
         Client("http://does-not-exist.invalid", timeout=1.0).recommend([1])
+
+
+def test_backoff_is_jittered():
+    """Equal jitter: 50-100% of 0.1 s * 2**n, so clients that lost the server together spread out."""
+    waits = [server._backoff(2) for _ in range(200)]
+    assert all(0.2 <= w <= 0.4 for w in waits) and len(set(waits)) > 100
+
+
+def _tls_peer(tmp_path, reply):
+    """A TLS peer on 127.0.0.1 with a fresh self-signed certificate (its own CA) that answers
+    `reply` to every connection: (url, the certificate's path)."""
+    if not shutil.which("openssl"):
+        pytest.skip("no openssl to make a certificate")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    made = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+         "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
+        check=False, capture_output=True,
+    )  # fmt: skip
+    if made.returncode:
+        pytest.skip("this openssl can't make the certificate (-addext)")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    s = socket.create_server(("127.0.0.1", 0))
+
+    def run():
+        while True:
+            try:
+                conn, _ = s.accept()
+            except OSError:
+                return  # closed
+            try:
+                with ctx.wrap_socket(conn, server_side=True) as t:
+                    t.settimeout(5)
+                    t.recv(65536)
+                    t.sendall(reply)
+            except OSError:
+                pass  # the client refused the certificate
+
+    threading.Thread(target=run, daemon=True).start()
+    return f"https://127.0.0.1:{s.getsockname()[1]}", cert, s
+
+
+def test_verify_with_a_private_ca(tmp_path):
+    """verify= a CA file (or an SSLContext) trusts a private CA; the default refuses it, at once
+    (a refused certificate is never retried)."""
+    url, cert, s = _tls_peer(tmp_path, _http(200, b"ok"))
+    try:
+        assert Client(url, verify=str(cert)).health() and Client(url, verify=cert).health()
+        assert Client(url, verify=ssl.create_default_context(cafile=cert)).health()
+        assert not Client(url).health()
+        t = time.monotonic()
+        with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+            Client(url, max_retries=3).recommend([1])
+        assert time.monotonic() - t < 0.3  # no backoff: not retried
+    finally:
+        s.close()
 
 
 def test_no_answer_is_a_timeout():
@@ -622,6 +684,10 @@ def test_grpc_large_answer_and_failures(synthetic, url):
         s.close()
     with pytest.raises(ValueError, match="path prefix"):
         Client(url + "/api", transport="grpc")
+    with pytest.raises(ValueError, match="not an ssl.SSLContext"):
+        Client("https://h", transport="grpc", verify=ssl.create_default_context())
+    with pytest.raises(ssl.SSLError):  # a CA file that isn't one: at once, as over HTTP
+        Client("https://h", transport="grpc", verify=Path(__file__))
 
 
 @pytest.mark.skipif(not _has_grpc(), reason="no grpcio")

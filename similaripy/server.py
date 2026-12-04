@@ -18,10 +18,12 @@ cap). A value error the server answers is a `ServerError` and a `ValueError`
 at once.
 """
 
+import functools
 import http.client
 import importlib
 import json
 import os
+import random
 import select
 import socket
 import ssl
@@ -121,28 +123,35 @@ class Client:
         token: the writer's `SIMILARIPY_VIEWS_TOKEN`, sent as
             `Authorization: Bearer` on the view calls (never on the
             request calls, never shown); one trailing newline is dropped.
+        verify: an https url's certificate check: True (the system's
+            certificates; with gRPC, grpcio's own), the path of a CA file
+            (PEM), e.g. a private CA's, or an `ssl.SSLContext` (HTTP only:
+            e.g. client certificates). Never off.
         transport: 'http' (HTTP / JSON), or 'grpc' for `recommend`,
             `score` and their batches (the server's port takes both; the
             other calls stay HTTP / JSON). gRPC needs
             `pip install similaripy[grpc]` (no free-threaded build of
             grpcio yet), a url without a path prefix, and a client created
-            after a fork (gRPC's channels don't survive one). Over https,
-            grpcio trusts its own root certificates, not the system's: for a
-            private CA set `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH`.
+            after a fork (gRPC's channels don't survive one).
         timeout: seconds to connect, to wait for each answer, and to wait
             for a free connection.
         max_connections: the most connections open at once.
         max_retries: times a call is tried again on no answer (a refused
             connection, a timeout, a cut answer) or a 503 (e.g. a load
-            balancer with no ready server), after 0.1 s, 0.2 s, 0.4 s, ...;
+            balancer with no ready server), after about 0.1 s, 0.2 s,
+            0.4 s, ... (each 50-100% of that, at random, so many clients
+            don't retry in step);
             other error answers never are, nor are view writes, a name that
             doesn't resolve or a refused certificate.
 
     Raises:
         ImportError: on `transport='grpc'` without `similaripy[grpc]`.
+        OSError: on a `verify` CA file that can't be read (`ssl.SSLError`
+            on one that isn't PEM certificates).
         ValueError: on a bad `url`, `token` (1 or more printable ASCII
-            characters without spaces), `transport` (or 'grpc' with a path
-            prefix), `timeout`,
+            characters without spaces), `verify` (or one other than True
+            with an http url), `transport` (or 'grpc' with a path prefix or
+            an `ssl.SSLContext`), `timeout`,
             `max_connections` or `max_retries`.
 
     Examples:
@@ -159,6 +168,7 @@ class Client:
         url: str = "http://127.0.0.1:8080",
         *,
         token: str | None = None,
+        verify: bool | str | os.PathLike | ssl.SSLContext = True,
         transport: str = "http",
         timeout: float = 10.0,
         max_connections: int = 10,
@@ -182,13 +192,27 @@ class Client:
             raise ValueError(f"transport must be 'http' or 'grpc', got {transport!r}")
         if transport == "grpc" and u.path.rstrip("/"):
             raise ValueError(f"transport='grpc' takes no path prefix, got {url!r}")
+        if not (verify is True or isinstance(verify, (str, os.PathLike, ssl.SSLContext))):
+            raise ValueError(f"verify must be True, a CA file path or an ssl.SSLContext, got {verify!r}")
+        if verify is not True and u.scheme != "https":
+            raise ValueError(f"verify is for an https url, got {url!r}")
+        if transport == "grpc" and isinstance(verify, ssl.SSLContext):
+            raise ValueError("transport='grpc' takes verify=True or a CA file path, not an ssl.SSLContext")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
             raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
         for name, n, low in (("max_connections", max_connections, 1), ("max_retries", max_retries, 0)):
             if isinstance(n, bool) or not isinstance(n, int) or n < low:
                 raise ValueError(f"{name} must be an integer >= {low}, got {n!r}")
         self.url = url
-        self._cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        ca = isinstance(verify, (str, os.PathLike))
+        if u.scheme == "https":
+            # a CA file is checked here, on both transports: raises on a missing or bad file
+            ctx = verify if isinstance(verify, ssl.SSLContext) else None
+            if ca:
+                ctx = ssl.create_default_context(cafile=verify)
+            self._cls = functools.partial(http.client.HTTPSConnection, context=ctx)
+        else:
+            self._cls = http.client.HTTPConnection
         self._host = u.netloc
         self._prefix = u.path.rstrip("/")
         self._timeout = float(timeout)
@@ -199,6 +223,7 @@ class Client:
         if self._grpc is not None:
             self._target = u.netloc if u.port else f"{u.netloc}:{443 if u.scheme == 'https' else 80}"
             self._tls = u.scheme == "https"
+            self._roots = Path(verify).read_bytes() if ca else None  # a CA file (PEM), checked above
         self._opened = False  # gRPC channels were opened in this process (also closed since)
         self._reset()
         _CLIENTS.add(self)
@@ -753,7 +778,7 @@ class Client:
                     raise _server_error(status, headers, raw)  # not the server's answer
                 if status != 503 or last:
                     raise _server_error(status, headers, raw)
-            time.sleep(0.1 * 2**attempt)
+            time.sleep(_backoff(attempt))
         raise AssertionError("unreachable")
 
     def _grpc_call(self, path, body, request_id):
@@ -770,7 +795,7 @@ class Client:
             except grpc.RpcError as e:
                 code = e.code()
                 if code == grpc.StatusCode.UNAVAILABLE and attempt < tries - 1:
-                    time.sleep(0.1 * 2**attempt)
+                    time.sleep(_backoff(attempt))
                     continue
                 if code == grpc.StatusCode.UNAVAILABLE:
                     raise ConnectionError(f"{self.url}: {e.details()}") from None
@@ -799,7 +824,7 @@ class Client:
                 self._channels, self._opened = [], True
                 for _ in range(self._max_connections):
                     if self._tls:
-                        ch = grpc.secure_channel(self._target, grpc.ssl_channel_credentials(), options=opts)
+                        ch = grpc.secure_channel(self._target, grpc.ssl_channel_credentials(self._roots), options=opts)
                     else:
                         ch = grpc.insecure_channel(self._target, options=opts)
                     stubs = {
@@ -826,6 +851,12 @@ _RPCS = {
 
 # A gRPC refusal's JSON status (docs/server.md, gRPC): one ServerError.status for both transports
 _GRPC_STATUS = {"INVALID_ARGUMENT": 400, "OUT_OF_RANGE": 413, "CANCELLED": 408, "INTERNAL": 500}
+
+
+def _backoff(attempt):
+    """0.1 s * 2**attempt, 50-100% of it at random ("equal jitter"): clients
+    that lost the server together don't all retry at the same instant."""
+    return 0.1 * 2**attempt * random.uniform(0.5, 1.0)
 
 
 def _import_grpc():
