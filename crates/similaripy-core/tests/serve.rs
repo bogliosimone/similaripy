@@ -7,8 +7,8 @@
 use proptest::prelude::*;
 use similaripy_core::CsrView;
 use similaripy_core::serve::{
-    BatchRequest, BlockSize, Entry, ItemOrder, Lists, MAX_VIEWS, Model, Request, ScoreRequest,
-    Stats, Worker, recommend, recommend_batch, score, score_batch,
+    BatchRequest, BlockSize, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreRequest, Stats,
+    Worker, recommend, recommend_batch, score, score_batch,
 };
 
 #[derive(Debug, Clone)]
@@ -106,16 +106,16 @@ fn popularity(s: &[Vec<f32>]) -> Vec<i32> {
 /// clustered: the `head` most popular, then the rest by (no column first =
 /// false, popularity rank of the most popular neighbour (own rank without a
 /// row), own rank).
-fn reference_order(s: &[Vec<f32>], order: ItemOrder, head: usize) -> Vec<i32> {
+fn reference_order(s: &[Vec<f32>], order: Layout, head: usize) -> Vec<i32> {
     let mut pop = popularity(s);
     match order {
-        ItemOrder::Popularity => pop,
-        ItemOrder::Original => {
+        Layout::Popularity => pop,
+        Layout::Original => {
             let no_col = |j: i32| s.iter().all(|r| r[j as usize] == 0.0);
             pop.sort_by_key(|&j| (no_col(j), j));
             pop
         }
-        ItemOrder::Auto | ItemOrder::Clustered => {
+        Layout::Auto | Layout::Clustered => {
             let by_rank = pop.clone();
             let rank = |j: usize| by_rank.iter().position(|&p| p as usize == j).unwrap();
             let count = |j: usize| s.iter().filter(|r| r[j] != 0.0).count();
@@ -479,7 +479,7 @@ proptest! {
     // model rebuilt from its parts answers the same.
     #[test]
     fn raw_input_orders_and_parts(c in case(true), o in 0usize..4, head in 0usize..12) {
-        let order = [ItemOrder::Auto, ItemOrder::Clustered, ItemOrder::Popularity, ItemOrder::Original][o];
+        let order = [Layout::Auto, Layout::Clustered, Layout::Popularity, Layout::Original][o];
         let raw = messy(&c.s);
         let view = CsrView::new("S", &raw.indptr, &raw.indices, &raw.data, c.s.len()).unwrap();
         let keep = c.allowed.as_deref();

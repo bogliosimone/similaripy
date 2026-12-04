@@ -1247,7 +1247,7 @@ impl App {
     fn warm(&self, model: &Model, w: &mut Worker) -> Result<(), Error> {
         // The model's ids, repeated up to `n`.
         let ext = |n: usize| -> Vec<i64> {
-            match model.item_ids() {
+            match model.ids() {
                 Some(e) => e.iter().copied().cycle().take(n).collect(),
                 None => (0..model.n_items() as i64).cycle().take(n).collect(),
             }

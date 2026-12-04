@@ -25,7 +25,7 @@ use serde_json::Value;
 use similaripy_core::CsrView;
 use similaripy_core::serve::view_file::ViewFile;
 use similaripy_core::serve::views::{Kind, Modified};
-use similaripy_core::serve::{ItemOrder, Model};
+use similaripy_core::serve::{Layout, Model};
 use similaripy_server::{App, Config, client, router, serve, serve_writes, write_router};
 
 const N: usize = 40;
@@ -44,7 +44,7 @@ fn model() -> Model {
     }
     let s = CsrView::new("S", &indptr, &indices, &data, N).unwrap();
     let ext = (0..N as i64).map(|i| 1000 + 7 * i).collect();
-    Model::new(s, Some(ext), None, ItemOrder::Auto).unwrap()
+    Model::new(s, Some(ext), None, Layout::Auto).unwrap()
 }
 
 fn file(kind: Kind, version: u64, ids: &[i64]) -> PutPayload {

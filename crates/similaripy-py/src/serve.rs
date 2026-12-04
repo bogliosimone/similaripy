@@ -16,7 +16,7 @@ use pyo3::types::PyDict;
 use similaripy_core::CsrView;
 use similaripy_core::serve::views::{Change, Kind, Modified, Record, View, ViewTable, Views};
 use similaripy_core::serve::{
-    BatchRequest, BlockSize, Entry, ItemOrder, Lists, Model, Request, ScoreRequest, recommend,
+    BatchRequest, BlockSize, Entry, Layout, Lists, Model, Request, ScoreRequest, recommend,
     recommend_batch, score, score_batch,
 };
 
@@ -42,12 +42,12 @@ pub(crate) fn block_size(v: &Bound<'_, PyAny>) -> PyResult<BlockSize> {
 }
 
 /// 'auto', 'clustered', 'popularity' or 'original'.
-fn layout(v: &str) -> PyResult<ItemOrder> {
+fn layout(v: &str) -> PyResult<Layout> {
     Ok(match v {
-        "auto" => ItemOrder::Auto,
-        "clustered" => ItemOrder::Clustered,
-        "popularity" => ItemOrder::Popularity,
-        "original" => ItemOrder::Original,
+        "auto" => Layout::Auto,
+        "clustered" => Layout::Clustered,
+        "popularity" => Layout::Popularity,
+        "original" => Layout::Original,
         _ => {
             return Err(PyValueError::new_err(format!(
                 "layout must be 'auto', 'clustered', 'popularity' or 'original', got {v:?}"
@@ -256,7 +256,7 @@ impl PyModel {
 
     /// A copy of the external id per item; None: the ids are column indices.
     fn item_ids<'py>(&self, py: Python<'py>) -> Option<Arr<'py, i64>> {
-        self.model.item_ids().map(|e| PyArray1::from_slice(py, e))
+        self.model.ids().map(|e| PyArray1::from_slice(py, e))
     }
 
     /// Creates or replaces view `name` (`ViewTable::set`): the record plus

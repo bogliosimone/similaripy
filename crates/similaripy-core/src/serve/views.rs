@@ -303,7 +303,7 @@ pub struct Record {
     /// Distinct ids of the view's list the model has.
     pub known: usize,
     /// Items the view lets through among those that can be recommended
-    /// (with a column: `candidate_items` kept them).
+    /// (with a column: `candidate_ids` kept them).
     pub allowed: usize,
 }
 

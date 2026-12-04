@@ -1,5 +1,5 @@
 //! The model: S in the internal layout and the id maps, built from S (one
-//! canonical copy, in an `ItemOrder`), from parts or from a saved directory,
+//! canonical copy, in an `Layout`), from parts or from a saved directory,
 //! always through `Core::from_arrays` (the one check); views of it.
 
 use std::path::Path;
@@ -89,7 +89,7 @@ impl std::ops::Deref for Model {
 /// the last bits (the history sums in internal order). A pure function of S
 /// and the kept columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ItemOrder {
+pub enum Layout {
     /// The library's pick for typical recommender catalogs: `Clustered`
     /// today; may change between versions, never with the machine.
     Auto,
@@ -113,7 +113,7 @@ pub enum ItemOrder {
 pub const CLUSTER_HEAD: usize = 16_384;
 const _: () = assert!(CLUSTER_HEAD <= DEFAULT_BLOCK_SIZE);
 
-/// S's arrays and the columns a build keeps (None: all; `candidate_items`).
+/// S's arrays and the columns a build keeps (None: all; `candidate_ids`).
 type Src<'a> = ((&'a [i64], &'a [i32], &'a [f32]), Option<&'a [bool]>);
 
 /// Row `r` of S made canonical (`canonical_copy`), minus the columns `keep`
@@ -158,13 +158,13 @@ fn serving_order(
     src: Src<'_>,
     lens: &[u32],
     counts: &[u32],
-    order: ItemOrder,
+    order: Layout,
     head: usize,
 ) -> Vec<i32> {
     let n = lens.len();
     let kept = |c: i32| lens[c as usize] > 0 || counts[c as usize] > 0;
     let all = 0..n as i32;
-    if order == ItemOrder::Original {
+    if order == Layout::Original {
         // Items with no column last (dead accumulator slots, n_active).
         let (mut cols, rest): (Vec<i32>, Vec<i32>) = all
             .filter(|&c| kept(c))
@@ -175,7 +175,7 @@ fn serving_order(
     let mut pop: Vec<i32> = all.collect();
     pop.sort_by_key(|&c| std::cmp::Reverse(counts[c as usize])); // stable: ties to the lower column
     pop.retain(|&c| kept(c));
-    if order == ItemOrder::Popularity || pop.len() <= head {
+    if order == Layout::Popularity || pop.len() <= head {
         return pop;
     }
     let mut rank = vec![0u32; n];
@@ -220,7 +220,7 @@ impl Model {
     /// duplicates and zeros are fine; read, never changed), in `order`.
     /// `ext`: external id per original id (unique), None = the ids are S's
     /// column indices. `keep`: one flag per original column, None = all: the
-    /// others are dropped first (S · diag(keep), `candidate_items`), then
+    /// others are dropped first (S · diag(keep), `candidate_ids`), then
     /// the order is computed on what is left, so the kept columns get the
     /// first internal ids (rows of the others that still have a kept column
     /// stay: their history signal; the rest score nothing and are dropped).
@@ -230,7 +230,7 @@ impl Model {
         s: CsrView,
         ext: Option<Vec<i64>>,
         keep: Option<&[bool]>,
-        order: ItemOrder,
+        order: Layout,
     ) -> Result<Self, Error> {
         Self::new_with_head(s, ext, keep, order, CLUSTER_HEAD)
     }
@@ -242,7 +242,7 @@ impl Model {
         s: CsrView,
         ext: Option<Vec<i64>>,
         keep: Option<&[bool]>,
-        order: ItemOrder,
+        order: Layout,
         head: usize,
     ) -> Result<Self, Error> {
         check_square(&s)?;
@@ -252,7 +252,7 @@ impl Model {
         let src = (s.arrays(), keep);
         let (lens, counts) = row_col_counts(src, s.n_cols());
         let order = match order {
-            ItemOrder::Auto => ItemOrder::Clustered,
+            Layout::Auto => Layout::Clustered,
             o => o,
         };
         let order = serving_order(src, &lens, &counts, order, head);
@@ -489,7 +489,7 @@ impl Model {
             pairs: &self.pairs,
             new_to_old: &self.new_to_old,
             n_cols: self.n_cols(),
-            ext: self.item_ids(),
+            ext: self.ids(),
         }
     }
 }
@@ -563,7 +563,7 @@ impl Core {
 
     /// The external id per original item; None: the ids are S's column
     /// indices.
-    pub fn item_ids(&self) -> Option<&[i64]> {
+    pub fn ids(&self) -> Option<&[i64]> {
         self.ext.as_ref().map(|e| &e.by_col[..])
     }
 
