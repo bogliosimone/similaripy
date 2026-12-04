@@ -1,5 +1,5 @@
 //! The model: S in the internal layout and the id maps, built from S (one
-//! canonical copy, in an `Layout`), from parts or from a saved directory,
+//! canonical copy, in a `Layout`), from parts or from a saved directory,
 //! always through `Core::from_arrays` (the one check); views of it.
 
 use std::path::Path;
