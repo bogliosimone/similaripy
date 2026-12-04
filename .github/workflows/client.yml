@@ -1,0 +1,62 @@
+name: Python client vs server
+
+# similaripy.server.Client against the server binary built from the same commit
+# (rule 17: client N.x talks to server N.x). Runs on what either side touches, so a
+# server change that breaks the client fails here. The other jobs skip
+# tests/test_client.py's server tests (SIMILARIPY_SERVER_BIN unset).
+on:
+  push:
+    branches: [ "master", "v1/main" ]
+  pull_request:
+    paths:
+      - "similaripy/**"
+      - "tests/test_client.py"
+      - "tests/test_public_api.py"
+      - "tests/data/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - "pyproject.toml"
+      - ".github/actions/rust-toolchain/**"
+      - ".github/workflows/client.yml"
+
+# A new push cancels the outdated run of the same branch / PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read-only token unless a job asks for more
+permissions:
+  contents: read
+
+jobs:
+  client:
+    name: Client vs server (HTTP)
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.14"
+
+    - name: Install the pinned toolchain
+      uses: ./.github/actions/rust-toolchain
+
+    - name: Build the server
+      run: cargo build -p similaripy-server
+
+    - name: Build and install the package
+      run: |
+        python -m pip install --upgrade pip
+        python -m pip install .
+        python -m pip install --group test
+
+    - name: Run the client tests
+      env:
+        SIMILARIPY_SERVER_BIN: ${{ github.workspace }}/target/debug/similaripy-server
+      run: pytest tests/test_client.py tests/test_public_api.py -rs

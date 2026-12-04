@@ -1,0 +1,465 @@
+"""
+A client of `similaripy-server` (experimental, like the server itself: it may
+change with a migration note). One import path:
+`from similaripy.server import Client`.
+
+`Client` makes the calls of `similaripy.serving.SparseKNN` on a server: the
+same names, arguments, defaults, results and exception types, so the same
+request gives the same ids and scores in process and through the server.
+HTTP / JSON on the standard library: no new dependency.
+
+Failures raise Python's own exceptions, as `SparseKNN` does: `TypeError` for a
+wrong type, `ValueError` for a bad value (an unknown view, a bad `k`, bad
+weights), checked here before anything is sent or answered by the server. The
+client adds `ConnectionError` and `TimeoutError`, and `ServerError` for
+anything else the server answers (a refused limit, e.g. `k` over the server's
+cap). A value error the server answers is a `ServerError` and a `ValueError`
+at once.
+"""
+
+import http.client
+import json
+import os
+import threading
+import time
+import urllib.parse
+import weakref
+from typing import Any, Self
+
+import numpy as np
+
+from .serving import _check_k, _ids, _opt_ids, _views, _weights
+
+__all__ = ["Client", "ServerError"]
+
+
+class ServerError(Exception):
+    """
+    An answer of `similaripy-server` that refuses a call: branch on `code`, a
+    fixed string of the server's contract (e.g. 'k_over_max'; None for an
+    answer that isn't the server's, e.g. a proxy's page), show `message` to
+    people. `request_id` joins it with the server's log.
+
+    The server's answers for a bad value (`unknown_view`, `too_many_views`)
+    are raised as a `ServerError` that is also a `ValueError`, the exception
+    `SparseKNN` raises for the same call.
+
+    Attributes:
+        status: the HTTP status, e.g. 400.
+        code: the server's error code, or None.
+        message: the server's message.
+        request_id: the request's id, or None.
+    """
+
+    def __init__(self, status: int, code: str | None, message: str, request_id: str | None):
+        super().__init__(f"{status} {code}: {message} (request_id {request_id})")
+        self.status = status
+        self.code = code
+        self.message = message
+        self.request_id = request_id
+
+
+class _ServerValueError(ServerError, ValueError):
+    """A bad value the server found: `ValueError` in process too (rule 13)."""
+
+
+# The server's codes for what SparseKNN raises as ValueError
+# (`bad_weights`: a wrong length or a non-finite weight, both checked here first;
+# `weight_over_max`, |w| > 1e30, is a server-only limit: a ServerError)
+_VALUE_CODES = frozenset({"unknown_view", "too_many_views", "bad_weights"})
+
+# Errors of a kept-alive connection the server closed while idle: the request
+# never reached it, so it is sent again once on a new connection.
+_STALE = (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError)
+
+# Every client, to drop its connections in a forked child: a socket shared by
+# two processes mixes their requests and answers.
+_CLIENTS: "weakref.WeakSet[Client]" = weakref.WeakSet()
+
+
+def _after_fork():
+    for c in list(_CLIENTS):
+        c._reset()
+
+
+if hasattr(os, "register_at_fork"):  # not on Windows
+    os.register_at_fork(after_in_child=_after_fork)
+
+
+class Client:
+    """
+    A client of `similaripy-server`: `recommend` and `score` as
+    `SparseKNN`'s, over HTTP / JSON. The answers are the bits of
+    `SparseKNN.load_model` on the server's model with the same views.
+
+    Safe to share across threads: calls take a kept-alive connection from a
+    pool of at most `max_connections` (a call waits while all are in use), so
+    one client per server is enough. A forked child starts with no
+    connections.
+
+    Args:
+        url: the server's request address, e.g. 'http://127.0.0.1:8080'
+            (https: behind a TLS proxy; the server itself has no TLS). A
+            path is a prefix of every route.
+        transport: 'http' (HTTP / JSON).
+        timeout: seconds to connect, to wait for each answer, and to wait
+            for a free connection.
+        max_connections: the most connections open at once.
+        max_retries: times a call is tried again on no answer (a refused
+            connection, a timeout, a cut answer) or a 503 (e.g. a load
+            balancer with no ready server), after 0.1 s, 0.2 s, 0.4 s, ...;
+            other error answers never are.
+
+    Raises:
+        ValueError: on a bad `url`, `transport`, `timeout`,
+            `max_connections` or `max_retries`.
+
+    Examples:
+        ```python
+        from similaripy.server import Client
+
+        with Client("http://127.0.0.1:8080") as client:
+            ids, scores = client.recommend([10, 20], k=3)
+        ```
+    """
+
+    def __init__(
+        self,
+        url: str = "http://127.0.0.1:8080",
+        *,
+        transport: str = "http",
+        timeout: float = 10.0,
+        max_connections: int = 10,
+        max_retries: int = 0,
+    ):
+        u = urllib.parse.urlsplit(url)
+        try:
+            u.port  # noqa: B018 (raises on a bad port)
+        except ValueError:
+            u = None
+        if u is None or u.scheme not in ("http", "https") or not u.hostname or u.username or u.query or u.fragment:
+            raise ValueError(f"url must be http://host[:port][/prefix] or https://..., got {url!r}")
+        if any(ch <= " " or ch == "\x7f" for ch in u.netloc + u.path):
+            raise ValueError(f"url must have no spaces or control characters, got {url!r}")
+        if transport != "http":
+            raise ValueError(f"transport must be 'http', got {transport!r}")
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
+            raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
+        for name, n, low in (("max_connections", max_connections, 1), ("max_retries", max_retries, 0)):
+            if isinstance(n, bool) or not isinstance(n, int) or n < low:
+                raise ValueError(f"{name} must be an integer >= {low}, got {n!r}")
+        self.url = url
+        self._cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        self._host = u.netloc
+        self._prefix = u.path.rstrip("/")
+        self._timeout = float(timeout)
+        self._max_connections = max_connections
+        self._max_retries = max_retries
+        self._reset()
+        _CLIENTS.add(self)
+
+    def _reset(self):
+        """A new, empty pool (also in a forked child: the parent's sockets and
+        locks are not this process's)."""
+        self._idle: list[http.client.HTTPConnection] = []  # LIFO: the warmest first
+        self._lock = threading.Lock()
+        self._slots = threading.BoundedSemaphore(self._max_connections)
+
+    def __repr__(self) -> str:
+        return f"Client({self.url!r})"
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Closes the idle connections (call it with no call in flight); a
+        later call opens a new one."""
+        with self._lock:
+            idle, self._idle = self._idle, []
+        for c in idle:
+            c.close()
+
+    def recommend(
+        self,
+        history: list[int] | np.ndarray,
+        *,
+        weights: list[float] | np.ndarray | None = None,
+        k: int = 10,
+        exclude_history: bool = True,
+        include: list[int] | np.ndarray | None = None,
+        exclude: list[int] | np.ndarray | None = None,
+        views: list[str] | None = None,
+        sorted: bool = True,
+        request_id: str | None = None,
+        return_info: bool = False,
+    ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+        """
+        The top `k` items for one history (`POST /v1/recommend`), as
+        `SparseKNN.recommend`.
+
+        Args:
+            history: item ids, oldest first (a server with
+                `limits.max_history` keeps the newest).
+            weights: one finite weight per id (None = all 1.0).
+            k: results wanted; fewer when fewer items score > 0.
+            exclude_history: never recommend a history item.
+            include: only these items can be recommended (None = all).
+            exclude: never recommend these items.
+            views: names of the server's views, at most 8: an item must be
+                allowed by every one.
+            sorted: best first; False returns the same items in an
+                unspecified order.
+            request_id: the call's id, sent as `x-request-id` (None: the
+                server makes one), e.g. to join later events to this answer.
+            return_info: also return the answer's info.
+
+        Returns:
+            ids: int64, your item ids, best first (unless `sorted=False`).
+            scores: float32, one per id (a score past float32's range comes
+                back as nan: JSON has no inf).
+            info: with `return_info=True` only: `request_id`, `model`, `k`,
+                `sorted`, `views` and the `history` numbers (`given`,
+                `unknown`, `truncated`).
+
+        Raises:
+            TypeError: on non-integer ids, a non-bool `exclude_history` or
+                `sorted`, or `views` that isn't a list of names.
+            ValueError: on a negative `k`, weights without one finite weight
+                per id, a bad `request_id` (1-128 printable ASCII characters
+                without spaces), more than 8 `views` or a name with no view.
+            ServerError: on another refusal of the server (e.g. `k` over its
+                `limits.max_k`, a weight over 1e30 in magnitude).
+            ConnectionError: on no answer (e.g. a refused connection).
+            TimeoutError: on no answer within `timeout`.
+        """
+        # SparseKNN's order of checks, so a call with two errors raises the same one
+        k = _check_k(k)
+        history, w = _ids("history", history), _weights(weights)
+        body = {
+            "history": history.tolist(),
+            "k": k,
+            "include": _json_ids("include", include),
+            "exclude": _json_ids("exclude", exclude),
+            "views": _views(views),
+            "exclude_history": _bool(exclude_history),
+            "sorted": _bool(sorted),
+            "weights": _json_weights(w, history),
+        }
+        status, headers, a = self._call("POST", "/v1/recommend", body, request_id)
+        try:
+            ids, scores = np.array(a["ids"], dtype=np.int64), np.array(a["scores"], dtype=np.float32)
+        except (KeyError, TypeError, ValueError):
+            raise _not_the_servers(status, headers, a) from None
+        del a["ids"], a["scores"]
+        return (ids, scores, a) if return_info else (ids, scores)
+
+    def score(
+        self,
+        history: list[int] | np.ndarray,
+        ids: list[int] | np.ndarray,
+        *,
+        weights: list[float] | np.ndarray | None = None,
+        views: list[str] | None = None,
+        request_id: str | None = None,
+        return_info: bool = False,
+    ) -> np.ndarray | tuple[np.ndarray, dict[str, Any]]:
+        """
+        The scores of the given ids for one history (`POST /v1/score`), as
+        `SparseKNN.score`: one per id, in your order; 0.0 for an id the model
+        doesn't have or a view excludes.
+
+        Args:
+            history: item ids, as `recommend`'s.
+            ids: the item ids to score (at most the server's
+                `limits.max_ids`).
+            weights: one finite weight per history id (None = all 1.0).
+            views: names of the server's views, as `recommend`'s.
+            request_id: the call's id, as `recommend`'s.
+            return_info: also return the answer's info.
+
+        Returns:
+            scores: float32, one per id.
+            info: with `return_info=True` only: as `recommend`'s, without
+                `k` and `sorted`.
+
+        Raises:
+            TypeError: on non-integer ids, or `views` that isn't a list of
+                names.
+            ValueError: on weights without one finite weight per history
+                id, a bad `request_id`, more than 8 `views` or a name with
+                no view.
+            ServerError: on another refusal of the server (e.g. more `ids`
+                than its `limits.max_ids`).
+            ConnectionError: on no answer.
+            TimeoutError: on no answer within `timeout`.
+        """
+        history, w = _ids("history", history), _weights(weights)  # SparseKNN's order of checks
+        body = {
+            "history": history.tolist(),
+            "ids": _ids("ids", ids).tolist(),
+            "views": _views(views),
+            "weights": _json_weights(w, history),
+        }
+        status, headers, a = self._call("POST", "/v1/score", body, request_id)
+        try:
+            scores = np.array(a["scores"], dtype=np.float32)
+        except (KeyError, TypeError, ValueError):
+            raise _not_the_servers(status, headers, a) from None
+        del a["scores"]
+        return (scores, a) if return_info else scores
+
+    def health(self) -> bool:
+        """
+        Whether the server's process answers, e.g. for a probe.
+
+        Returns:
+            alive: True while the server's process answers (`GET /health`),
+                False on no answer.
+        """
+        return self._probe("/health")
+
+    def ready(self) -> bool:
+        """
+        Whether the server takes requests (not draining), e.g. for a probe.
+
+        Returns:
+            ready: True while the server takes requests (`GET /ready`), False
+                while it drains or doesn't answer.
+        """
+        return self._probe("/ready")
+
+    def _probe(self, path):
+        try:
+            return self._send("GET", path, None, None)[0] == 200
+        except OSError:  # no answer (TimeoutError and ConnectionError too)
+            return False
+
+    def _send(self, method, path, body, request_id):
+        """One request on a pooled connection: (status, headers, raw body). A
+        kept-alive connection the server closed while idle is replaced once."""
+        headers = {} if request_id is None else {"x-request-id": _request_id(request_id)}
+        data = None
+        if body is not None:
+            data = json.dumps({k: v for k, v in body.items() if v is not None}).encode()
+            headers["content-type"] = "application/json"
+        if not self._slots.acquire(timeout=self._timeout):
+            raise TimeoutError(f"{self.url}: no free connection within {self._timeout} s (max_connections)")
+        try:
+            return self._send_on_pool(method, path, data, headers)
+        finally:
+            self._slots.release()
+
+    def _send_on_pool(self, method, path, data, headers):
+        """`_send` on a connection of the pool (a slot held)."""
+        for attempt in (0, 1):
+            c = None
+            if attempt == 0:
+                with self._lock:
+                    c = self._idle.pop() if self._idle else None
+            reused = c is not None
+            if c is None:
+                c = self._cls(self._host, timeout=self._timeout)
+            try:
+                c.request(method, self._prefix + path, data, headers)
+                r = c.getresponse()
+                raw = r.read()
+            except _STALE:
+                c.close()
+                if reused and attempt == 0:
+                    # the server closed it while idle (`timeouts.header_read`): the older idle
+                    # ones too, so the second try takes a new connection
+                    self.close()
+                    continue
+                raise
+            except (TimeoutError, ConnectionError):
+                c.close()
+                raise
+            except (http.client.HTTPException, OSError) as e:  # not HTTP, a cut answer, DNS, TLS
+                c.close()
+                raise ConnectionError(f"{self.url}: {e!r}") from e
+            except BaseException:
+                c.close()  # half a request or answer on it: never reuse
+                raise
+            if r.will_close:
+                c.close()
+            else:
+                with self._lock:
+                    self._idle.append(c)
+            return r.status, r.headers, raw
+        raise AssertionError("unreachable")
+
+    def _call(self, method, path, body=None, request_id=None):
+        for attempt in range(self._max_retries + 1):
+            last = attempt == self._max_retries
+            try:
+                status, headers, raw = self._send(method, path, body, request_id)
+            except OSError:
+                if last:
+                    raise
+            else:
+                if status == 200:
+                    try:
+                        answer = json.loads(raw)
+                    except ValueError:
+                        answer = None
+                    if isinstance(answer, dict):
+                        return status, headers, answer
+                    raise _server_error(status, headers, raw)  # not the server's answer
+                if status != 503 or last:
+                    raise _server_error(status, headers, raw)
+            time.sleep(0.1 * 2**attempt)
+        raise AssertionError("unreachable")
+
+
+def _not_the_servers(status, headers, answer):
+    """A 200 JSON object without the contract's fields (e.g. a proxy's)."""
+    return ServerError(status, None, json.dumps(answer)[:256], headers.get("x-request-id"))
+
+
+def _server_error(status, headers, raw):
+    try:
+        e = json.loads(raw)["error"]
+        code, message, rid = e["code"], e["message"], e["request_id"]
+    except (ValueError, KeyError, TypeError):
+        text = raw.decode(errors="replace").strip()[:256] or "(no body)"
+        return ServerError(status, None, text, headers.get("x-request-id"))
+    cls = _ServerValueError if code in _VALUE_CODES else ServerError
+    return cls(status, code, message, rid)
+
+
+def _request_id(rid):
+    """The server keeps 1-128 printable ASCII characters without spaces (else
+    replaces the id: a silent log-join miss), so anything else is an error here."""
+    if not (isinstance(rid, str) and 1 <= len(rid) <= 128 and all("!" <= ch <= "~" for ch in rid)):
+        raise ValueError(f"request_id must be 1-128 printable ASCII characters without spaces, got {rid!r}")
+    return rid
+
+
+def _bool(x):
+    """A bool as `SparseKNN` takes it (the JSON server would answer a
+    `bad_json` ServerError, not SparseKNN's TypeError)."""
+    if not isinstance(x, (bool, np.bool_)):
+        what = "'None'" if x is None else f"{type(x).__name__!r} object"  # PyO3's wording
+        raise TypeError(f"{what} is not an instance of 'bool'")
+    return bool(x)
+
+
+def _json_ids(name, ids):
+    a = _opt_ids(name, ids)
+    return None if a is None else a.tolist()
+
+
+def _json_weights(w, history):
+    """`_weights`'s float32 weights as SparseKNN's core checks them: one per
+    history id, finite (JSON has no NaN / inf); sent as their exact values,
+    which the server reads back to the same float32."""
+    if w is None:
+        return None
+    if w.size != history.size:
+        raise ValueError("len(weights) != len(history)")
+    if not np.isfinite(w).all():
+        raise ValueError("weights must be finite")
+    return w.tolist()
