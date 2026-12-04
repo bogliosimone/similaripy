@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use similaripy_core::serve::views::{Kind, Modified, Record, View, ViewTable, Views};
-use similaripy_core::serve::{ItemOrder, MAX_VIEWS, Model, Request, recommend};
+use similaripy_core::serve::{Layout, MAX_VIEWS, Model, Request, recommend};
 use similaripy_core::{CsrView, Error, Reason};
 
 /// An id no item has.
@@ -19,7 +19,7 @@ const UNKNOWN: i64 = 1_000_000;
 struct Case {
     /// S over the original ids, small integers.
     s: Vec<Vec<f32>>,
-    /// Kept columns (`candidate_items`); None = all.
+    /// Kept columns (`candidate_ids`); None = all.
     keep: Option<Vec<bool>>,
     ops: Vec<Op>,
 }
@@ -91,7 +91,7 @@ fn model(c: &Case) -> Model {
     }
     let s = CsrView::new("S", &indptr, &indices, &data, n).unwrap();
     let ext = (0..n).map(ext).collect();
-    Model::new(s, Some(ext), c.keep.as_deref(), ItemOrder::Popularity).unwrap()
+    Model::new(s, Some(ext), c.keep.as_deref(), Layout::Popularity).unwrap()
 }
 
 /// Which items the model has (a row or a kept column) and which can be
@@ -302,7 +302,7 @@ fn small_model(n: usize) -> Model {
     let indices: Vec<i32> = (1..n as i32).collect();
     let data = vec![1.0f32; n - 1];
     let s = CsrView::new("S", &indptr, &indices, &data, n).unwrap();
-    Model::new(s, None, None, ItemOrder::Original).unwrap()
+    Model::new(s, None, None, Layout::Original).unwrap()
 }
 
 #[test]

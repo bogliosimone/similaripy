@@ -169,7 +169,7 @@ impl Worker {
     }
 
     /// The top `req.k` items of one history, best first (score desc, then
-    /// the lower internal id: the `ItemOrder`'s tie rule; unless
+    /// the lower internal id: the `Layout`'s tie rule; unless
     /// `!req.sorted`), appended to the outputs as the caller's ids. Fewer
     /// than k when fewer items score > 0.
     pub fn recommend(

@@ -23,7 +23,7 @@ use serde::Deserialize;
 use similaripy_core::CsrView;
 use similaripy_core::serve::view_file::ViewFile;
 use similaripy_core::serve::views::{Kind, Modified};
-use similaripy_core::serve::{BlockSize, ItemOrder, Model, Request, recommend, score};
+use similaripy_core::serve::{BlockSize, Layout, Model, Request, recommend, score};
 use similaripy_server::client::{call, connect, metric, send, send_with};
 use similaripy_server::config::HistoryPolicy;
 use similaripy_server::pb::recommender_client::RecommenderClient;
@@ -78,7 +78,7 @@ fn model_times(f: f32) -> Model {
     }
     let s = CsrView::new("S", &indptr, &indices, &data, N).unwrap();
     let ext = (0..N as i64).map(|i| 1000 + 7 * i).collect();
-    Model::new(s, Some(ext), None, ItemOrder::Auto).unwrap()
+    Model::new(s, Some(ext), None, Layout::Auto).unwrap()
 }
 
 fn config(threads: usize) -> Config {
@@ -3008,7 +3008,7 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
                 views: &rest,
             };
             let want = python_score(&m, &req);
-            let known = reference.item_ids().unwrap();
+            let known = reference.ids().unwrap();
             let unknown = used.iter().filter(|i| !known.contains(i)).count() as u64;
             let history = History {
                 given: len as u64,

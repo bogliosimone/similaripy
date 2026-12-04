@@ -2,11 +2,11 @@
 //!
 //! The model is S made canonical and renumbered in one copy: items with
 //! neither a row nor a column are dropped, the rest get internal ids in an
-//! `ItemOrder` (default: the most popular first, the rest clustered by their
+//! `Layout` (default: the most popular first, the rest clustered by their
 //! most popular neighbour; D115), rows and columns alike, so a history item's
 //! internal id is both its row and its column. Columns with entries come
 //! first in every order, so the accumulator covers `0..n_active`. A trimmed
-//! build (`candidate_items`) drops the other columns first and orders what is
+//! build (`candidate_ids`) drops the other columns first and orders what is
 //! left (D116): `n_active` = the candidates with a column.
 //!
 //! A request: the caller's ids → internal ids (dense gather or hash; unknown
@@ -36,7 +36,7 @@ pub mod view_file;
 pub mod views;
 
 pub use batch::{Batch, BatchRequest, Lists, recommend_batch, score_batch};
-pub use model::{BlockSize, CLUSTER_HEAD, Core, Entry, FORMAT, ItemOrder, Model, Parts};
+pub use model::{BlockSize, CLUSTER_HEAD, Core, Entry, FORMAT, Layout, Model, Parts};
 pub use request::{MAX_VIEWS, Request, ScoreRequest, Stats, Worker, recommend, score};
 
 use crate::{Error, Reason};
