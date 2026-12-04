@@ -7,8 +7,11 @@ import contextlib
 import inspect
 import os
 import re
+import shutil
 import socket
+import ssl
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,6 +21,7 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
+from similaripy import server
 from similaripy.server import Client, ServerError
 from similaripy.serving import SparseKNN
 
@@ -92,9 +96,21 @@ def writer(tmp_path_factory):
         proc.wait(10)
 
 
-@pytest.fixture
-def client(url):
-    with Client(url) as c:
+def _has_grpc():
+    try:
+        import grpc  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+# Every request-call test runs on both transports (client.yml installs similaripy[grpc])
+TRANSPORTS = ["http", pytest.param("grpc", marks=pytest.mark.skipif(not _has_grpc(), reason="no grpcio"))]
+
+
+@pytest.fixture(params=TRANSPORTS)
+def client(url, request):
+    with Client(url, transport=request.param) as c:
         yield c
 
 
@@ -296,12 +312,15 @@ def test_bad_client_arguments():
         with pytest.raises(ValueError, match="no spaces"):
             Client(u)
     for kwargs, match in [
-        ({"transport": "grpc"}, "transport"),
+        ({"transport": "grpcs"}, "transport"),
         ({"timeout": 0}, "timeout"),
         ({"timeout": True}, "timeout"),
         ({"max_connections": 0}, "max_connections"),
         ({"max_retries": -1}, "max_retries"),
         ({"max_retries": 1.0}, "max_retries"),
+        ({"verify": False}, "verify must be"),  # never off
+        ({"verify": None}, "verify must be"),
+        ({"verify": "ca.pem"}, "verify is for an https url"),
     ]:
         with pytest.raises(ValueError, match=match):
             Client(**kwargs)
@@ -325,6 +344,11 @@ def test_same_signatures_as_the_library():
 
 def test_threads_share_a_client(url, model):
     hists = [[10, 20], [30], [40, 50, 60], [70, 10]] * 8
+    if _has_grpc():
+        with Client(url, transport="grpc", max_connections=3) as c, ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(lambda h: c.recommend(h, k=3), hists))
+            assert all(_same(g, model.recommend(h, k=3)) for g, h in zip(got, hists))
+            assert len(c._channels) == 3
     with Client(url, max_connections=3) as c:
         with ThreadPoolExecutor(8) as pool:
             got = list(pool.map(lambda h: c.recommend(h, k=3), hists))
@@ -366,9 +390,66 @@ def test_health_ready_and_connection_failures(url):
     t = time.monotonic()
     with pytest.raises(ConnectionError):
         retrying.recommend([1])
-    assert time.monotonic() - t >= 0.3  # 0.1 s + 0.2 s of backoff
+    assert time.monotonic() - t >= 0.15  # 0.1 s + 0.2 s of backoff, at least half of each
     with pytest.raises(ConnectionError):  # DNS: an OSError, raised as ConnectionError
         Client("http://does-not-exist.invalid", timeout=1.0).recommend([1])
+
+
+def test_backoff_is_jittered():
+    """Equal jitter: 50-100% of 0.1 s * 2**n, so clients that lost the server together spread out."""
+    waits = [server._backoff(2) for _ in range(200)]
+    assert all(0.2 <= w <= 0.4 for w in waits) and len(set(waits)) > 100
+
+
+def _tls_peer(tmp_path, reply):
+    """A TLS peer on 127.0.0.1 with a fresh self-signed certificate (its own CA) that answers
+    `reply` to every connection: (url, the certificate's path)."""
+    if not shutil.which("openssl"):
+        pytest.skip("no openssl to make a certificate")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    made = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+         "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", str(key), "-out", str(cert)],
+        check=False, capture_output=True,
+    )  # fmt: skip
+    if made.returncode:
+        pytest.skip("this openssl can't make the certificate (-addext)")
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    s = socket.create_server(("127.0.0.1", 0))
+
+    def run():
+        while True:
+            try:
+                conn, _ = s.accept()
+            except OSError:
+                return  # closed
+            try:
+                with ctx.wrap_socket(conn, server_side=True) as t:
+                    t.settimeout(5)
+                    t.recv(65536)
+                    t.sendall(reply)
+            except OSError:
+                pass  # the client refused the certificate
+
+    threading.Thread(target=run, daemon=True).start()
+    return f"https://127.0.0.1:{s.getsockname()[1]}", cert, s
+
+
+def test_verify_with_a_private_ca(tmp_path):
+    """verify= a CA file (or an SSLContext) trusts a private CA; the default refuses it, at once
+    (a refused certificate is never retried)."""
+    url, cert, s = _tls_peer(tmp_path, _http(200, b"ok"))
+    try:
+        assert Client(url, verify=str(cert)).health() and Client(url, verify=cert).health()
+        assert Client(url, verify=ssl.create_default_context(cafile=cert)).health()
+        assert not Client(url).health()
+        t = time.monotonic()
+        with pytest.raises(ConnectionError, match="CERTIFICATE_VERIFY_FAILED"):
+            Client(url, max_retries=3).recommend([1])
+        assert time.monotonic() - t < 0.3  # no backoff: not retried
+    finally:
+        s.close()
 
 
 def test_no_answer_is_a_timeout():
@@ -521,7 +602,7 @@ def synthetic(tmp_path_factory):
     SparseKNN(S, ids=np.arange(n) * 7 + 3).save_model(path)
     store = tmp_path_factory.mktemp("views")
     args = ["--views.path", str(store), "--views.write_addr", "127.0.0.1:0"]
-    args += ["--server.block_size", "64", "--server.threads", "2"]
+    args += ["--server.block_size", "64", "--server.threads", "2", "--limits.max_batch", "512"]
     proc, log = _server(tmp_path_factory, *args, env={"SIMILARIPY_VIEWS_TOKEN": TOKEN}, model=path)
     try:
         req_url, write_url = _addr(proc, log, r"listening on (\S+)"), _addr(proc, log, r"view writes on (\S+)")
@@ -531,14 +612,15 @@ def synthetic(tmp_path_factory):
         proc.wait(10)
 
 
-def test_same_answers_as_the_library_on_a_larger_model(synthetic):
+@pytest.mark.parametrize("transport", TRANSPORTS)
+def test_same_answers_as_the_library_on_a_larger_model(synthetic, transport):
     """C3, the client's CI check: random histories, weights and options, with views, single and
     batch calls; sorted = the same bits, unsorted = the same set."""
     m, req_url, write_url = synthetic
     rng = np.random.default_rng(11)
     ids = m.ids
     pick = lambda size: rng.choice(ids, size, replace=False)
-    with Client(write_url, token=TOKEN) as w, Client(req_url) as c:
+    with Client(write_url, token=TOKEN) as w, Client(req_url, transport=transport) as c:
         stock, blocked = pick(1500), pick(100)
         for x in (w, m):
             x.set_view("stock", stock, kind="include")
@@ -559,6 +641,101 @@ def test_same_answers_as_the_library_on_a_larger_model(synthetic):
             want = m.score_batch(hists, to_score, weights=weights, views=views)
             assert all(np.array_equal(g.view(np.int32), x.view(np.int32)) for g, x in zip(got, want)), views
             assert np.array_equal(c.score(hists[1], to_score[1], weights=weights[1], views=views), got[1])
+
+
+@pytest.mark.skipif(not _has_grpc(), reason="no grpcio")
+def test_grpc_answers_and_info_are_the_https(url):
+    """The same ids, score bits and info dict (built from the proto) on both transports."""
+    with Client(url) as h, Client(url, transport="grpc") as g:
+        for call in (
+            lambda c: c.recommend([20, 40, 99], k=3, request_id="t-1", return_info=True),
+            lambda c: c.score([20, 99], [30, 70], weights=[1.0, 2.0], request_id="t-2", return_info=True),
+            lambda c: c.recommend_batch([[20, 40], [], [99]], k=2, request_id="t-3", return_info=True),
+            lambda c: c.score_batch([[20], [30]], [[30], [10, 70]], request_id="t-4", return_info=True),
+        ):
+            a, b = call(h), call(g)
+            assert a[-1] == b[-1] and list(map(_bits, a[:-1])) == list(map(_bits, b[:-1]))
+
+
+def _bits(x):
+    """An array, or a list of them, as (dtype, bytes): equal ids and score bits."""
+    return [(a.dtype, a.tobytes()) for a in (x if isinstance(x, list) else [x])]
+
+
+@pytest.mark.skipif(not _has_grpc(), reason="no grpcio")
+def test_grpc_large_answer_and_failures(synthetic, url):
+    """An answer past grpcio's default 4 MiB receive limit; no answer = ConnectionError /
+    TimeoutError as on HTTP; a path prefix can't be routed."""
+    m, req_url, _ = synthetic
+    rng = np.random.default_rng(3)
+    hists = [rng.choice(m.ids, 400, replace=False) for _ in range(400)]
+    with Client(req_url, transport="grpc") as g:
+        got = g.recommend_batch(hists, k=2000, exclude_history=False)
+    assert sum(i.size for i in got[0]) * 12 > 4 << 20  # ids + scores bytes: past 4 MiB
+    want = m.recommend_batch(hists, k=2000, exclude_history=False)
+    assert all(map(_same, zip(*got), zip(*want)))
+    with pytest.raises(ConnectionError):
+        Client("http://127.0.0.1:9", transport="grpc", timeout=1.0).recommend([1])
+    s = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
+    try:
+        with pytest.raises(TimeoutError):
+            Client(f"http://127.0.0.1:{s.getsockname()[1]}", transport="grpc", timeout=0.3).recommend([1])
+    finally:
+        s.close()
+    with pytest.raises(ValueError, match="path prefix"):
+        Client(url + "/api", transport="grpc")
+    with pytest.raises(ValueError, match="not an ssl.SSLContext"):
+        Client("https://h", transport="grpc", verify=ssl.create_default_context())
+    with pytest.raises(ssl.SSLError):  # a CA file that isn't one: at once, as over HTTP
+        Client("https://h", transport="grpc", verify=Path(__file__))
+
+
+@pytest.mark.skipif(not _has_grpc(), reason="no grpcio")
+def test_grpc_beside_a_users_own_stubs_of_another_proto_version(url):
+    """A user's stubs of the server's proto with one more field, in protobuf's default pool (as
+    generated code puts them): the client's private pool doesn't clash with them."""
+    from google.protobuf import descriptor_pb2, descriptor_pool
+
+    raw = (Path(server.__file__).parent / "_proto" / "recommender.binpb").read_bytes()
+    f = descriptor_pb2.FileDescriptorSet.FromString(raw).file[0]
+    f.message_type[0].field.add(name="added_later", number=99, type=9, label=1)
+    with contextlib.suppress(TypeError):  # already there (a rerun in this process)
+        descriptor_pool.Default().AddSerializedFile(f.SerializeToString())
+    with Client(url, transport="grpc") as g:
+        assert g.recommend([20, 40], k=3)[0].tolist() == [30, 10, 50]
+
+
+def test_grpc_missing_is_an_import_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "grpc", None)  # `import grpc` raises ImportError
+    with pytest.raises(ImportError, match=r"similaripy\[grpc\]"):
+        Client(transport="grpc")
+
+
+@pytest.mark.skipif(not hasattr(os, "fork") or not _has_grpc(), reason="no fork or no grpcio")
+def test_a_grpc_client_is_refused_after_a_fork(url):
+    """grpcio's channels don't survive a fork (its fork support is off): a clear error in the
+    child, also for channels closed before the fork; the parent's client still works."""
+    with Client(url, transport="grpc") as c:
+        assert c.recommend([20], k=1)[0].tolist() == [30]
+        c.close()
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                try:
+                    c.recommend([20], k=1)
+                    os.write(w, b"0")
+                except RuntimeError as e:
+                    os.write(w, b"1" if "fork" in str(e) else b"0")
+            finally:
+                os._exit(0)
+        os.close(w)
+        try:
+            assert os.read(r, 1) == b"1"
+        finally:
+            os.close(r)
+            os.waitpid(pid, 0)
+        assert c.recommend([20], k=1)[0].tolist() == [30]
 
 
 def _record(r):

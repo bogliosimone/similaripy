@@ -98,7 +98,8 @@ SIGNATURES = {
     "SparseKNN.list_views": "(self)",
     "SparseKNN.set_view": "(self, name, ids, *, kind)",
     "SparseKNN.update_view": "(self, name, *, add=None, remove=None)",
-    "Client.__init__": "(self, url='http://127.0.0.1:8080', *, token=None, transport='http', timeout=10.0, max_connections=10, "
+    "Client.__init__": "(self, url='http://127.0.0.1:8080', *, token=None, verify=True, transport='http', timeout=10.0, "
+    "max_connections=10, "
     "max_retries=0)",
     "Client.close": "(self)",
     "Client.delete_view": "(self, name, *, request_id=None)",

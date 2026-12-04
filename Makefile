@@ -1,6 +1,6 @@
 .PHONY: install-dev
 install-dev:
-	uv sync --all-groups
+	uv sync --all-groups --all-extras
 
 .PHONY: test-dev
 test-dev:

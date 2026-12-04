@@ -6,7 +6,8 @@ change with a migration note). One import path:
 `Client` makes the calls of `similaripy.serving.SparseKNN` on a server: the
 same names, arguments, defaults, results and exception types, so the same
 request gives the same ids and scores in process and through the server.
-HTTP / JSON on the standard library: no new dependency.
+HTTP / JSON on the standard library: no new dependency; gRPC for the request
+calls with `transport='grpc'` (`pip install similaripy[grpc]`).
 
 Failures raise Python's own exceptions, as `SparseKNN` does: `TypeError` for a
 wrong type, `ValueError` for a bad value (an unknown view, a bad `k`, bad
@@ -17,16 +18,22 @@ cap). A value error the server answers is a `ServerError` and a `ValueError`
 at once.
 """
 
+import functools
 import http.client
+import importlib
 import json
 import os
+import random
 import select
 import socket
 import ssl
+import sysconfig
 import threading
 import time
+import types
 import urllib.parse
 import weakref
+from pathlib import Path
 from typing import Any, Literal, Self
 
 import numpy as np
@@ -116,19 +123,35 @@ class Client:
         token: the writer's `SIMILARIPY_VIEWS_TOKEN`, sent as
             `Authorization: Bearer` on the view calls (never on the
             request calls, never shown); one trailing newline is dropped.
-        transport: 'http' (HTTP / JSON).
+        verify: an https url's certificate check: True (the system's
+            certificates; with gRPC, grpcio's own), the path of a CA file
+            (PEM), e.g. a private CA's, or an `ssl.SSLContext` (HTTP only:
+            e.g. client certificates). Never off.
+        transport: 'http' (HTTP / JSON), or 'grpc' for `recommend`,
+            `score` and their batches (the server's port takes both; the
+            other calls stay HTTP / JSON). gRPC needs
+            `pip install similaripy[grpc]` (no free-threaded build of
+            grpcio yet), a url without a path prefix, and a client created
+            after a fork (gRPC's channels don't survive one).
         timeout: seconds to connect, to wait for each answer, and to wait
             for a free connection.
         max_connections: the most connections open at once.
         max_retries: times a call is tried again on no answer (a refused
             connection, a timeout, a cut answer) or a 503 (e.g. a load
-            balancer with no ready server), after 0.1 s, 0.2 s, 0.4 s, ...;
+            balancer with no ready server), after about 0.1 s, 0.2 s,
+            0.4 s, ... (each 50-100% of that, at random, so many clients
+            don't retry in step);
             other error answers never are, nor are view writes, a name that
             doesn't resolve or a refused certificate.
 
     Raises:
+        ImportError: on `transport='grpc'` without `similaripy[grpc]`.
+        OSError: on a `verify` CA file that can't be read (`ssl.SSLError`
+            on one that isn't PEM certificates).
         ValueError: on a bad `url`, `token` (1 or more printable ASCII
-            characters without spaces), `transport`, `timeout`,
+            characters without spaces), `verify` (or one other than True
+            with an http url), `transport` (or 'grpc' with a path prefix or
+            an `ssl.SSLContext`), `timeout`,
             `max_connections` or `max_retries`.
 
     Examples:
@@ -145,6 +168,7 @@ class Client:
         url: str = "http://127.0.0.1:8080",
         *,
         token: str | None = None,
+        verify: bool | str | os.PathLike | ssl.SSLContext = True,
         transport: str = "http",
         timeout: float = 10.0,
         max_connections: int = 10,
@@ -164,21 +188,43 @@ class Client:
             if not (t and all("!" <= ch <= "~" for ch in t)):
                 raise ValueError("token must be 1 or more printable ASCII characters without spaces")  # never echoed
             token = t
-        if transport != "http":
-            raise ValueError(f"transport must be 'http', got {transport!r}")
+        if transport not in ("http", "grpc"):
+            raise ValueError(f"transport must be 'http' or 'grpc', got {transport!r}")
+        if transport == "grpc" and u.path.rstrip("/"):
+            raise ValueError(f"transport='grpc' takes no path prefix, got {url!r}")
+        if not (verify is True or isinstance(verify, (str, os.PathLike, ssl.SSLContext))):
+            raise ValueError(f"verify must be True, a CA file path or an ssl.SSLContext, got {verify!r}")
+        if verify is not True and u.scheme != "https":
+            raise ValueError(f"verify is for an https url, got {url!r}")
+        if transport == "grpc" and isinstance(verify, ssl.SSLContext):
+            raise ValueError("transport='grpc' takes verify=True or a CA file path, not an ssl.SSLContext")
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout > 0:
             raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
         for name, n, low in (("max_connections", max_connections, 1), ("max_retries", max_retries, 0)):
             if isinstance(n, bool) or not isinstance(n, int) or n < low:
                 raise ValueError(f"{name} must be an integer >= {low}, got {n!r}")
         self.url = url
-        self._cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        ca = isinstance(verify, (str, os.PathLike))
+        if u.scheme == "https":
+            # a CA file is checked here, on both transports: raises on a missing or bad file
+            ctx = verify if isinstance(verify, ssl.SSLContext) else None
+            if ca:
+                ctx = ssl.create_default_context(cafile=verify)
+            self._cls = functools.partial(http.client.HTTPSConnection, context=ctx)
+        else:
+            self._cls = http.client.HTTPConnection
         self._host = u.netloc
         self._prefix = u.path.rstrip("/")
         self._timeout = float(timeout)
         self._max_connections = max_connections
         self._max_retries = max_retries
         self._auth = None if token is None else f"Bearer {token}"
+        self._grpc: Any = _import_grpc() if transport == "grpc" else None  # (grpc, message classes)
+        if self._grpc is not None:
+            self._target = u.netloc if u.port else f"{u.netloc}:{443 if u.scheme == 'https' else 80}"
+            self._tls = u.scheme == "https"
+            self._roots = Path(verify).read_bytes() if ca else None  # a CA file (PEM), checked above
+        self._opened = False  # gRPC channels were opened in this process (also closed since)
         self._reset()
         _CLIENTS.add(self)
 
@@ -188,6 +234,10 @@ class Client:
         self._idle: list[http.client.HTTPConnection] = []  # LIFO: the warmest first
         self._lock = threading.Lock()
         self._slots = threading.BoundedSemaphore(self._max_connections)
+        # gRPC: a child of a process that used this client's channels can't use gRPC (grpcio's
+        # fork support is off), even channels opened after the fork
+        self._forked = self._opened
+        self._channels = None
 
     def __repr__(self) -> str:
         return f"Client({self.url!r})"
@@ -203,8 +253,11 @@ class Client:
         later call opens a new one."""
         with self._lock:
             idle, self._idle = self._idle, []
+            channels, self._channels = self._channels, None
         for c in idle:
             c.close()
+        for ch, _ in channels or ():
+            ch.close()
 
     def recommend(
         self,
@@ -243,7 +296,7 @@ class Client:
         Returns:
             ids: int64, your item ids, best first (unless `sorted=False`).
             scores: float32, one per id (a score past float32's range comes
-                back as nan: JSON has no inf).
+                back as nan over JSON, which has no inf; inf over gRPC).
             info: with `return_info=True` only: `request_id`, `model`, `k`,
                 `sorted`, `views` and the `history` numbers (`given`,
                 `unknown`, `truncated`).
@@ -702,6 +755,8 @@ class Client:
         raise AssertionError("unreachable")
 
     def _call(self, method, path, body=None, request_id=None, write=False):
+        if self._grpc is not None and path in _RPCS:
+            return self._grpc_call(path, body, request_id)
         tries = 1 if write else self._max_retries + 1
         for attempt in range(tries):
             last = attempt == tries - 1
@@ -723,8 +778,142 @@ class Client:
                     raise _server_error(status, headers, raw)  # not the server's answer
                 if status != 503 or last:
                     raise _server_error(status, headers, raw)
-            time.sleep(0.1 * 2**attempt)
+            time.sleep(_backoff(attempt))
         raise AssertionError("unreachable")
+
+    def _grpc_call(self, path, body, request_id):
+        """`_call` over gRPC: the same body in, the same answer dict out."""
+        grpc, pb = self._grpc
+        req = _RPCS[path][1]
+        metadata = () if request_id is None else (("x-request-id", _request_id(request_id)),)
+        msg = getattr(pb, req)(**_pb_body(body))
+        tries = self._max_retries + 1
+        for attempt in range(tries):
+            stubs = self._channel()[1]
+            try:
+                answer, call = stubs[path].with_call(msg, timeout=self._timeout, metadata=metadata)
+            except grpc.RpcError as e:
+                code = e.code()
+                if code == grpc.StatusCode.UNAVAILABLE and attempt < tries - 1:
+                    time.sleep(_backoff(attempt))
+                    continue
+                if code == grpc.StatusCode.UNAVAILABLE:
+                    raise ConnectionError(f"{self.url}: {e.details()}") from None
+                if code == grpc.StatusCode.DEADLINE_EXCEEDED:
+                    raise TimeoutError(f"{self.url}: no answer within {self._timeout} s") from None
+                meta = dict(e.trailing_metadata() or ())
+                err = meta.get("x-error-code")
+                cls = _ServerValueError if err in _VALUE_CODES else ServerError
+                raise cls(
+                    _GRPC_STATUS.get(code.name, 500), err, e.details() or code.name, meta.get("x-request-id")
+                ) from None
+            return 200, dict(call.initial_metadata() or ()), _pb_dict(answer)
+        raise AssertionError("unreachable")
+
+    def _channel(self):
+        """The next of `max_connections` channels (round-robin; each its own
+        connection, so its own server thread), opened on the first call."""
+        if self._forked:
+            raise RuntimeError("a gRPC Client can't be used after a fork: create it in the child")
+        with self._lock:
+            if self._channels is None:
+                grpc, pb = self._grpc
+                # own subchannel pool: else the channels share one connection; no receive limit
+                # (grpcio's 4 MiB refuses a large batch's answer; the server caps k and batch)
+                opts = [("grpc.use_local_subchannel_pool", 1), ("grpc.max_receive_message_length", -1)]
+                self._channels, self._opened = [], True
+                for _ in range(self._max_connections):
+                    if self._tls:
+                        ch = grpc.secure_channel(self._target, grpc.ssl_channel_credentials(self._roots), options=opts)
+                    else:
+                        ch = grpc.insecure_channel(self._target, options=opts)
+                    stubs = {
+                        path: ch.unary_unary(
+                            f"/similaripy.v1.Recommender/{rpc}",
+                            request_serializer=getattr(pb, req).SerializeToString,
+                            response_deserializer=getattr(pb, resp).FromString,
+                        )
+                        for path, (rpc, req, resp) in _RPCS.items()
+                    }
+                    self._channels.append((ch, stubs))
+                self._next = 0
+            self._next = (self._next + 1) % len(self._channels)
+            return self._channels[self._next]
+
+
+# The request routes over gRPC: (rpc, request message, answer message)
+_RPCS = {
+    "/v1/recommend": ("Recommend", "RecommendRequest", "RecommendResponse"),
+    "/v1/score": ("Score", "ScoreRequest", "ScoreResponse"),
+    "/v1/recommend_batch": ("RecommendBatch", "RecommendBatchRequest", "RecommendBatchResponse"),
+    "/v1/score_batch": ("ScoreBatch", "ScoreBatchRequest", "ScoreBatchResponse"),
+}
+
+# A gRPC refusal's JSON status (docs/server.md, gRPC): one ServerError.status for both transports
+_GRPC_STATUS = {"INVALID_ARGUMENT": 400, "OUT_OF_RANGE": 413, "CANCELLED": 408, "INTERNAL": 500}
+
+
+def _backoff(attempt):
+    """0.1 s * 2**attempt, 50-100% of it at random ("equal jitter"): clients
+    that lost the server together don't all retry at the same instant."""
+    return 0.1 * 2**attempt * random.uniform(0.5, 1.0)
+
+
+def _import_grpc():
+    """(grpc, the proto's message classes), built in a private descriptor pool:
+    protobuf's default pool takes one definition per file and message name, so
+    generated code there would clash with a user's own stubs of another
+    version of the server's proto."""
+    try:
+        # optional, so not in the lint environment (nor typed: protobuf's classes are generated)
+        grpc, descriptor_pb2, descriptor_pool, message_factory = map(
+            importlib.import_module,
+            (
+                "grpc",
+                "google.protobuf.descriptor_pb2",
+                "google.protobuf.descriptor_pool",
+                "google.protobuf.message_factory",
+            ),
+        )
+    except ImportError as e:
+        hint = "transport='grpc' needs `pip install similaripy[grpc]`"
+        if sysconfig.get_config_var("Py_GIL_DISABLED"):
+            hint += " (grpcio has no free-threaded build yet: use transport='http')"
+        raise ImportError(hint) from e
+    pool = descriptor_pool.DescriptorPool()
+    for f in descriptor_pb2.FileDescriptorSet.FromString(_PROTO.read_bytes()).file:
+        pool.AddSerializedFile(f.SerializeToString())
+    names = {name for rpc in _RPCS.values() for name in rpc[1:]}
+    pb = {n: message_factory.GetMessageClass(pool.FindMessageTypeByName(f"similaripy.v1.{n}")) for n in names}
+    return grpc, types.SimpleNamespace(**pb)
+
+
+# The server's proto, compiled (see _proto/__init__.py)
+_PROTO = Path(__file__).parent / "_proto" / "recommender.binpb"
+
+
+def _pb_body(body):
+    """A JSON body as the proto's fields: no Nones, `include` an `IdList`
+    (absent = every item, empty = none), `k` in uint32 (the server caps it far
+    below)."""
+    out = {k: v for k, v in body.items() if v is not None}
+    if "include" in out:
+        out["include"] = {"ids": out["include"]}
+    if "k" in out:
+        out["k"] = min(out["k"], 2**32 - 1)
+    return out
+
+
+def _pb_dict(m):
+    """A proto answer as the JSON answer's dict (the same keys and values)."""
+    out = {}
+    for f in m.DESCRIPTOR.fields:
+        v = getattr(m, f.name)
+        if isinstance(v, str) or not hasattr(v, "__len__"):  # a scalar or a message
+            out[f.name] = _pb_dict(v) if f.message_type is not None else v
+        else:
+            out[f.name] = [_pb_dict(x) for x in v] if f.message_type is not None else list(v)
+    return out
 
 
 # Bodies past this size ask first (`Expect: 100-continue`, curl's threshold): a
