@@ -553,7 +553,10 @@ needs no restart and no new model.
   crash-loop every pod). A `PUT` on the writer replaces it.
 - **On NFS** the client caches a folder's listing and file attributes for
   30-60 s by default, which delays new and replaced files by as much; the
-  mount options `lookupcache=none` or a lower `acdirmax` shorten it. On S3
+  mount options `lookupcache=none` or a lower `acdirmax` shorten it. Tested
+  on a local disk and an S3-compatible store; a network disk works by the
+  same rules (atomic rename, a read error retried once) but is not yet
+  tested on a real NFS or EFS share. On S3
   a listing made after a write shows it: with `reload_interval` at 1-2 s a
   change is everywhere within seconds.
 - **Is my change live everywhere?** A view's state is the pair `version`
