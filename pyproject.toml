@@ -104,7 +104,7 @@ environment = { MACOSX_DEPLOYMENT_TARGET = "10.12" }
 # Bumped by hand (Dependabot isn't set up for Python deps: no committed uv.lock)
 lint = [
   "ruff==0.17.1",
-  "ty==0.0.90",
+  "ty==1.1.0",
   "scipy-stubs",
 ]
 # What every test run installs: CI jobs, wheel tests (cibuildwheel test-groups), sdist test

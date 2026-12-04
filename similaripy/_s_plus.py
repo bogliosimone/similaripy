@@ -12,7 +12,7 @@ from typing import Any, Literal, NamedTuple
 import numpy as np
 import scipy.sparse as sp
 
-from . import _core  # ty: ignore[unresolved-import]  (compiled, no stub)
+from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 
 # A caller's sparse input before `_canonical_csr`: any scipy sparse array or
 # matrix, checked at runtime (`sp.issparse`). `Any` for type checkers:
