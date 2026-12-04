@@ -1,0 +1,183 @@
+# 🚀 Deploying the server
+
+Running [`similaripy-server`](server.md) in production: the views, the
+network, sizing, shutdown, Kubernetes and new models.
+
+## Running the views
+
+- **Order at start:** the writer first, then the views job once, then let
+  the instances take traffic. Name a new view in requests only once every
+  instance has it (a request naming a view an instance doesn't have is a
+  400): compare `version` and `modified`, or wait one interval.
+- **The writer:** one replica, replaced, never rolled (a rolling update runs
+  two writers for a moment, and two writers lose each other's `PATCH`es; on
+  Kubernetes `strategy: Recreate`); its own address reached only by the
+  views job (a network rule), plus `SIMILARIPY_VIEWS_TOKEN`; on a folder,
+  write permission for the image's user. It also serves requests: a test
+  setup is one instance with a write address.
+- **Fast-changing lists:** every change uploads the whole view and every
+  instance downloads it, so keep what changes often short: availability as
+  an exclude view of the items out of stock (a few thousand ids), not an
+  include view of everything in stock (millions). Large lists change rarely,
+  by a whole `PUT`.
+- **Events:** send them in small groups, one `PATCH` per group, not one call
+  per item, and still run a whole `PUT` now and then: an event lost on the
+  way is repaired by the next whole replace.
+- **The views job** should refuse to send a list that shrank a lot; the
+  per-view gauges (`view_allowed{view}`) are the second net.
+
+## In production
+
+- **Private network only.** No auth, no TLS: anyone who reaches the port can
+  query it, and `Server-Timing` tells them the compute time. Put an ingress
+  or a service mesh with TLS and auth in front of it if it must be reached
+  from outside.
+- **Resource limits.** A connection holds at most 64 HTTP/2 streams (64
+  bodies of up to `limits.max_body_bytes` in memory), 16 KB of headers, and
+  `limits.max_connections` connections are open at once: with the defaults,
+  about 64 GiB in the worst case (`max_connections` x 64 x
+  `max_body_bytes`). Lower `max_connections` (or the body limit) to fit the
+  container's memory if untrusted clients can reach it. There is no global
+  in-flight request cap (load shedding) yet: a later version may add one.
+- **Threads.** Each thread answers one request at a time, start to finish
+  (a request takes tens of µs to about a ms). A connection stays on one
+  thread: send concurrent requests over several connections.
+- **gRPC clients:** a gRPC channel is one HTTP/2 connection, so one channel
+  = one server thread. Open several channels, or put an L7 (HTTP/2-aware)
+  load balancer in front, which spreads requests, not connections.
+- **Proxies too.** A sidecar or ingress in front keeps a pool of upstream
+  connections (e.g. nginx `keepalive 8`): at most that many threads get
+  work. Keep the pool at least `server.threads`;
+  `requests_total{thread}` shows the balance.
+- **Logs.** Start-up, shutdown and one stderr line per server error (500 /
+  `INTERNAL`, with the request id); client errors (4xx) are only counted.
+
+### Sizing
+
+- **Memory.** With `mmap` (the default) the model's files are read through
+  the page cache, which counts in a container's memory: set the memory
+  limit to at least the model directory's size plus a little per thread.
+  A lower limit isn't an out-of-memory kill but pages dropped and re-read
+  from disk (latency spikes). With `model.mmap = false` the model is
+  ordinary memory: a limit under the model's size kills the process.
+- **Per thread:** at most 4 bytes x active items (the score accumulator;
+  less with column blocks). **Per view:** items / 8 bytes (one bit per
+  item).
+- **Network volumes.** With `mmap`, a page not in memory is a network read
+  inside a request. Copy the model to local disk (bake it into the image,
+  or an `emptyDir` filled at start), or set `model.mmap = false`.
+- **Threads without a CPU limit.** `server.threads` defaults to the CPU
+  *limit*. With only a CPU request (no limit) it sees the whole node (e.g.
+  64 threads for a 4-CPU request): set `server.threads` to the request.
+
+### Shutdown
+
+On SIGTERM (or Ctrl-C), in order:
+
+1. `/ready` answers 503, connections are still accepted for
+   `timeouts.drain_delay` seconds;
+2. the listener closes: new connections are refused;
+3. open requests get `timeouts.shutdown_grace` seconds to finish (HTTP/1.1
+   connections close after their response, HTTP/2 ones get a GOAWAY);
+4. the process exits 0. A second signal exits at once with 1.
+
+### Kubernetes
+
+**Getting the model into the pod.** The simplest way: bake it into an
+image on top of the server's, one image tag per model version (a rollout or
+a rollback is an image change):
+
+```dockerfile
+FROM ghcr.io/bogliosimone/similaripy-server:1.0.0
+COPY --chown=65532 models/itemknn-2026-11-16 /model
+ENV SIMILARIPY_MODEL__PATH=/model SIMILARIPY_MODEL__NAME=itemknn-2026-11-16
+```
+
+The example below mounts a shared volume instead (a
+`PersistentVolumeClaim`). Another common way: an init container copies the
+model from object storage (S3, GCS) into an `emptyDir` before the server
+starts.
+
+A pod is stopped with SIGTERM, then killed after
+`terminationGracePeriodSeconds` (default 30). The load balancer takes a few
+seconds to notice the pod is going: `drain_delay` keeps it answering until
+then.
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recommender
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: recommender}
+  template:
+    metadata:
+      labels: {app: recommender}
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: server
+          image: ghcr.io/bogliosimone/similaripy-server:1.0.0
+          args: ["--model", "/models/itemknn-2026-11-16"]
+          env:
+            - {name: SIMILARIPY_MODEL__NAME, value: itemknn-2026-11-16}
+            - {name: SIMILARIPY_TIMEOUTS__DRAIN_DELAY, value: "5"}
+            - {name: SIMILARIPY_TIMEOUTS__SHUTDOWN_GRACE, value: "10"}
+          ports:
+            - containerPort: 8080
+          startupProbe:          # the model loads before the port opens
+            httpGet: {path: /health, port: 8080}
+            periodSeconds: 2
+            failureThreshold: 60   # up to 2 minutes
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 2
+          resources:
+            limits: {cpu: "4"}
+          volumeMounts:
+            - {name: models, mountPath: /models, readOnly: true}
+      volumes:
+        - name: models
+          persistentVolumeClaim: {claimName: models}   # where your saved models live
+```
+
+- **Startup** probe: the server loads the model before it opens the port
+  (seconds for a multi-GB model on a slow volume). Without it the liveness
+  probe can kill the pod before it listens, in a loop.
+- **Liveness** `/health` stays ok while draining, so the pod isn't killed
+  mid-drain; **readiness** `/ready` turns 503 at SIGTERM, so it stops
+  getting traffic.
+- `drain_delay` (5 s) + `shutdown_grace` (10 s) must stay under
+  `terminationGracePeriodSeconds` (30 s).
+- `server.threads` defaults to the CPU limit (here 4). No CPU limit? Set
+  `SIMILARIPY_SERVER__THREADS` to the CPU request ([Sizing](#sizing)).
+- HTTP/1.1 clients that keep connections open longer than
+  `timeouts.header_read` (30 s) without a request see them closed. A pooled
+  client usually reconnects, but a POST sent just as the server closes can
+  fail (Python `requests` doesn't retry POST): set the client's idle timeout
+  under 30 s, or retry.
+- A new model = a new directory and a new `--model` path: a rolling update
+  replaces the pods one by one.
+
+### Changing the model
+
+- **Never write into a directory a server is serving**, not even to
+  overwrite a file with the same contents: with `mmap` (the default) the
+  files are mapped, and changing one under the server crashes it (SIGBUS)
+  or serves mixed data. Save each model to a new directory
+  (`models/itemknn-2026-11-17`); deleting the old one once no server uses it
+  is safe.
+- **A `current` symlink** to the latest directory works: the server resolves
+  it once at start and reads every file from that directory, even if the
+  link is flipped during the load. Flipping it later changes nothing until a
+  restart. Set `model.name` (e.g. from your deploy script), or every answer
+  names the model `current`.
+- **Save with item ids** (`SparseKNN(S, ids=...)`): the ids in requests
+  are then your catalogue's ids, and a client that sends ids from another
+  catalogue or model version shows up in `history.unknown` and
+  `known_ids_total`. A model saved without ids accepts any id below its
+  item count, so such a mismatch goes unnoticed.
