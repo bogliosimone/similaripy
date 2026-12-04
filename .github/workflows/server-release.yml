@@ -223,7 +223,7 @@ jobs:
           sha256sum *.tar.gz > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --prerelease --latest=false --title "similaripy-server $TAG (experimental)" \
-            --notes "Experimental HTTP/JSON + gRPC server for models saved by similaripy 1.x (saved format 1). No auth, no TLS: private networks only.
+            --notes "Experimental HTTP/JSON + gRPC server for models saved by similaripy 1.x (saved format 1). No TLS, no auth on the request address (the view writes: their own address and an optional token): private networks only.
 
           Image: \`docker pull $IMAGE:$TAG\`
           Binaries: Linux x86_64 / arm64 (glibc >= 2.28), macOS arm64 (unsigned: \`xattr -d com.apple.quarantine similaripy-server\`). Checksums in SHA256SUMS." \
