@@ -3,6 +3,7 @@
 `cargo build -p similaripy-server` locally; unset = those tests skip), and its
 argument checks, errors and connection pool (no server needed)."""
 
+import contextlib
 import inspect
 import os
 import re
@@ -291,8 +292,15 @@ def _serve(reply, times=2):
     def run():
         for _ in range(times):
             conn, _ = s.accept()
+            conn.settimeout(5)
             conn.recv(65536)
             conn.sendall(reply)
+            # Drain until the client closes: on Windows, closing with unread bytes sends a reset
+            # that can reach the client before the reply is read.
+            conn.shutdown(socket.SHUT_WR)
+            with contextlib.suppress(OSError):
+                while conn.recv(65536):
+                    pass
             conn.close()
         s.close()
 
@@ -381,12 +389,12 @@ def test_a_forked_child_opens_its_own_connections(url):
 
 def test_waiting_for_a_free_connection_is_bounded_by_the_timeout():
     """Every connection in use for longer than `timeout`: TimeoutError, not an endless wait."""
-    c = Client("http://127.0.0.1:9", timeout=0.2, max_connections=1)
+    c = Client(_serve(_http(502, b"up"), 1), timeout=0.2, max_connections=1)
     c._slots.acquire()  # the one connection is in use
     t = time.monotonic()
     with pytest.raises(TimeoutError, match="no free connection"):
         c.recommend([1])
     assert 0.2 <= time.monotonic() - t < 1.0
     c._slots.release()
-    with pytest.raises(ConnectionError):  # free again: the call goes out (port 9: refused)
+    with pytest.raises(ServerError):  # free again: the call goes out
         c.recommend([1])
