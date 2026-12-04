@@ -73,7 +73,7 @@ Uses **uv** for package management. Built with **maturin**. Requires the Rust to
 
 ### Setup
 ```bash
-# Editable install with every dependency group; `uv run` rebuilds it after Rust edits
+# Editable install with every dependency group and extra (grpc); `uv run` rebuilds it after Rust edits
 make install-dev
 uv run pre-commit install   # optional: ruff + cargo fmt on each commit
 ```
