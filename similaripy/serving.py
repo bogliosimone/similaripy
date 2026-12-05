@@ -449,8 +449,9 @@ class SparseKNN:
             sorted: best first; False returns the same items in an
                 unspecified order, which can differ between calls (e.g. this
                 and `recommend_batch`: 'auto' picks the block size per call).
-                No final sort: a few % faster at k in the thousands, nothing
-                at k ~ 100.
+                No final sort: up to ~2x faster at k >= 1000 for short
+                histories (the sort is most of the work there); a few % at
+                k ~ 100.
 
         Returns:
             ids: int64, your item ids, best first (unless `sorted=False`).
