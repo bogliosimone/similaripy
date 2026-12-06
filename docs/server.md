@@ -71,6 +71,14 @@ tar -xzf "similaripy-server-$V-$T.tar.gz"
 "./similaripy-server-$V-$T/similaripy-server" --version
 ```
 
+To check that an archive was built by this repository's release workflow
+(build provenance, with the [GitHub CLI](https://cli.github.com)):
+
+```bash
+gh attestation verify "similaripy-server-$V-$T.tar.gz" --repo bogliosimone/similaripy \
+  --signer-workflow bogliosimone/similaripy/.github/workflows/server-release.yml
+```
+
 On macOS the binary is not signed: after downloading it with a browser, run
 `xattr -d com.apple.quarantine similaripy-server` once.
 
@@ -81,6 +89,14 @@ On macOS the binary is not signed: after downloading it with a browser, run
 docker run --rm -p 8080:8080 -v "$PWD/models/v3:/model:ro" \
   -e SIMILARIPY_MODEL__NAME=v3 \
   ghcr.io/bogliosimone/similaripy-server:1.0.0 --model /model
+```
+
+Its provenance (`gh` reads the image from the registry: run `docker login
+ghcr.io` first if it reports an authentication error):
+
+```bash
+gh attestation verify oci://ghcr.io/bogliosimone/similaripy-server:1.0.0 --repo bogliosimone/similaripy \
+  --signer-workflow bogliosimone/similaripy/.github/workflows/server-release.yml
 ```
 
 - The image listens on `0.0.0.0:8080` (outside a container the default is
