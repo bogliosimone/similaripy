@@ -951,7 +951,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The user's history. Order doesn't change the scores; a cap (limits.max_history with history_policy = truncate) keeps the last ids, so put the newest last. Ids the model doesn't have are ignored."
+            "description": "The user's history. Order doesn't change the scores; with a server cap (limits.max_history), history_policy says which end is kept. Ids the model doesn't have are ignored."
           },
           "weights": {
             "type": [
@@ -1185,7 +1185,7 @@
           },
           "truncated": {
             "type": "integer",
-            "description": "The oldest, cut past `limits.max_history`."
+            "description": "Cut past `limits.max_history` (`history_policy` says which end is kept)."
           },
           "unknown": {
             "type": "integer",
@@ -1312,7 +1312,8 @@
               "history_policy": {
                 "type": "string",
                 "enum": [
-                  "truncate",
+                  "keep_first",
+                  "keep_last",
                   "reject"
                 ]
               },
@@ -1399,7 +1400,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The user's history. Order doesn't change the scores; a cap (limits.max_history with history_policy = truncate) keeps the last ids, so put the newest last. Ids the model doesn't have are ignored."
+            "description": "The user's history. Order doesn't change the scores; with a server cap (limits.max_history), history_policy says which end is kept. Ids the model doesn't have are ignored."
           },
           "weights": {
             "type": [

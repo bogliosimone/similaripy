@@ -46,7 +46,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `--section.key` flags; `--print-config`, `GET /config`; an unknown key is a
   start-up error.
 - Limits: `max_k`, `max_history` (default 0: no cap, as Python) with
-  `history_policy` truncate or reject,
+  `history_policy` keep_first (default), keep_last or reject,
   `max_body_bytes` (default 1 MiB, JSON and gRPC), `max_connections`
   (default 1024; more wait in the OS backlog); at most 64 HTTP/2 streams per
   connection and 16 KB of headers; a request body not received within

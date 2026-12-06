@@ -210,7 +210,17 @@ async fn get_text(addr: SocketAddr, path: &str) -> String {
 
 #[test]
 fn same_ids_and_bits_as_python_recommend() {
-    let addr = start(config(2), false);
+    for policy in [HistoryPolicy::KeepFirst, HistoryPolicy::KeepLast] {
+        same_bits_as_python_recommend(policy);
+    }
+}
+
+/// 200 random requests under `policy`: the server keeps one end of a history
+/// past max_history = 20, the reference cuts the same end.
+fn same_bits_as_python_recommend(policy: HistoryPolicy) {
+    let mut cfg = config(2);
+    cfg.limits.history_policy = policy;
+    let addr = start(cfg, false);
     let reference = model();
     let mut rng = Rng(42);
     block_on(async {
@@ -235,18 +245,24 @@ fn same_ids_and_bits_as_python_recommend() {
             let (status, text) = post(addr, &body.to_string()).await;
             assert_eq!(status, StatusCode::OK, "{text}");
             let got: Reply = serde_json::from_str(&text).unwrap();
-            // The server keeps the last max_history ids (and their weights).
+            // The server keeps one end, max_history ids (and their weights).
             // Cut ids are still seen: excluded under exclude_history.
             let cut = len.saturating_sub(20);
+            let kept = match policy {
+                HistoryPolicy::KeepLast => cut..len,
+                _ => 0..len - cut,
+            };
             let mut excluded = exclude.clone();
             if exclude_history && cut > 0 {
-                excluded.get_or_insert_default().extend(&ids[..cut]);
+                let e = excluded.get_or_insert_default();
+                e.extend(&ids[..kept.start]);
+                e.extend(&ids[kept.end..]);
             }
             let want = python(
                 &reference,
                 &Request {
-                    ids: &ids[cut..],
-                    weights: weights.as_deref().map(|w| &w[cut..]),
+                    ids: &ids[kept.clone()],
+                    weights: weights.as_deref().map(|w| &w[kept.clone()]),
                     k,
                     exclude_history,
                     include: include.as_deref(),
@@ -254,7 +270,7 @@ fn same_ids_and_bits_as_python_recommend() {
                     ..Default::default()
                 },
             );
-            assert_eq!(got.answer(), want, "case {case}: {body}");
+            assert_eq!(got.answer(), want, "{policy:?} case {case}: {body}");
         }
     });
 }
@@ -549,8 +565,17 @@ async fn ask_json(addr: SocketAddr, body: &str) -> (Vec<i64>, Vec<u32>) {
 /// query named by its index.
 #[test]
 fn batch_answers_are_the_single_answers() {
+    for policy in [HistoryPolicy::KeepFirst, HistoryPolicy::KeepLast] {
+        batch_answers_are_single(policy);
+    }
+}
+
+/// The batch check under `policy` (a history past max_history is cut at
+/// the same end in a batch and alone).
+fn batch_answers_are_single(policy: HistoryPolicy) {
     let (mut cfg, _d) = views_config(2);
     cfg.limits.max_batch = 5;
+    cfg.limits.history_policy = policy;
     let addr = start(cfg, false);
     let item = |i: usize| 1000 + 7 * (i % N) as i64;
     let histories: Vec<(Vec<i64>, Option<Vec<f64>>)> = vec![
@@ -1062,12 +1087,13 @@ fn no_history_cap_by_default() {
 
 #[test]
 fn context_and_history_counts() {
-    // max_history 20: 25 ids sent, the oldest 5 cut (an unknown id among
-    // them not counted); among the 20 used, 1420 (twice) and 5 are unknown.
+    // max_history 20, the default keep_first: 25 ids sent, the last 5 cut
+    // (an unknown id among them not counted); among the 20 used, 1420
+    // (twice) and 5 are unknown.
     let addr = start(config(1), false);
-    let mut ids: Vec<i64> = (0..17).map(|i| 1000 + 7 * i).collect();
-    ids.splice(0..0, [1427, 1000, 1007, 1014, 1021]);
-    ids.extend([1420, 5, 1420]);
+    let mut ids: Vec<i64> = vec![1420, 5, 1420];
+    ids.extend((0..17).map(|i| 1000 + 7 * i));
+    ids.extend([1427, 1000, 1007, 1014, 1021]);
     assert_eq!(ids.len(), 25);
     let body = serde_json::json!({ "history": ids, "k": 7, "sorted": false }).to_string();
     block_on(async {
@@ -1083,6 +1109,29 @@ fn context_and_history_counts() {
         assert_eq!(got.request_id, "abc-1");
         assert_eq!((got.k, got.sorted, &got.views[..]), (7, false, &[][..]));
         assert_eq!(got.history, history);
+        // keep_last, the same history reversed (oldest first): the same ids
+        // kept and cut, so the same counts and items (all of them: k 50;
+        // the sum order differs, so not the score bits).
+        let mut last = config(1);
+        last.limits.history_policy = HistoryPolicy::KeepLast;
+        let last = start(last, false);
+        let items = |text: &str| {
+            let r: Reply = serde_json::from_str(text).unwrap();
+            let mut ids = r.ids.clone();
+            ids.sort();
+            (r.history, ids)
+        };
+        let first_k50 = serde_json::json!({ "history": &ids, "k": 50 }).to_string();
+        let rev: Vec<i64> = ids.iter().rev().copied().collect();
+        let last_k50 = serde_json::json!({ "history": rev, "k": 50 }).to_string();
+        let (_, _, a) = post_with(addr, &first_k50, &[]).await;
+        let (status, _, b) = post_with(last, &last_k50, &[]).await;
+        assert_eq!(status, StatusCode::OK, "{b}");
+        let (a, b) = (items(&a), items(&b));
+        assert_eq!(a.0, history);
+        // Fewer than k items score > 0: no tie at the cut-off to swap.
+        assert!(!a.1.is_empty() && a.1.len() < 50, "{a:?}");
+        assert_eq!(a, b);
         let timing = h["server-timing"].to_str().unwrap();
         assert!(timing.starts_with("compute;dur="), "{timing}");
         timing["compute;dur=".len()..].parse::<f64>().unwrap();
@@ -1102,7 +1151,7 @@ fn context_and_history_counts() {
         let h = r.history.unwrap();
         assert_eq!((h.given, h.truncated, h.unknown), (25, 5, 3));
         // Exactly max_history ids: nothing cut.
-        let at_max = serde_json::json!({ "history": &ids[5..] }).to_string();
+        let at_max = serde_json::json!({ "history": &ids[..20] }).to_string();
         let (_, _, text) = post_with(addr, &at_max, &[]).await;
         let got: Reply = serde_json::from_str(&text).unwrap();
         assert_eq!(
@@ -3048,13 +3097,14 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
                 .map(|_| 1000 + rng.below(N + 5) as i64 * 7)
                 .collect();
             let names = VIEW_SETS[case % 4];
+            // The default history_policy, keep_first: the first 20 kept.
             let cut = len.saturating_sub(20);
-            let used = &ids[cut..];
+            let used = &ids[..len - cut];
             let (m, rest) = core_views(&reference, names, &files);
             let rest: Vec<&Model> = rest.iter().collect();
             let req = similaripy_core::serve::ScoreRequest {
                 ids: used,
-                weights: weights.as_deref().map(|w| &w[cut..]),
+                weights: weights.as_deref().map(|w| &w[..len - cut]),
                 items: &items,
                 views: &rest,
             };
@@ -3142,7 +3192,7 @@ fn score_presence_rules_errors_and_metrics() {
         // Empty history: all zeros.
         let (s, _, t) = post_score(addr, r#"{"history": [], "ids": [1000]}"#).await;
         assert_eq!((s, ok(&t).scores), (StatusCode::OK, vec![0.0]));
-        // 25 ids (cut to the last 20) with 20 weights: the wrong length,
+        // 25 ids (cut to 20) with 20 weights: the wrong length,
         // though it matches the kept ids (both endpoints).
         let cut_w = serde_json::json!({
             "history": (0..25).map(|i| 1000 + 7 * i).collect::<Vec<i64>>(),

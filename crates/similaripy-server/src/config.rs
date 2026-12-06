@@ -69,14 +69,18 @@ pub struct Limits {
     pub max_view_body_bytes: usize,
 }
 
-/// A history longer than `limits.max_history`.
+/// A history longer than `limits.max_history`: which end is kept (the
+/// cut ids stay excluded under `exclude_history`), or a 400. The client's
+/// order decides: newest first (an event store read newest first with a
+/// limit) = `KeepFirst`; appended, oldest first = `KeepLast`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum HistoryPolicy {
-    /// Keep the last `max_history` ids (client order = oldest → newest);
-    /// the cut ids stay excluded under `exclude_history`.
-    Truncate,
-    /// 400 / INVALID_ARGUMENT.
+    /// Keep the first `max_history` ids.
+    KeepFirst,
+    /// Keep the last `max_history` ids.
+    KeepLast,
+    /// 400 / INVALID_ARGUMENT (`history_over_max`).
     Reject,
 }
 
@@ -145,11 +149,22 @@ impl Default for ServerConfig {
 }
 
 impl Limits {
-    /// The oldest ids cut from a history of `n` ids: none without a cap.
+    /// The ids cut from a history of `n` ids: none without a cap.
     pub fn history_cut(&self, n: usize) -> usize {
         match self.max_history {
             0 => 0,
             m => n.saturating_sub(m),
+        }
+    }
+
+    /// The ids a history of `n` ids keeps: all without a cap, else the
+    /// first or the last `max_history` (`Reject` refuses a longer one before
+    /// using it).
+    pub fn history_kept(&self, n: usize) -> std::ops::Range<usize> {
+        let cut = self.history_cut(n);
+        match self.history_policy {
+            HistoryPolicy::KeepLast => cut..n,
+            HistoryPolicy::KeepFirst | HistoryPolicy::Reject => 0..n - cut,
         }
     }
 }
@@ -159,7 +174,7 @@ impl Default for Limits {
         Self {
             max_k: 2000,
             max_history: 0,
-            history_policy: HistoryPolicy::Truncate,
+            history_policy: HistoryPolicy::KeepFirst,
             max_body_bytes: crate::BODY_LIMIT,
             max_ids: 10_000,
             max_batch: 64,
@@ -531,7 +546,7 @@ mod tests {
         assert_eq!(c.limits.max_k, 1); // file over default
         assert_eq!(c.limits.max_history, 2); // env over file
         assert_eq!(c.limits.max_body_bytes, 3); // flag over env over file
-        assert_eq!(c.limits.history_policy, HistoryPolicy::Truncate); // default
+        assert_eq!(c.limits.history_policy, HistoryPolicy::KeepFirst); // default
         assert_eq!(c.server, ServerConfig::default());
         // Without the file: the default under env.
         assert_eq!(cfg(&["--model", "/m"], &env).unwrap().limits.max_k, 2000);
@@ -633,6 +648,12 @@ mod tests {
             (l.history_cut(5), l.history_cut(3), l.history_cut(0)),
             (2, 0, 0)
         );
+        // The kept range: the first ids by default, the last on keep_last.
+        assert_eq!((l.history_kept(5), l.history_kept(2)), (0..3, 0..2));
+        l.history_policy = HistoryPolicy::KeepLast;
+        assert_eq!((l.history_kept(5), l.history_kept(2)), (2..5, 0..2));
+        l.max_history = 0;
+        assert_eq!(l.history_kept(5), 0..5);
     }
 
     #[test]
@@ -676,6 +697,19 @@ mod tests {
                 "{v}"
             );
         }
+        let c = cfg(
+            &["--model", "/m", "--limits.history_policy", "keep_last"],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(c.limits.history_policy, HistoryPolicy::KeepLast);
+        // The pre-release name: an error, not an alias.
+        let e = cfg(
+            &["--model", "/m", "--limits.history_policy", "truncate"],
+            &[],
+        )
+        .unwrap_err();
+        assert!(e.contains("truncate"), "{e}");
         let e = cfg(&["--model", "/m", "--limits.history_policy", "drop"], &[]).unwrap_err();
         assert!(e.contains("drop"), "{e}");
         // A request's defaults are its own (k 10, sorted true): no [defaults]
