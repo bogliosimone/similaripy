@@ -154,13 +154,17 @@ jobs:
     # or emulated here, so the image runs exactly the binaries tested above
     name: Image
     # After every binary (macOS too), so a failed build never leaves a pushed
-    # image without its release
+    # image without its release (a failed attest after the push does: re-run
+    # the failed jobs)
     needs: [check, linux, macos]
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+      # The image's provenance (Sigstore certificate from the job's OIDC token)
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -185,6 +189,7 @@ jobs:
           docker rm -f smoke
 
       - name: Push the multi-arch image
+        id: push
         if: github.event_name == 'push'
         # The first push creates a private package: making it public is a
         # one-time click in the package settings (and can't be undone)
@@ -196,8 +201,22 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use
           docker buildx build --push --platform linux/amd64,linux/arm64 \
-            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.version=$VERSION" --metadata-file meta.json \
             $(printf -- '-t %s ' $TAGS) -f crates/similaripy-server/Dockerfile ctx
+          digest=$(jq -er '."containerimage.digest"' meta.json)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the image
+        # Build provenance for the multi-arch index digest, pushed to GHCR next
+        # to the image (`gh attestation verify oci://...`). No storage record:
+        # GitHub makes those for organization-owned repositories only
+        if: github.event_name == 'push'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
 
   release:
     name: GitHub release
@@ -206,12 +225,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # The archives' provenance (Sigstore certificate from the job's OIDC token)
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: similaripy-server-*
           path: dist
           merge-multiple: true
+
+      - name: Attest the archives
+        # Build provenance per archive (`gh attestation verify <archive>`)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
 
       - name: Pre-release with the archives
         # Pre-release and not "latest": the library's release stays the latest one
@@ -226,5 +254,5 @@ jobs:
             --notes "Experimental HTTP/JSON + gRPC server for models saved by similaripy 1.x (saved format 1). No TLS, no auth on the request address (the view writes: their own address and an optional token): private networks only.
 
           Image: \`docker pull $IMAGE:$TAG\`
-          Binaries: Linux x86_64 / arm64 (glibc >= 2.28), macOS arm64 (unsigned: \`xattr -d com.apple.quarantine similaripy-server\`). Checksums in SHA256SUMS." \
+          Binaries: Linux x86_64 / arm64 (glibc >= 2.28), macOS arm64 (unsigned: \`xattr -d com.apple.quarantine similaripy-server\`). Checksums in SHA256SUMS; provenance: \`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`." \
             *.tar.gz SHA256SUMS
