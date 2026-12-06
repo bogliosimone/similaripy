@@ -23,6 +23,7 @@ use similaripy_core::serve::views::{Kind, Record};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::config::secs;
+use crate::log;
 use crate::{
     App, Code, Fail, THREAD, X_REQUEST_ID, json, read_limited, request_id, views, with_request_id,
 };
@@ -101,7 +102,7 @@ pub fn serve_writes(listener: TcpListener, app: Arc<App>, router: Router) -> io:
             .await
             .is_err()
         {
-            eprintln!("similaripy-server: writes: shutdown_grace over, closing the calls left");
+            log::warning("writes: shutdown_grace over, closing the calls left");
         }
         Ok(())
     })
@@ -122,7 +123,7 @@ async fn guard(
             .and_then(|v| bearer(v.as_bytes()));
         if !sent.is_some_and(|s| same(s, token)) {
             let e = "missing or wrong token (Authorization: Bearer, SIMILARIPY_VIEWS_TOKEN)";
-            let r = Fail(Code::Unauthorized, e.into()).json(&id);
+            let r = Fail(Code::Unauthorized, e.into()).json(&app, &id);
             return close(with_request_id(r, &id));
         }
     }
@@ -152,7 +153,7 @@ fn close(mut r: Response) -> Response {
 /// An error on the write address: no view by the name is a 404 here (a
 /// path, not a request's field); a call refused before or while its body
 /// was read closes the connection (the rest isn't read).
-fn fail(f: Fail, id: &str) -> Response {
+fn fail(app: &App, f: Fail, id: &str) -> Response {
     let status = match f.0 {
         Code::UnknownView => StatusCode::NOT_FOUND,
         c => c.http(),
@@ -161,7 +162,7 @@ fn fail(f: Fail, id: &str) -> Response {
         f.0,
         Code::WriteBusy | Code::BodyTooLarge | Code::BodyTimeout | Code::BadBody
     );
-    let r = f.json_as(status, id);
+    let r = f.json_as(app, status, id);
     if refused { close(r) } else { r }
 }
 
@@ -285,26 +286,38 @@ async fn put_view(
             serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
         app.put_view(&name, q).await
     };
-    changed(r.await, &id)
+    changed(&app, "PUT", r.await, &id)
 }
 
-/// `PUT` / `PATCH`'s answer (`ViewChange`), or the error.
-fn changed(r: Result<(Record, usize, usize), Fail>, id: &str) -> Response {
+/// `PUT` / `PATCH`'s answer (`ViewChange`) and its log line, or the error.
+fn changed(app: &App, op: &str, r: Result<(Record, usize, usize), Fail>, id: &str) -> Response {
     match r {
-        Ok((rec, given, unknown)) => json(
-            StatusCode::OK,
-            &serde_json::json!({
-                "name": rec.name,
-                "kind": rec.kind.as_str(),
-                "version": rec.version,
-                "modified": rec.modified.to_string(),
-                "known": rec.known,
-                "allowed": rec.allowed,
-                "given": given,
-                "unknown": unknown,
-            }),
-        ),
-        Err(f) => fail(f, id),
+        Ok((rec, given, unknown)) => {
+            log::info(format_args!(
+                "write: request {id}: {op} view {:?}: {given} ids given, {unknown} unknown; now \
+                 {} version {} ({}), {} ids known, allows {}",
+                rec.name,
+                rec.kind.as_str(),
+                rec.version,
+                rec.modified,
+                rec.known,
+                rec.allowed,
+            ));
+            json(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "name": rec.name,
+                    "kind": rec.kind.as_str(),
+                    "version": rec.version,
+                    "modified": rec.modified.to_string(),
+                    "known": rec.known,
+                    "allowed": rec.allowed,
+                    "given": given,
+                    "unknown": unknown,
+                }),
+            )
+        }
+        Err(f) => fail(app, f, id),
     }
 }
 
@@ -322,7 +335,7 @@ async fn patch_view(
             serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
         app.patch_view(&name, q).await
     };
-    changed(r.await, &id)
+    changed(&app, "PATCH", r.await, &id)
 }
 
 /// `DELETE /v1/views/{name}`: Python's `delete_view`, through the store.
@@ -336,8 +349,11 @@ async fn delete_view(
         app.delete_view(&name).await
     };
     match r.await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(f) => fail(f, &id),
+        Ok(()) => {
+            log::info(format_args!("write: request {id}: DELETE view {name:?}"));
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(f) => fail(&app, f, &id),
     }
 }
 
@@ -353,33 +369,44 @@ async fn get_view(
             StatusCode::OK,
             &serde_json::json!({ "ids": ids, "kind": kind.as_str() }),
         ),
-        Err(e) => fail(e.into(), &id),
+        Err(e) => fail(&app, e.into(), &id),
     }
 }
 
-async fn not_found(Extension(Id(id)): Extension<Id>, req: axum::extract::Request) -> Response {
+async fn not_found(
+    State(app): State<Arc<App>>,
+    Extension(Id(id)): Extension<Id>,
+    req: axum::extract::Request,
+) -> Response {
     let e = format!(
         "{} {}: not a route of the write address (views.write_addr); requests go to \
          server.addr",
         req.method(),
         req.uri().path()
     );
-    fail(Fail(Code::NotFound, e), &id)
+    fail(&app, Fail(Code::NotFound, e), &id)
 }
 
 /// A write route asked with a method it doesn't take: 404 `not_found` too.
-async fn wrong_method(Extension(Id(id)): Extension<Id>, req: axum::extract::Request) -> Response {
+async fn wrong_method(
+    State(app): State<Arc<App>>,
+    Extension(Id(id)): Extension<Id>,
+    req: axum::extract::Request,
+) -> Response {
     let e = format!(
         "{} {}: not a method of the write address (views.write_addr)",
         req.method(),
         req.uri().path()
     );
-    fail(Fail(Code::NotFound, e), &id)
+    fail(&app, Fail(Code::NotFound, e), &id)
 }
 
 /// The request address's `/v1/views/{name}` (any method): 404 `not_found`,
 /// naming the writer's address.
-pub(crate) async fn elsewhere(req: axum::extract::Request) -> Response {
+pub(crate) async fn elsewhere(
+    State(app): State<Arc<App>>,
+    req: axum::extract::Request,
+) -> Response {
     let id = request_id(req.headers().get(X_REQUEST_ID).map(|v| v.as_bytes()));
     let e = format!(
         "{} {}: served on the writer's own address (views.write_addr), not on \
@@ -387,7 +414,7 @@ pub(crate) async fn elsewhere(req: axum::extract::Request) -> Response {
         req.method(),
         req.uri().path()
     );
-    with_request_id(Fail(Code::NotFound, e).json(&id), &id)
+    with_request_id(Fail(Code::NotFound, e).json(&app, &id), &id)
 }
 
 #[cfg(test)]

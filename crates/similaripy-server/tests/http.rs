@@ -12,6 +12,7 @@
 //! `SparseKNN.score`) and as recommend's scores, views, the history cap,
 //! presence rules, errors and metrics.
 
+use std::collections::BTreeMap;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
@@ -331,6 +332,16 @@ fn json_f32_parsed_as_python() {
     }
 }
 
+/// `errors_total{code}`'s non-zero series: code -> count.
+fn errors_by_code(m: &str) -> BTreeMap<&str, u64> {
+    m.lines()
+        .filter_map(|l| l.strip_prefix("similaripy_server_errors_total{code=\""))
+        .filter_map(|l| l.split_once("\"} "))
+        .map(|(c, v)| (c, v.parse().unwrap()))
+        .filter(|&(_, v)| v > 0)
+        .collect()
+}
+
 #[test]
 fn edge_rejections() {
     let addr = start(config(1), false);
@@ -395,12 +406,15 @@ fn edge_rejections() {
             "{text}"
         );
         let m = get_text(addr, "/metrics").await;
-        // JSON x 6 + k + |weight| + 413: the edge; weights x 2: the worker.
-        assert!(
-            m.contains("similaripy_server_bad_requests_total 9\n"),
-            "{m}"
-        );
-        assert!(m.contains("similaripy_server_errors_total 2\n"), "{m}");
+        // Counted by code, at the edge or from the worker alike.
+        let want = [
+            ("bad_json", 6),
+            ("k_over_max", 1),
+            ("bad_weights", 2),
+            ("weight_over_max", 1),
+            ("body_too_large", 1),
+        ];
+        assert_eq!(errors_by_code(&m), BTreeMap::from(want), "{m}");
     });
 }
 
@@ -418,6 +432,29 @@ fn a_panicking_request_leaves_its_thread_serving() {
 }
 
 #[test]
+fn connections_gauge_counts_open_connections() {
+    let addr = start(config(1), false);
+    block_on(async {
+        let open = |m: String| metric(&m, "similaripy_server_connections").unwrap();
+        // Two held (a request each: accepted and handed to the thread) +
+        // the scrape's own.
+        let mut a = connect(addr).await.unwrap();
+        let mut b = connect(addr).await.unwrap();
+        for c in [&mut a, &mut b] {
+            send(c, "/health", None).await.unwrap();
+        }
+        assert_eq!(open(get_text(addr, "/metrics").await), 3.0);
+        drop((a, b));
+        // Closed once the server reads their FIN: only the scrape's.
+        let t = std::time::Instant::now();
+        while open(get_text(addr, "/metrics").await) != 1.0 {
+            assert!(t.elapsed() < Duration::from_secs(5), "never back to 1");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+}
+
+#[test]
 fn metrics_count_served_requests_per_thread() {
     let addr = start(config(2), false);
     block_on(async {
@@ -430,17 +467,27 @@ fn metrics_count_served_requests_per_thread() {
         for line in [
             "similaripy_server_threads 2\n",
             "similaripy_server_block_size 16\n",
-            "similaripy_server_requests_total{thread=\"0\"} 1\n",
-            "similaripy_server_requests_total{thread=\"1\"} 1\n",
+            "similaripy_server_queries_total{thread=\"0\"} 1\n",
+            "similaripy_server_queries_total{thread=\"1\"} 1\n",
             "similaripy_server_truncated_total 1\n",
             "similaripy_server_history_ids_total 23\n", // 3 + the last 20
             "similaripy_server_known_ids_total 22\n",   // 99 is unknown
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 2\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 0\n",
+            "similaripy_server_request_seconds_bucket{endpoint=\"recommend\",proto=\"json\",le=\"1\"} 2\n",
             "similaripy_server_request_seconds_bucket{endpoint=\"recommend\",proto=\"json\",le=\"+Inf\"} 2\n",
+            "similaripy_server_max_connections 1024\n",
+            // No views.path
+            "similaripy_server_view_last_check_timestamp_seconds 0\n",
         ] {
             assert!(m.contains(line), "{line:?} not in\n{m}");
         }
+        // Per server thread only (the write address's slot counts errors).
+        assert!(!m.contains("queries_total{thread=\"2\"}"), "{m}");
+        // This scrape's own connection; the two posts' are closed (or
+        // closing: the server may not have seen their FIN yet).
+        let open = metric(&m, "similaripy_server_connections").unwrap();
+        assert!((1.0..=3.0).contains(&open), "{m}");
         let info = format!(
             "similaripy_server_info{{version=\"{}\",model=\"knn-test\"}} 1\n",
             env!("CARGO_PKG_VERSION")
@@ -862,8 +909,10 @@ fn grpc_errors_are_status_codes() {
         );
         let m = get_text(addr, "/metrics").await;
         for line in [
-            "similaripy_server_bad_requests_total 1\n", // k
-            "similaripy_server_errors_total 1\n",       // weights
+            "similaripy_server_errors_total{code=\"k_over_max\"} 1\n",
+            "similaripy_server_errors_total{code=\"bad_weights\"} 1\n",
+            // over max_body_bytes: tonic's, never counted
+            "similaripy_server_errors_total{code=\"body_too_large\"} 0\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 2\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 1\n",
             "similaripy_server_request_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 3\n",
@@ -921,10 +970,8 @@ fn sorted_default_and_history_policy() {
         assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
         assert_eq!(grpc_code(&e), "history_over_max", "{e:?}");
         let m = get_text(addr, "/metrics").await;
-        assert!(
-            m.contains("similaripy_server_bad_requests_total 2\n"),
-            "{m}"
-        );
+        let want = BTreeMap::from([("history_over_max", 2)]);
+        assert_eq!(errors_by_code(&m), want, "{m}");
         assert!(m.contains("similaripy_server_truncated_total 0\n"), "{m}");
         // GET /config: the resolved config.
         let got: Config = serde_json::from_str(&get_text(addr, "/config").await).unwrap();
@@ -1426,14 +1473,11 @@ fn views_are_anded() {
         }
         let m = get_text(addr, "/metrics").await;
         for (n, want) in names.iter().zip(want_served) {
-            let key = format!("similaripy_server_view_requests_total{{view=\"{n}\"}}");
+            let key = format!("similaripy_server_view_queries_total{{view=\"{n}\"}}");
             assert_eq!(metric(&m, &key), Some(want), "{n}: {m}");
         }
-        assert_eq!(
-            metric(&m, "similaripy_server_bad_requests_total"),
-            Some(6.0),
-            "{m}"
-        );
+        let want = BTreeMap::from([("too_many_views", 3), ("unknown_view", 3)]);
+        assert_eq!(errors_by_code(&m), want, "{m}");
     });
 }
 
@@ -1553,15 +1597,13 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         assert_eq!(e.code(), Code::InvalidArgument);
         assert_eq!(grpc_code(&e), "unknown_view", "{e:?}");
         let m = get_text(addr, "/metrics").await;
-        assert_eq!(
-            metric(&m, "similaripy_server_bad_requests_total"),
-            Some(3.0)
-        );
+        let want = BTreeMap::from([("bad_json", 1), ("unknown_view", 2)]);
+        assert_eq!(errors_by_code(&m), want, "{m}");
         assert_eq!(metric(&m, "similaripy_server_truncated_total"), Some(0.0));
         // even: 1 JSON + 1 gRPC; no views and unknown names aren't counted.
-        let even = "similaripy_server_view_requests_total{view=\"even\"}";
+        let even = "similaripy_server_view_queries_total{view=\"even\"}";
         assert_eq!(metric(&m, even), Some(2.0), "{m}");
-        let head = "similaripy_server_view_requests_total{view=\"head\"}";
+        let head = "similaripy_server_view_queries_total{view=\"head\"}";
         assert_eq!(metric(&m, head), Some(0.0));
         // A served view's state as gauges.
         let gauge =
@@ -1603,7 +1645,7 @@ fn swap_serves_new_views_from_the_next_request() {
         // (which reads every file again).
         files.put("even", Kind::Include, &odd_items());
         assert_eq!(ask_json(addr, EVEN).await, before);
-        let even = "similaripy_server_view_requests_total{view=\"even\"}";
+        let even = "similaripy_server_view_queries_total{view=\"even\"}";
         assert_eq!(metric(&get_text(addr, "/metrics").await, even), Some(2.0));
         // Another model: every view rebuilt over it, `head` (unchanged
         // file) too: a mask is per model, never shared across a swap.
@@ -2100,6 +2142,7 @@ fn write_address_reads_and_token() {
                 vec![("authorization", "Bearer S3CRET")],
             ),
         ];
+        let refused = wrong.len() as u64;
         for (method, path, h) in wrong {
             let (s, h, b) = call_json(w, method.clone(), path, None, &h).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{method} {path}");
@@ -2110,6 +2153,10 @@ fn write_address_reads_and_token() {
                 h["x-request-id"].to_str().unwrap()
             );
         }
+        // The write address's errors are counted with the rest.
+        let m = get_text(addr, "/metrics").await;
+        let want = BTreeMap::from([("unauthorized", refused)]);
+        assert_eq!(errors_by_code(&m), want, "{m}");
         // GET /v1/views: the request address's list.
         let (s, _, b) = call_json(w, Method::GET, "/v1/views", None, &[auth]).await;
         assert_eq!(s, StatusCode::OK);
@@ -2231,8 +2278,15 @@ fn view_reload_only_on_a_change_and_a_bad_file_keeps_its_view() {
     let errors = |view| format!("similaripy_server_view_reload_errors_total{{view=\"{view}\"}}");
     let reloads = "similaripy_server_view_reloads_total";
     let last = "similaripy_server_view_last_reload_timestamp_seconds";
+    let checked = "similaripy_server_view_last_check_timestamp_seconds";
     block_on(async {
+        // The start read is a check; one that changed nothing is one too.
+        let at_start = metric(&get_text(addr, "/metrics").await, checked).unwrap();
+        assert!(at_start > 1.7e9);
         assert!(!app.reload_views().await, "nothing changed");
+        let m = get_text(addr, "/metrics").await;
+        assert!(metric(&m, checked).unwrap() >= at_start, "{m}");
+        assert_eq!(metric(&m, last), Some(0.0), "{m}");
         // Written in place (same inode): its bytes changed.
         let good = files.put("even", Kind::Include, &odd_items());
         assert!(app.reload_views().await);
@@ -2331,7 +2385,7 @@ fn view_folder_adds_and_removes_views_after_two_checks() {
     cfg.views.reload_interval = 0.0;
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let addr = start_app(&app);
-    let series = |view| format!("similaripy_server_view_requests_total{{view=\"{view}\"}}");
+    let series = |view| format!("similaripy_server_view_queries_total{{view=\"{view}\"}}");
     block_on(async {
         // Added: served from the next request on.
         files.put("odd", Kind::Include, &odd_items());
@@ -2848,11 +2902,8 @@ fn json_body_not_sent_in_time_is_408() {
     assert!(text.contains(r#""code":"body_timeout""#), "{text}");
     assert!((0.25..2.5).contains(&took), "{took}");
     let m = read_head(&mut get_raw(addr, "/metrics"));
-    assert_eq!(
-        metric(&m, "similaripy_server_bad_requests_total"),
-        Some(1.0),
-        "{m}"
-    );
+    let want = BTreeMap::from([("body_timeout", 1)]);
+    assert_eq!(errors_by_code(&m), want, "{m}");
 }
 
 #[test]
@@ -3177,11 +3228,16 @@ fn score_presence_rules_errors_and_metrics() {
             "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"json\"} 10\n",
             "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"grpc\"} 3\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 0\n",
-            "similaripy_server_bad_requests_total 8\n",
-            "similaripy_server_errors_total 2\n",
         ] {
             assert!(m.contains(line), "{line:?} not in\n{m}");
         }
+        let want = [
+            ("bad_weights", 4),
+            ("bad_json", 3),
+            ("ids_over_max", 2),
+            ("unknown_view", 1),
+        ];
+        assert_eq!(errors_by_code(&m), BTreeMap::from(want), "{m}");
     });
 }
 
@@ -3731,11 +3787,8 @@ fn grpc_body_not_sent_in_time_is_cancelled_body_timeout() {
     assert!(text.contains("x-request-id: slow-1"), "{text}");
     assert!((0.25..2.5).contains(&took), "{took}");
     let m = read_head(&mut get_raw(addr, "/metrics"));
-    assert_eq!(
-        metric(&m, "similaripy_server_bad_requests_total"),
-        Some(1.0),
-        "{m}"
-    );
+    let want = BTreeMap::from([("body_timeout", 1)]);
+    assert_eq!(errors_by_code(&m), want, "{m}");
 }
 
 #[test]

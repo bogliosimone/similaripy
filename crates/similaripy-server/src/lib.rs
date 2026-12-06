@@ -23,7 +23,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::net::TcpListener;
 use std::sync::atomic::{
-    AtomicBool, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release,
+    AtomicBool, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release,
 };
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -53,6 +53,7 @@ use metrics::{Counter, Endpoint, Proto};
 
 pub mod client;
 pub mod config;
+pub mod log;
 mod metrics;
 mod views;
 mod writes;
@@ -96,7 +97,8 @@ const X_REQUEST_ID: &str = "x-request-id";
 const X_ERROR_CODE: &str = "x-error-code";
 
 /// Why a request has no answer: JSON `error.code`, gRPC `x-error-code`
-/// The strings are a contract: new ones may come, none change.
+/// The strings are a contract: new ones may come, none change. A new one
+/// goes last, and into `Code::ALL` (`errors_total{code}`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Code {
     /// Not valid JSON, an unknown or missing field, a wrong type.
@@ -142,6 +144,32 @@ enum Code {
 }
 
 impl Code {
+    /// Every code, in declaration order (`ALL[c as usize] == c`): a new
+    /// code goes last, here too (`metrics::CODES` + 1).
+    const ALL: [Code; metrics::CODES] = [
+        Code::BadJson,
+        Code::BadBody,
+        Code::KOverMax,
+        Code::IdsOverMax,
+        Code::BatchOverMax,
+        Code::HistoryOverMax,
+        Code::UnknownView,
+        Code::TooManyViews,
+        Code::BadWeights,
+        Code::WeightOverMax,
+        Code::BodyTimeout,
+        Code::BodyTooLarge,
+        Code::Internal,
+        Code::NotFound,
+        Code::Unauthorized,
+        Code::BadViewName,
+        Code::BadViewKind,
+        Code::BadViewUpdate,
+        Code::ViewsOverMax,
+        Code::WriteBusy,
+        Code::StoreError,
+    ];
+
     fn as_str(self) -> &'static str {
         match self {
             Code::BadJson => "bad_json",
@@ -213,6 +241,14 @@ impl From<Error> for Fail {
     }
 }
 
+/// Now, Unix seconds as f64 bits (an `AtomicU64` timestamp).
+fn now_bits() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    now.as_secs_f64().to_bits()
+}
+
 /// `message` cut to `MAX_MESSAGE` bytes (at a char boundary), "..." marking a cut.
 fn short(mut message: String) -> String {
     if message.len() > MAX_MESSAGE {
@@ -233,14 +269,14 @@ impl Fail {
     }
 
     /// `{"error": {"code", "message", "request_id"}}` with the code's status.
-    fn json(self, request_id: &str) -> Response {
+    fn json(self, app: &App, request_id: &str) -> Response {
         let status = self.0.http();
-        self.json_as(status, request_id)
+        self.json_as(app, status, request_id)
     }
 
     /// `json` with another status (the write address: `unknown_view` 404).
-    fn json_as(self, status: StatusCode, request_id: &str) -> Response {
-        self.log(request_id);
+    fn json_as(self, app: &App, status: StatusCode, request_id: &str) -> Response {
+        self.sent(app, request_id);
         let Fail(code, message) = self;
         let message = short(message);
         let body = serde_json::json!({
@@ -250,8 +286,8 @@ impl Fail {
     }
 
     /// The code's status, the message, `x-error-code` in the metadata.
-    fn grpc(self, request_id: &str) -> tonic::Status {
-        self.log(request_id);
+    fn grpc(self, app: &App, request_id: &str) -> tonic::Status {
+        self.sent(app, request_id);
         let Fail(code, message) = self;
         let mut s = tonic::Status::new(code.grpc(), short(message));
         s.metadata_mut().insert(
@@ -261,10 +297,14 @@ impl Fail {
         s
     }
 
-    /// One stderr line per server error; client errors only count.
-    fn log(&self, request_id: &str) {
-        if self.0 == Code::Internal {
-            eprintln!("similaripy-server: error: request {request_id}: {}", self.1);
+    /// Every error sent is counted (`errors_total{code}`, this thread's);
+    /// server errors (a 500, the store's 503) also logged, client errors
+    /// only counted.
+    fn sent(&self, app: &App, request_id: &str) {
+        app.thread_metrics().error(self.0 as usize);
+        if matches!(self.0, Code::Internal | Code::StoreError) {
+            let code = self.0.as_str();
+            log::error(format_args!("request {request_id}: {code}: {}", self.1));
         }
     }
 }
@@ -304,6 +344,11 @@ pub struct App {
     /// as f64 bits, 0 = none).
     reloads: AtomicU64,
     last_reload: AtomicU64,
+    /// The last check that listed the store (Unix seconds as f64 bits, 0 =
+    /// none).
+    last_check: AtomicU64,
+    /// Open connections on `server.addr` (`Slot`s alive).
+    connections: Arc<AtomicUsize>,
     /// Set by `serve` on shutdown: `/ready` answers 503, the views thread
     /// stops.
     draining: AtomicBool,
@@ -332,7 +377,8 @@ impl App {
             .block_size
             .resolve(model.n_active(), cfg.server.threads)
             .map_err(|e| e.to_string())?;
-        let metrics = (0..cfg.server.threads)
+        // One per server thread, then the write address's (`THREAD` there).
+        let metrics = (0..=cfg.server.threads)
             .map(|_| Default::default())
             .collect();
         let store = match cfg.views.path.as_os_str().is_empty() {
@@ -350,7 +396,7 @@ impl App {
             if !cfg.views.write_addr.is_empty() {
                 let stale = secs(cfg.timeouts.view_write);
                 for line in rt.block_on(views::ready_to_write(store, stale))? {
-                    eprintln!("similaripy-server: {line}");
+                    log::warning(line);
                 }
             }
             let threads = cfg.server.threads;
@@ -367,12 +413,16 @@ impl App {
                      writer, with the old limit) or raise views.max_views"
                 ));
             }
-            for line in lines {
+            for (level, line) in lines {
                 if !line.starts_with("view ") {
-                    eprintln!("similaripy-server: {line}");
+                    log::line(level, line);
                 }
             }
         }
+        let checked = match store {
+            Some(_) => now_bits(),
+            None => 0,
+        };
         Ok(Self {
             n_active: model.n_active(),
             state: Mutex::new(Arc::new(Served {
@@ -388,6 +438,8 @@ impl App {
             reader: tokio::sync::Mutex::new(reader),
             reloads: AtomicU64::new(0),
             last_reload: AtomicU64::new(0),
+            last_check: AtomicU64::new(checked),
+            connections: Arc::default(),
             draining: AtomicBool::new(false),
             stop: tokio::sync::watch::channel(false).0,
             token: None,
@@ -459,6 +511,7 @@ impl App {
                 reader.remember(held);
                 return Err(e);
             }
+            self.last_check.store(now_bits(), Relaxed);
         }
         self.install(Served {
             model,
@@ -495,26 +548,26 @@ impl App {
         .await;
         let r = match r {
             Ok(r) => {
-                reader.failed = false;
+                self.last_check.store(now_bits(), Relaxed);
+                if std::mem::replace(&mut reader.failed, false) {
+                    log::info("reload: views.path lists again");
+                }
                 r
             }
             Err(e) => {
                 if !std::mem::replace(&mut reader.failed, true) {
-                    eprintln!("similaripy-server: reload: {e} (keeping every view)");
+                    log::error(format_args!("reload: {e} (keeping every view)"));
                 }
                 return false;
             }
         };
         self.keep_sides(&s, sides);
         if r.changed {
-            let now = SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap_or_default();
-            self.last_reload.store(now.as_secs_f64().to_bits(), Relaxed);
+            self.last_reload.store(now_bits(), Relaxed);
             self.reloads.fetch_add(1, Relaxed);
         }
-        for line in r.lines {
-            eprintln!("similaripy-server: reload: {line}");
+        for (level, line) in r.lines {
+            log::line(level, format_args!("reload: {line}"));
         }
         r.changed
     }
@@ -549,7 +602,7 @@ impl App {
     }
 
     /// The start-up log's view lines (none without views).
-    pub fn describe_views(&self) -> Vec<String> {
+    pub fn describe_views(&self) -> Vec<(log::Level, String)> {
         let s = self.state();
         views::describe(&s.table, &s.sides, s.model.n_items())
     }
@@ -560,17 +613,22 @@ impl App {
         self.block
     }
 
+    /// The calling thread's metrics (a server thread's, or the write
+    /// address's), as `serve` / `serve_writes` set `THREAD`. A router run
+    /// outside them writes thread 0's slot: two writers there can lose counts.
+    fn thread_metrics(&self) -> &metrics::Thread {
+        &self.metrics[THREAD.get()]
+    }
+
     /// One call on this thread: `f` gets its context (`Ctx`), the request's
     /// named `views` (at most `MAX_VIEWS`) resolved once, from one picture
     /// of the table: every query of a batch sees the same views.
     fn with_call<T>(
         &self,
-        m: &metrics::Thread,
         views: &[String],
         f: impl FnOnce(&mut Ctx) -> Result<T, Fail>,
     ) -> Result<T, Fail> {
         if views.len() > MAX_VIEWS {
-            m.bad_request();
             let n = views.len();
             return Err(Fail(
                 Code::TooManyViews,
@@ -596,7 +654,6 @@ impl App {
             // A name not in the folder, or a view that failed to load.
             // A name not in the table: never loaded (its error) or unknown.
             let unknown = |name: &str| {
-                m.bad_request();
                 let e = match state.sides.get(name).and_then(|s| s.error()) {
                     Some(e) => format!("view {name:?} is not loaded: {e}"),
                     None => format!("unknown view {name:?} (GET /v1/views lists them)"),
@@ -659,7 +716,6 @@ impl App {
         let cut = limits.history_cut(n);
         if cut > 0 {
             if limits.history_policy == HistoryPolicy::Reject {
-                m.bad_request();
                 return Err(Fail(
                     Code::HistoryOverMax,
                     format!("{n} history ids > max_history = {}", limits.max_history),
@@ -673,14 +729,12 @@ impl App {
             && cut > 0
             && w.len() != n
         {
-            m.bad_request();
             let e = format!("len(weights) = {} != len(history) = {n}", w.len());
             return Err(Fail(Code::BadWeights, e));
         }
         // Finite only: the worker rejects inf / NaN with its own message
         let huge = |w: &&f32| w.is_finite() && w.abs() > MAX_WEIGHT;
         if let Some(w) = weights.and_then(|w| w.iter().find(huge)) {
-            m.bad_request();
             let e = format!("weight {w:e}: |weight| over {MAX_WEIGHT:e}");
             return Err(Fail(Code::WeightOverMax, e));
         }
@@ -724,30 +778,27 @@ impl App {
     }
 
     /// `q.k` within `limits.max_k`.
-    fn check_k(&self, m: &metrics::Thread, k: usize) -> Result<(), Fail> {
+    fn check_k(&self, k: usize) -> Result<(), Fail> {
         let max_k = self.cfg.limits.max_k;
         if k > max_k {
-            m.bad_request();
             return Err(Fail(Code::KOverMax, format!("k = {k} > max_k = {max_k}")));
         }
         Ok(())
     }
 
     /// A score request's ids within `limits.max_ids` (never cut).
-    fn check_ids(&self, m: &metrics::Thread, n: usize) -> Result<(), Fail> {
+    fn check_ids(&self, n: usize) -> Result<(), Fail> {
         let max = self.cfg.limits.max_ids;
         if n > max {
-            m.bad_request();
             return Err(Fail(Code::IdsOverMax, format!("{n} ids > max_ids = {max}")));
         }
         Ok(())
     }
 
     /// A batch's queries within `limits.max_batch`.
-    fn check_batch(&self, m: &metrics::Thread, n: usize) -> Result<(), Fail> {
+    fn check_batch(&self, n: usize) -> Result<(), Fail> {
         let max = self.cfg.limits.max_batch;
         if n > max {
-            m.bad_request();
             return Err(Fail(
                 Code::BatchOverMax,
                 format!("{n} queries > max_batch = {max}"),
@@ -779,12 +830,12 @@ impl App {
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
-        self.check_k(m, q.k)?;
+        self.check_k(q.k)?;
         // Built before `query` (outside the compute timer, as before score):
         // `query` cuts the same `cut` oldest ids.
         let exclude = self.cut_exclude(q, q.ids.len(), q.exclude);
         let call = recommend_call(q, exclude.as_deref().or(q.exclude));
-        self.with_call(m, views, |c| {
+        self.with_call(views, |c| {
             let state = c.state;
             let mut spent = None;
             let r = self.query(
@@ -825,8 +876,8 @@ impl App {
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
-        self.check_ids(m, items.len())?;
-        self.with_call(m, views, |c| {
+        self.check_ids(items.len())?;
+        self.with_call(views, |c| {
             let state = c.state;
             let call = score_call(items);
             let mut spent = None;
@@ -871,9 +922,9 @@ impl App {
         views: &[String],
         mut each: impl FnMut(&[i64], &[f32], History),
     ) -> Result<Duration, Fail> {
-        self.check_batch(m, queries.len())?;
-        self.check_k(m, q.k)?;
-        self.with_call(m, views, |c| {
+        self.check_batch(queries.len())?;
+        self.check_k(q.k)?;
+        self.with_call(views, |c| {
             let state = c.state;
             let mut spent = None;
             // ponytail: a large shared include is set per query (O(len) each);
@@ -918,12 +969,12 @@ impl App {
         views: &[String],
         mut each: impl FnMut(&[f32], History),
     ) -> Result<Duration, Fail> {
-        self.check_batch(m, queries.len())?;
+        self.check_batch(queries.len())?;
         // Before any query runs, as the single call's (ids, then views)
         for (u, &(_, _, items)) in queries.iter().enumerate() {
-            self.check_ids(m, items.len()).map_err(|f| f.at(u))?;
+            self.check_ids(items.len()).map_err(|f| f.at(u))?;
         }
-        self.with_call(m, views, |c| {
+        self.with_call(views, |c| {
             let state = c.state;
             let mut spent = None;
             let mut all = || -> Result<(), Fail> {
@@ -959,7 +1010,7 @@ impl App {
         body: &[u8],
         request_id: &str,
     ) -> Result<Response, Fail> {
-        let q: Query = parse(m, body)?;
+        let q: Query = parse(body)?;
         let weights = f32s(q.weights);
         let req = Request {
             ids: &q.history,
@@ -995,7 +1046,7 @@ impl App {
         body: &[u8],
         request_id: &str,
     ) -> Result<Response, Fail> {
-        let q: ScoreQuery = parse(m, body)?;
+        let q: ScoreQuery = parse(body)?;
         let weights = f32s(q.weights);
         let w = weights.as_deref();
         self.score(
@@ -1026,7 +1077,7 @@ impl App {
         body: &[u8],
         request_id: &str,
     ) -> Result<Response, Fail> {
-        let mut q: BatchQuery = parse(m, body)?;
+        let mut q: BatchQuery = parse(body)?;
         let weights: Vec<_> = q
             .queries
             .iter_mut()
@@ -1076,7 +1127,7 @@ impl App {
         body: &[u8],
         request_id: &str,
     ) -> Result<Response, Fail> {
-        let mut q: ScoreBatchQuery = parse(m, body)?;
+        let mut q: ScoreBatchQuery = parse(body)?;
         let weights: Vec<_> = q
             .queries
             .iter_mut()
@@ -1409,12 +1460,9 @@ struct ScoreBatchTail<'a> {
     views: &'a [String],
 }
 
-/// A JSON body as `T`, else a counted `bad_json`.
-fn parse<'a, T: Deserialize<'a>>(m: &metrics::Thread, body: &'a [u8]) -> Result<T, Fail> {
-    serde_json::from_slice(body).map_err(|e| {
-        m.bad_request();
-        Fail(Code::BadJson, e.to_string())
-    })
+/// A JSON body as `T`, else `bad_json`.
+fn parse<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Fail> {
+    serde_json::from_slice(body).map_err(|e| Fail(Code::BadJson, e.to_string()))
 }
 
 /// Python's rounding: numpy.float32(a Python float), not serde's direct f32
@@ -1870,10 +1918,9 @@ async fn grpc_deadline(
     match tokio::time::timeout(deadline, next.run(req)).await {
         Ok(r) => r,
         Err(_) => {
-            app.metrics[THREAD.get()].bad_request();
             let id = request_id(sent.as_ref().map(|v| v.as_bytes()));
             let e = "request body not received within timeouts.header_read";
-            let mut s = Fail(Code::BodyTimeout, e.into()).grpc(&id);
+            let mut s = Fail(Code::BodyTimeout, e.into()).grpc(&app, &id);
             let v = id.parse().expect("checked or generated: printable ASCII");
             s.metadata_mut().insert(X_REQUEST_ID, v);
             s.into_http()
@@ -1914,12 +1961,9 @@ async fn post_json(app: &App, req: axum::extract::Request, e: Endpoint) -> Respo
             m.total[e as usize][Proto::Json as usize].record(t.elapsed());
             r
         }
-        Err(f) => {
-            m.bad_request();
-            Err(f)
-        }
+        Err(f) => Err(f),
     };
-    with_request_id(r.unwrap_or_else(|f| f.json(&id)), &id)
+    with_request_id(r.unwrap_or_else(|f| f.json(app, &id)), &id)
 }
 
 /// A JSON endpoint's body: over `limits.max_body_bytes` 413 at once (a
@@ -2071,7 +2115,7 @@ impl Grpc {
                 Ok(r)
             }
             Err(f) => {
-                let mut e = f.grpc(&id);
+                let mut e = f.grpc(&self.0, &id);
                 e.metadata_mut().insert(X_REQUEST_ID, v);
                 Err(e)
             }
@@ -2101,7 +2145,9 @@ async fn views(State(app): State<Arc<App>>) -> Response {
 
 async fn metrics(State(app): State<Arc<App>>) -> String {
     let s = app.state();
+    let codes = Code::ALL.map(Code::as_str);
     let info = metrics::Info {
+        codes: &codes,
         version: env!("CARGO_PKG_VERSION"),
         model: &app.cfg.model.name,
         threads: app.cfg.server.threads,
@@ -2128,6 +2174,9 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
             .collect(),
         view_reloads: app.reloads.load(Relaxed),
         last_view_reload: f64::from_bits(app.last_reload.load(Relaxed)),
+        last_view_check: f64::from_bits(app.last_check.load(Relaxed)),
+        connections: app.connections.load(Relaxed),
+        max_connections: app.cfg.limits.max_connections,
     };
     metrics::render(&app.metrics, &info)
 }
@@ -2255,10 +2304,10 @@ pub fn serve(
                         .await
                         .is_err()
                     {
-                        eprintln!(
-                            "similaripy-server: thread {i}: shutdown_grace over, closing the \
-                             connections still open (of {open})"
-                        );
+                        log::warning(format_args!(
+                            "thread {i}: shutdown_grace over, closing the connections still \
+                             open (of {open})"
+                        ));
                     }
                 });
                 // The runtime's drop closes what is left.
@@ -2288,19 +2337,28 @@ pub fn serve(
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let mut next = 0;
         let open = Arc::new(Semaphore::new(app.cfg.limits.max_connections));
-        let accepted = accept(&listener, &threads, &open, &mut next, shutdown).await;
+        let accepted = accept(
+            &listener,
+            &threads,
+            &open,
+            &app.connections,
+            &mut next,
+            shutdown,
+        )
+        .await;
         app.stop.send_replace(true);
         accepted?;
         app.draining.store(true, Relaxed);
         let drain = secs(app.cfg.timeouts.drain_delay);
-        eprintln!(
-            "similaripy-server: draining: /ready 503, accepting for {drain:?} more, then \
-             up to {grace:?} for open connections"
-        );
+        log::info(format_args!(
+            "draining: /ready 503, accepting for {drain:?} more, then up to {grace:?} for \
+             open connections"
+        ));
         accept(
             &listener,
             &threads,
             &open,
+            &app.connections,
             &mut next,
             tokio::time::sleep(drain),
         )
@@ -2314,7 +2372,7 @@ pub fn serve(
             tokio::task::spawn_blocking(move || handles.into_iter().all(|h| h.join().is_ok()));
         match joined.await {
             Ok(true) => {
-                eprintln!("similaripy-server: stopped");
+                log::info("stopped");
                 Ok(())
             }
             _ => Err(io::Error::other("a server thread panicked at shutdown")),
@@ -2332,7 +2390,7 @@ fn views_thread(app: Arc<App>, every: Duration) {
         .enable_all()
         .build()
     else {
-        eprintln!("similaripy-server: views thread: no runtime: views not checked");
+        log::error("views thread: no runtime: views not checked");
         return;
     };
     let mut stop = app.stop.subscribe();
@@ -2351,14 +2409,27 @@ fn views_thread(app: Arc<App>, every: Duration) {
                 .await
                 .is_err()
             {
-                eprintln!("similaripy-server: views thread: a check panicked");
+                log::error("views thread: a check panicked");
             }
         }
     });
 }
 
 /// A connection for a server thread, with its slot of `limits.max_connections`.
-type Conn = (std::net::TcpStream, OwnedSemaphorePermit);
+type Conn = (std::net::TcpStream, Slot);
+
+/// A connection's slot of `limits.max_connections`, counted in
+/// `connections` while it is open (the acceptor's waiting permit is not).
+struct Slot {
+    _permit: OwnedSemaphorePermit,
+    open: Arc<AtomicUsize>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Relaxed);
+    }
+}
 
 /// Hands `listener`'s connections round-robin to `threads` until `until`
 /// completes; at `limits.max_connections` open (`open`'s permits) it stops
@@ -2370,6 +2441,7 @@ async fn accept(
     listener: &tokio::net::TcpListener,
     threads: &[tokio::sync::mpsc::UnboundedSender<Conn>],
     open: &Arc<Semaphore>,
+    connections: &Arc<AtomicUsize>,
     next: &mut usize,
     until: impl Future<Output = ()>,
 ) -> io::Result<()> {
@@ -2394,7 +2466,12 @@ async fn accept(
         };
         let _ = s.set_nodelay(true);
         let i = *next % threads.len();
-        if threads[i].send((s, permit)).is_err() {
+        connections.fetch_add(1, Relaxed);
+        let slot = Slot {
+            _permit: permit,
+            open: connections.clone(),
+        };
+        if threads[i].send((s, slot)).is_err() {
             return Err(io::Error::other(format!("server thread {i} died")));
         }
         *next += 1;
@@ -2498,6 +2575,19 @@ pub fn set_qos(interactive: bool) {
 #[cfg(test)]
 mod body_tests {
     use super::*;
+
+    #[test]
+    fn error_codes_indexed_in_order() {
+        // `errors_total{code}` indexes by `Code as usize`
+        for (i, c) in Code::ALL.iter().enumerate() {
+            assert_eq!(*c as usize, i, "{c:?}");
+        }
+        let names: std::collections::BTreeSet<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
+        assert_eq!(names.len(), Code::ALL.len());
+        // The last variant is the last of ALL: a code added after it but
+        // not to ALL fails here, not as an index panic on a request.
+        assert_eq!(Code::StoreError as usize + 1, metrics::CODES);
+    }
 
     // The direct writer == serde_json, byte for byte, on edge values and random bit patterns.
     #[test]

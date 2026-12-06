@@ -53,9 +53,15 @@ network, sizing, shutdown, Kubernetes and new models.
 - **Proxies too.** A sidecar or ingress in front keeps a pool of upstream
   connections (e.g. nginx `keepalive 8`): at most that many threads get
   work. Keep the pool at least `server.threads`;
-  `requests_total{thread}` shows the balance.
-- **Logs.** Start-up, shutdown and one stderr line per server error (500 /
-  `INTERNAL`, with the request id); client errors (4xx) are only counted.
+  `queries_total{thread}` shows the balance.
+- **Logs.** On stderr, one line per event: start-up and shutdown, each view
+  change and each view write (with the request id), one line per server
+  error (500 / `INTERNAL` and the writer's 503 `store_error`, with the
+  request id). Problems carry a prefix, `similaripy-server: warning: ...`
+  (served, but look: a view that allows nothing, a writer with no token) or
+  `similaripy-server: error: ...` (something failed: a view not served, a
+  store that doesn't list, a server error): grep or alert on them. Client
+  errors (4xx) are only counted, in `errors_total{code}`.
 
 ### Sizing
 

@@ -296,7 +296,7 @@
     {
       "type": "timeseries",
       "title": "Request latency (handler)",
-      "description": "JSON parsed -> computed -> serialized; gRPC computed -> answer copied. Queue wait, HTTP reads and tonic decode/encode are outside. Red line: the 10 ms budget. Quantiles are interpolated inside buckets (10 us .. 100 ms).",
+      "description": "JSON parsed -> computed -> serialized; gRPC computed -> answer copied. Queue wait, HTTP reads and tonic decode/encode are outside. Red line: the 10 ms budget. Quantiles are interpolated inside buckets (10 us .. 1 s).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -461,8 +461,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Rejected and truncated (share of requests)",
-      "description": "Bad requests over handled requests (edge 400s included); worker errors and truncated histories over requests the worker computed.",
+      "title": "Errors/s by code",
+      "description": "Calls with no answer, per error code (a batch counts once): client codes (400s, 404, 408, 413, 401, 409) by code, server errors (internal 500, store_error 503) on their own line: alert on those.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -475,7 +475,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "reqps",
           "min": 0,
           "custom": {
             "lineWidth": 1,
@@ -483,7 +483,23 @@
             "showPoints": "never"
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {
@@ -501,8 +517,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(similaripy_server_bad_requests_total[$__rate_interval])) / sum(rate(similaripy_server_request_seconds_count[$__rate_interval]))",
-          "legendFormat": "bad requests (edge 400)",
+          "expr": "sum by (code) (rate(similaripy_server_errors_total{code!~\"internal|store_error\"}[$__rate_interval])) > 0",
+          "legendFormat": "{{code}}",
           "refId": "A"
         },
         {
@@ -510,26 +526,17 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(similaripy_server_errors_total[$__rate_interval])) / sum(rate(similaripy_server_requests_total[$__rate_interval]))",
-          "legendFormat": "worker errors (weights)",
+          "expr": "sum(rate(similaripy_server_errors_total{code=~\"internal|store_error\"}[$__rate_interval]))",
+          "legendFormat": "server errors (internal, store_error)",
           "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(similaripy_server_truncated_total[$__rate_interval])) / sum(rate(similaripy_server_requests_total[$__rate_interval]))",
-          "legendFormat": "truncated histories",
-          "refId": "C"
         }
       ],
       "id": 9
     },
     {
       "type": "timeseries",
-      "title": "Unknown history ids (share)",
-      "description": "History ids (after the max_history cut) the model doesn't have: ignored. High = stale model or id mismatch.",
+      "title": "History: unknown ids, truncated (share)",
+      "description": "Unknown: history ids (after the max_history cut) the model doesn't have, ignored; high = stale model or id mismatch. Truncated: queries whose history was cut to max_history.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -571,14 +578,23 @@
           "expr": "1 - rate(similaripy_server_known_ids_total[$__rate_interval]) / rate(similaripy_server_history_ids_total[$__rate_interval])",
           "legendFormat": "unknown ids",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(similaripy_server_truncated_total[$__rate_interval])) / sum(rate(similaripy_server_queries_total[$__rate_interval]))",
+          "legendFormat": "truncated histories",
+          "refId": "B"
         }
       ],
       "id": 10
     },
     {
       "type": "timeseries",
-      "title": "Requests/s per view",
-      "description": "",
+      "title": "Queries/s per view",
+      "description": "Each name in a query's views (a batch: each query).",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -617,26 +633,17 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(similaripy_server_view_requests_total[$__rate_interval])",
+          "expr": "rate(similaripy_server_view_queries_total[$__rate_interval])",
           "legendFormat": "{{view}}",
           "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(similaripy_server_requests_total[$__rate_interval])) - sum(rate(similaripy_server_view_requests_total[$__rate_interval]))",
-          "legendFormat": "whole model",
-          "refId": "B"
         }
       ],
       "id": 11
     },
     {
       "type": "timeseries",
-      "title": "Requests/s per thread (round-robin balance)",
-      "description": "Requests each Worker computed. Even lines = balanced connections.",
+      "title": "Queries/s per thread (round-robin balance)",
+      "description": "Queries each Worker ran (a batch: its queries). Even lines = balanced connections.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -675,7 +682,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(similaripy_server_requests_total[$__rate_interval])",
+          "expr": "rate(similaripy_server_queries_total[$__rate_interval])",
           "legendFormat": "thread {{thread}}",
           "refId": "A"
         }
@@ -782,8 +789,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Seconds since a check changed a view",
-      "description": "time() - view_last_reload_timestamp_seconds per instance (0 = none since start); alert when older than your update period. Plus reload errors per view.",
+      "title": "Seconds since the last views check",
+      "description": "time() - view_last_check_timestamp_seconds per instance: every check that listed the store, changed or not (no line without views.path). Over a few reload_interval (when > 0; 0 = read at start only, the line just climbs) = the store doesn't list. Plus reload errors per view.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -839,7 +846,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - (similaripy_server_view_last_reload_timestamp_seconds > 0)",
+          "expr": "time() - (similaripy_server_view_last_check_timestamp_seconds > 0)",
           "legendFormat": "{{instance}}",
           "refId": "A"
         },
@@ -854,6 +861,113 @@
         }
       ],
       "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Resident memory, per instance",
+      "description": "process_resident_memory_bytes: with mmap it includes the model pages read so far (page cache); size the container memory limit to at least the model directory.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 47,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "process_resident_memory_bytes and on (instance) similaripy_server_info",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "id": 17
+    },
+    {
+      "type": "timeseries",
+      "title": "Open connections, per instance",
+      "description": "At max_connections, new connections wait in the OS backlog (no error anywhere): keep it under the cap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 47,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "similaripy_server_connections",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "similaripy_server_max_connections",
+          "legendFormat": "{{instance}} max",
+          "refId": "B"
+        }
+      ],
+      "id": 18
     }
   ]
 }
