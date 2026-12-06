@@ -248,7 +248,7 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         &mut o,
         "queries_total",
         "counter",
-        "Queries the worker ran, per thread, rejected ones included (a call = 1 query, a batch = its queries; request_seconds_count counts calls).",
+        "Queries that reached the worker, per thread: one it rejects (weights of another length) included, a call rejected before it (bad JSON, k over max) not. A call = 1 query, a batch = its queries; request_seconds_count counts calls.",
     );
     for (i, t) in threads.iter().take(info.threads).enumerate() {
         let v = t.requests.load(Relaxed);

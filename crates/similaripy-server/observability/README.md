@@ -78,20 +78,54 @@ Knobs (env vars or an env file): `MODEL_DIR`, `REQUESTS`, `SERVER_CONFIG`,
 
 ## The dashboard
 
+The **Job** and **Instance** dropdowns at the top filter every panel (default
+All: the instances of the jobs that export `similaripy_server_info`). Panels
+with an instance in the legend show one line per instance; the others
+(requests, errors, latency by endpoint, CPU per query, history) sum the
+instances selected: pick one, or read "p99 handler latency per instance", to
+see whether a single instance is the slow one.
+
+The **health row** at the top answers "is it up, is it failing, do I need to
+scale" in seven tiles, each the worst instance, green / yellow / red. The
+thresholds are defaults: edit them for your deployment (the latency budget,
+`reload_interval`).
+
+| Tile | Green | Yellow | Red | Means |
+|---|---|---|---|---|
+| Instances down | 0 | | >= 1 | `up == 0` for the job: the other tiles only see live instances |
+| Error ratio (all codes) | < 1% | < 5% | >= 5% | calls with no answer over all calls, client errors included (a client's bad `k` after its deploy) |
+| Server errors/s | 0 | | > 0 | `internal` / `store_error`: broken, not overloaded |
+| p99 latency (slowest instance) | < 5 ms | < 10 ms | >= 10 ms | over budget with low CPU = each answer got more expensive (k, history, model) |
+| CPU use (busiest instance) | < 60% | < 80% | >= 80% | the scale signal: add threads (up to the cores), then instances |
+| Connections / cap | < 70% | < 90% | >= 90% | at the cap, new connections wait silently |
+| Views: last check | < 30 s | | >= 30 s | the store stopped listing (set it to ~3x `reload_interval`) |
+
+CPU is the signal to scale on, not latency: under overload a request waits
+before the handler starts, so the handler's p99 stays flat while clients see
+it grow (only a client or load balancer metric shows that wait). 60% leaves
+room for one instance of three failing. More threads share one mapped model;
+each new instance maps it again (memory per instance).
+
+Below the tiles, top to bottom: the instances, traffic and errors, latency,
+cost and saturation, balance, views.
+
 | Panel | Query (simplified) |
 |---|---|
-| Instances | `similaripy_server_info`: version and model per instance (a rolling update shows both models) |
+| Instances | per instance: `similaripy_server_info` (version, model: a rolling update shows both), uptime (`time() - process_start_time_seconds`: a restart or deploy resets it), threads, block size, items, active items, `max_connections` |
 | Requests/s per endpoint and proto | `rate(request_seconds_count)` by endpoint, proto |
-| CPU per request | `rate(process_cpu_seconds_total) / rate(request_seconds_count)` |
-| Request / compute latency | `histogram_quantile(0.5/0.95/0.99, ...)` by endpoint, proto; red line = 10 ms budget |
 | Errors/s by code | `errors_total` by code; server errors (`internal`, `store_error`) on their own red line |
+| Request / compute latency | `histogram_quantile(0.5 / 0.99, ...)` by endpoint, proto; red line = 10 ms budget |
+| p99 handler latency per instance | `histogram_quantile(0.99, ...)` by instance: the slow instance |
+| CPU per query | `rate(process_cpu_seconds_total) / rate(queries_total)`: did a deploy make each answer costlier |
+| CPU use | `rate(process_cpu_seconds_total) / threads` per instance: 100% = every serving thread busy |
+| Resident memory | `process_resident_memory_bytes` per instance (with mmap: the model pages read so far, growing towards the model's size, not a leak) |
+| Open connections | `connections` per instance (the cap is in the Instances table, the share in the health row) |
+| Queries/s per thread | `queries_total` by instance and thread (round-robin balance) |
+| Queries/s per view | `view_queries_total` by instance and view |
 | History: unknown ids, truncated | `1 - rate(known_ids_total) / rate(history_ids_total)`; `truncated_total` over `queries_total` |
-| Queries/s per view | `view_queries_total` by view |
-| Queries/s per thread | `queries_total` by thread (round-robin balance) |
 | Views: items allowed, version | `view_allowed`, `view_version` by instance and view: equal everywhere = a change is live on every instance |
-| Seconds since the last views check | `time() - view_last_check_timestamp_seconds` per instance (no line without `views.path`): climbing past a few `reload_interval` = the store doesn't list; and `view_reload_errors_total` by view |
-| Resident memory | `process_resident_memory_bytes` per instance (with mmap: the model pages read so far) |
-| Open connections | `connections` and `max_connections` per instance |
+| Views: since last check | `time() - view_last_check_timestamp_seconds` per instance (no line without `views.path`): climbing past a few `reload_interval` = the store doesn't list |
+| Views: reload errors | `increase(view_reload_errors_total)` by instance and view (the reason is an `error:` log line) |
 
 Quantiles are interpolated inside the server's buckets (10 us .. 1 s), so
 they are approximate between bucket bounds.

@@ -596,14 +596,16 @@ Running the writer, the views job and the instances: [Deploying](deployment.md#r
 ## Metrics
 
 `GET /metrics`, Prometheus text format, names prefixed with
-`similaripy_server_`:
+`similaripy_server_`. A **call** is one HTTP or gRPC request; a **query** is
+one history answered (one `recommend` or `score`): a batch call of 64
+histories is 1 call and 64 queries.
 
 | Metric | Meaning |
 |--------|---------|
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
 | `threads`, `block_size`, `items`, `active_items`, `max_connections` | Gauges: the setup |
 | `connections` | Open connections on `server.addr`; at `max_connections` new ones wait in the OS backlog, with no error anywhere |
-| `queries_total{thread}` | Queries the worker ran, per thread, rejected ones included: a call is 1 query, a batch its queries (`request_seconds_count` counts calls) |
+| `queries_total{thread}` | Queries that reached the worker, per thread: one it rejects (weights of another length) included, a call rejected before it (bad JSON, `k` over `max_k`, see `errors_total`) not. A call is 1 query, a batch its queries (`request_seconds_count` counts calls) |
 | `errors_total{code}` | Calls with no answer, per [error code](#errors) (a batch counts once; the write address's too): alert on `internal` and `store_error`. Not counted: answers with no code (an unknown route or method on `server.addr`), gRPC messages tonic rejects before the handler (over `max_body_bytes`, not decodable) |
 | `truncated_total` | Queries whose history was cut to `max_history` |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
@@ -618,7 +620,7 @@ Running the writer, the views job and the instances: [Deploying](deployment.md#r
 
 Plus the standard `process_cpu_seconds_total`, `process_start_time_seconds`
 and `process_resident_memory_bytes` (Linux and macOS; it includes the pages
-of a mapped model read so far).
+of a mapped model read so far: it grows towards the model's size, not a leak).
 
 To see them on a dashboard, the repository has a local stack (server,
 Prometheus, Grafana with a ready dashboard, a load generator) that starts

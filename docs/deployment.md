@@ -71,6 +71,8 @@ network, sizing, shutdown, Kubernetes and new models.
   A lower limit isn't an out-of-memory kill but pages dropped and re-read
   from disk (latency spikes). With `model.mmap = false` the model is
   ordinary memory: a limit under the model's size kills the process.
+  With `mmap`, `process_resident_memory_bytes` grows towards the model's
+  size as items are first read: not a leak.
 - **Per thread:** at most 4 bytes x active items (the score accumulator;
   less with column blocks). **Per view:** items / 8 bytes (one bit per
   item).
