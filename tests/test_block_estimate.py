@@ -3,7 +3,7 @@ change with the block size (the block tests check bits across sizes)."""
 
 import sys
 
-from similaripy import _core  # ty: ignore[unresolved-import]
+from similaripy import _core
 from similaripy._s_plus import DEFAULT_BLOCK_SIZE
 
 

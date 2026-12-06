@@ -188,7 +188,7 @@ a deployment):
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `history` | (required) | The user's history, oldest first; ids the model doesn't have are ignored. |
+| `history` | (required) | The user's history. Order doesn't change the scores; a cap (`limits.max_history` with `history_policy = truncate`) keeps the last ids, so put the newest last. Ids the model doesn't have are ignored. |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
 | `k` | `10` | Items to return (at most `limits.max_k`); `null` = the default. |
 | `exclude_history` | `true` | Never return the history's items. |
@@ -385,8 +385,8 @@ the answer. Same in Python's `recommend` (`weights=[1, -1]`) and in
 
 ### History
 
-The history is used oldest → newest, whole by default (as Python). With
-`limits.max_history` set (e.g. 500), at most that many ids:
+Order doesn't change the scores; the history is used whole by default (as
+Python). With `limits.max_history` set (e.g. 500), at most that many ids:
 
 - `truncate` (default): the oldest ids are cut, the last `max_history` kept;
   cut ids are still excluded from the answer when `exclude_history` is on.

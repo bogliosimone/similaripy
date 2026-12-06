@@ -33,7 +33,9 @@ message IdList {
 message RecommendRequest {
   reserved 8;
   reserved "view";
-  // The user's history, oldest -> newest; unknown ids are ignored.
+  // The user's history. Order doesn't change the scores; a cap
+  // (limits.max_history with history_policy = truncate) keeps the last ids,
+  // so put the newest last. Unknown ids are ignored.
   repeated int64 history = 1;
   // One per history id; empty = unweighted (proto3 can't tell empty from absent).
   repeated float weights = 2;

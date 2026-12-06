@@ -434,8 +434,9 @@ class SparseKNN:
         The top `k` items for one history.
 
         Args:
-            history: item ids. Order doesn't matter; a duplicate adds its
-                weight.
+            history: item ids. Order doesn't change the scores; a cap (the
+                server's `limits.max_history`) keeps the last ids, so put the
+                newest last if you use one. A duplicate adds its weight.
             weights: one finite weight per id (None = all 1.0).
             k: results wanted; fewer when fewer items score > 0.
             exclude_history: never recommend a history item.
@@ -669,6 +670,15 @@ class SparseKNN:
             versions to a new directory, or load with `mmap=False`.
         """
         return cls._wrap(_core.ServeModel.load(path, mmap, block_size))
+
+    def __repr__(self) -> str:
+        # recommendable: items with an entry in their column of S (after the
+        # `candidate_ids` trim), the only ones that can be returned; views aside
+        m = self._model
+        return (
+            f"SparseKNN(items={m.n_cols}, recommendable={m.n_active}, nnz={m.nnz}, "
+            f"views={len(m.list_views())}, block_size={m.block_size!r})"
+        )
 
     def __reduce__(self):
         # Same-version pickles only: the model's arrays, re-checked on load

@@ -951,7 +951,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The user's history, oldest first; ids the model doesn't have are ignored."
+            "description": "The user's history. Order doesn't change the scores; a cap (limits.max_history with history_policy = truncate) keeps the last ids, so put the newest last. Ids the model doesn't have are ignored."
           },
           "weights": {
             "type": [
@@ -1399,7 +1399,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The user's history, oldest first; ids the model doesn't have are ignored."
+            "description": "The user's history. Order doesn't change the scores; a cap (limits.max_history with history_policy = truncate) keeps the last ids, so put the newest last. Ids the model doesn't have are ignored."
           },
           "weights": {
             "type": [

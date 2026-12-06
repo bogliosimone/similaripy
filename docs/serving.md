@@ -62,7 +62,7 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 
 | Parameter | Description |
 |-----------|-------------|
-| `history` | Item ids, oldest first: the order only matters when a cap cuts it (e.g. the server's history limit). A duplicate adds its weight; ids the model doesn't have are ignored. In batch: a list with one array per user. |
+| `history` | Item ids. Order doesn't change the scores; a cap (the server's `limits.max_history`) keeps the last ids, so put the newest last if you use one. A duplicate adds its weight; ids the model doesn't have are ignored. In batch: a list with one array per user. |
 | `weights` | One finite weight per history id. In batch: one entry per user (an entry may be `None`). *(default: `None` = all 1.0)* |
 | `k` | Number of items wanted; fewer when fewer items score > 0. *(default: `10`)* |
 | `exclude_history` | Never recommend a history item. *(default: `True`)* |
