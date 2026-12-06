@@ -248,10 +248,23 @@ impl PyModel {
         self.model.n_cols()
     }
 
-    /// Items with similarities (internal; the benchmark harness reports it).
+    /// Items with similarities: those that can be recommended (the
+    /// benchmark harness and the repr report it).
     #[getter]
     fn n_active(&self) -> usize {
         self.model.n_active()
+    }
+
+    /// Entries of S kept in the model.
+    #[getter]
+    fn nnz(&self) -> usize {
+        self.model.parts().pairs.len()
+    }
+
+    /// As given: 'auto', None or an int.
+    #[getter]
+    fn block_size(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        block_size_py(py, self.block_size)
     }
 
     /// A copy of the external id per item; None: the ids are column indices.
