@@ -165,7 +165,7 @@ one connection, so on one server thread). What differs from JSON:
   one (= no item) differ; `exclude` empty = none. Unknown fields are ignored (JSON rejects them).
 - ids are `sfixed64` (a copy to encode; varint cost 7 us more at k 2000), scores packed `float`: f32 bits exact.
 - errors: `INVALID_ARGUMENT` for JSON's 400s (same messages), `INTERNAL` for 500s, `OUT_OF_RANGE` over 1 MB. A
-  message that doesn't decode is `INTERNAL` (tonic's mapping, not JSON's 400) and isn't in `bad_requests_total`.
+  message that doesn't decode is `INTERNAL` (tonic's mapping, not JSON's 400) and isn't in `errors_total`.
 - loadgen's handler column leaves out tonic's decode and encode under `--grpc`: compare formats on CPU per request.
 - one HTTP/2 connection = one server thread for life: a client sends from several channels (grpcio: a channel per
   thread or a pool) and a Kubernetes balancer must be HTTP/2-aware.

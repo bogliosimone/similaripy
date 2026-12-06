@@ -84,12 +84,14 @@ Knobs (env vars or an env file): `MODEL_DIR`, `REQUESTS`, `SERVER_CONFIG`,
 | Requests/s per endpoint and proto | `rate(request_seconds_count)` by endpoint, proto |
 | CPU per request | `rate(process_cpu_seconds_total) / rate(request_seconds_count)` |
 | Request / compute latency | `histogram_quantile(0.5/0.95/0.99, ...)` by endpoint, proto; red line = 10 ms budget |
-| Rejected and truncated | `bad_requests_total`, `errors_total`, `truncated_total` over requests |
-| Unknown history ids | `1 - rate(known_ids_total) / rate(history_ids_total)` |
-| Requests/s per view | `view_requests_total` by view, the rest = whole model |
-| Requests/s per thread | `requests_total` by thread (round-robin balance) |
+| Errors/s by code | `errors_total` by code; server errors (`internal`, `store_error`) on their own red line |
+| History: unknown ids, truncated | `1 - rate(known_ids_total) / rate(history_ids_total)`; `truncated_total` over `queries_total` |
+| Queries/s per view | `view_queries_total` by view |
+| Queries/s per thread | `queries_total` by thread (round-robin balance) |
 | Views: items allowed, version | `view_allowed`, `view_version` by instance and view: equal everywhere = a change is live on every instance |
-| Seconds since a check changed a view | `time() - view_last_reload_timestamp_seconds` per instance (no line while it is 0: none since start), and `view_reload_errors_total` by view |
+| Seconds since the last views check | `time() - view_last_check_timestamp_seconds` per instance (no line without `views.path`): climbing past a few `reload_interval` = the store doesn't list; and `view_reload_errors_total` by view |
+| Resident memory | `process_resident_memory_bytes` per instance (with mmap: the model pages read so far) |
+| Open connections | `connections` and `max_connections` per instance |
 
-Quantiles are interpolated inside the server's buckets (10 us .. 100 ms), so
+Quantiles are interpolated inside the server's buckets (10 us .. 1 s), so
 they are approximate between bucket bounds.

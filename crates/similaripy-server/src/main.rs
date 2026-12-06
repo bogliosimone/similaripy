@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use similaripy_core::serve::Model;
 use similaripy_server::config::{Cli, parse, version};
-use similaripy_server::{App, router, serve, serve_writes, write_router};
+use similaripy_server::{App, log, router, serve, serve_writes, write_router};
 
 const USAGE: &str = "\
 similaripy-server [--config FILE] [--section.key VALUE ...]
@@ -56,7 +56,7 @@ Short forms: --model, --addr, --threads, --block-size, --max-history, --no-mmap.
 fn main() {
     similaripy_server::mark_start();
     if let Err(e) = run() {
-        eprintln!("similaripy-server: {e}");
+        log::error(e);
         std::process::exit(1);
     }
 }
@@ -100,9 +100,9 @@ fn run() -> Result<(), String> {
         .and_then(|m| m["written_by"].as_str().map(String::from))
         .unwrap_or_else(|| "?".into());
     if cfg.model.name == "model" {
-        eprintln!(
-            "similaripy-server: warning: model.name is \"model\" (the directory's name): \
-             set model.name to tell model versions apart in answers"
+        log::warning(
+            "model.name is \"model\" (the directory's name): set model.name to tell model \
+             versions apart in answers",
         );
     }
     let name = cfg.model.name.clone();
@@ -126,28 +126,31 @@ fn run() -> Result<(), String> {
     };
     // The bound address (port 0 = a free one)
     let addr = listener.local_addr().map_or(addr, |a| a.to_string());
-    eprintln!(
-        "similaripy-server: model {name:?} = {} ({items} items, {active} active, written by \
-         {written_by}, loaded in {loaded:.1?}), {threads} threads, block {}, listening on {addr}",
+    log::info(format_args!(
+        "model {name:?} = {} ({items} items, {active} active, written by {written_by}, loaded \
+         in {loaded:.1?}), {threads} threads, block {}, listening on {addr}",
         dir.display(),
         app.block(),
-    );
-    for line in app.describe_views() {
-        eprintln!("similaripy-server: {line}");
+    ));
+    for (level, line) in app.describe_views() {
+        log::line(level, line);
     }
     if let Some(w) = writes {
         let at = w.local_addr().map_or(write_addr, |a| a.to_string());
-        let guard = match has_token {
-            true => "SIMILARIPY_VIEWS_TOKEN required",
-            false => "no SIMILARIPY_VIEWS_TOKEN: anyone who reaches it can change the views",
+        let (level, guard) = match has_token {
+            true => (log::Level::Info, "SIMILARIPY_VIEWS_TOKEN required"),
+            false => (
+                log::Level::Warning,
+                "no SIMILARIPY_VIEWS_TOKEN: anyone who reaches it can change the views",
+            ),
         };
-        eprintln!("similaripy-server: view writes on {at} ({guard})");
+        log::line(level, format_args!("view writes on {at} ({guard})"));
         let (app, r) = (app.clone(), write_router(app.clone()));
         std::thread::Builder::new()
             .name("similaripy-writes".into())
             .spawn(move || {
                 if let Err(e) = serve_writes(w, app, r) {
-                    eprintln!("similaripy-server: writes: {e}: view writes stopped");
+                    log::error(format_args!("writes: {e}: view writes stopped"));
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -163,10 +166,10 @@ async fn shutdown() {
     // One pair of handlers for both signals: none lost in between.
     let mut signals = Signals::new();
     let first = signals.next().await;
-    eprintln!("similaripy-server: {first}: shutting down (again to exit now)");
+    log::info(format_args!("{first}: shutting down (again to exit now)"));
     tokio::spawn(async move {
         let second = signals.next().await;
-        eprintln!("similaripy-server: {second} again: exiting now");
+        log::info(format_args!("{second} again: exiting now"));
         std::process::exit(1);
     });
 }

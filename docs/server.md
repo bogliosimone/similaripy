@@ -318,7 +318,7 @@ The write address (`views.write_addr`, [Writing views](#writing-views)) adds:
 | 409 | `write_busy` | Another write is running (refused before its body is read; the connection closes) |
 | 409 | `views_over_max` | A new name past `views.max_views`, or a name past it at the last check (served by the next check if a `DELETE` freed a slot) |
 | 413 | `body_too_large` | Body over `limits.max_view_body_bytes` (the connection closes) |
-| 503 | `store_error` | The views store failed; nothing changed |
+| 503 | `store_error` | The views store failed; nothing changed (logged with the request id) |
 
 ### gRPC
 
@@ -443,8 +443,8 @@ every one of them, so several rules combine per request without a view for
 each combination. At most 8 names (more: 400 `too_many_views`), by design:
 every view past the second adds a test per candidate, so a combination that
 needs more is cheaper written as one view, or sent as the request's
-`include`. The answer echoes them, and `view_requests_total{view}` counts
-each name a request used.
+`include`. The answer echoes them, and `view_queries_total{view}` counts
+each name a query used.
 
 Ids the model doesn't have are ignored when a view is served, and kept in the
 store (a later model may have them): `GET /v1/views` shows how many ids of
@@ -586,7 +586,8 @@ needs no restart and no new model.
   and `modified` that the writer returned. Compare both, for equality, with
   each instance's `GET /v1/views` or its `view_version{view}` /
   `view_modified_microseconds{view}` gauges; `view_last_reload_timestamp_seconds`
-  is the last check that changed a view.
+  is the last check that changed a view, `view_last_check_timestamp_seconds`
+  the last check at all (a store that stops listing stops it).
 - **A new model** (a restart on the new folder) rebuilds every view over it
   from the store; ids it now has (kept in the store) count from then on.
 
@@ -600,19 +601,20 @@ Running the writer, the views job and the instances: [Deploying](deployment.md#r
 | Metric | Meaning |
 |--------|---------|
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
-| `threads`, `block_size`, `items`, `active_items` | Gauges: the setup |
-| `requests_total{thread}` | Requests computed, per thread (a batch: each query) |
-| `bad_requests_total` | Requests rejected before compute (JSON body: parse, unreadable, 408, 413; `k`, score `ids`, history, views, weights of a cut history) |
-| `errors_total` | Requests the model rejected (weights) |
-| `truncated_total` | Histories cut to `max_history` |
+| `threads`, `block_size`, `items`, `active_items`, `max_connections` | Gauges: the setup |
+| `connections` | Open connections on `server.addr`; at `max_connections` new ones wait in the OS backlog, with no error anywhere |
+| `queries_total{thread}` | Queries the worker ran, per thread, rejected ones included: a call is 1 query, a batch its queries (`request_seconds_count` counts calls) |
+| `errors_total{code}` | Calls with no answer, per [error code](#errors) (a batch counts once; the write address's too): alert on `internal` and `store_error`. Not counted: answers with no code (an unknown route or method on `server.addr`), gRPC messages tonic rejects before the handler (over `max_body_bytes`, not decodable) |
+| `truncated_total` | Queries whose history was cut to `max_history` |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
-| `view_requests_total{view}` | Requests per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
+| `view_queries_total{view}` | Queries per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
 | `view_reloads_total` | Store checks that added, rebuilt or removed a view ([How changes reach the instances](#how-changes-reach-the-instances)) |
 | `view_reload_errors_total{view}` | Changes to a view's file that failed to read (it kept its previous state, or isn't served if it had none) |
-| `view_last_reload_timestamp_seconds` | Unix time of the last check that changed a view, 0 = none since start: alert when it gets older than your update period |
+| `view_last_reload_timestamp_seconds` | Unix time of the last check that changed a view, 0 = none since start |
+| `view_last_check_timestamp_seconds` | Unix time of the last check that listed the store, changed or not (the start read included), 0 = no `views.path`: with `reload_interval > 0`, alert when `time() -` it passes a few `reload_interval` (the store doesn't list) |
 | `view_allowed{view}`, `view_version{view}`, `view_modified_microseconds{view}` | Gauges per served view: the items it lets through, and its state (`version`, `modified` as Unix microseconds: exact, compare it to the writer's) |
-| `compute_seconds{endpoint, proto}` | Histogram: the model's compute, per endpoint (`recommend`, `score`, `recommend_batch`, `score_batch`: a batch's queries' sum) and format (`json`, `grpc`) |
-| `request_seconds{endpoint, proto}` | Histogram: the handler (JSON: parse + compute + serialize) |
+| `compute_seconds{endpoint, proto}` | Histogram (10 µs to 1 s): the model's compute, per endpoint (`recommend`, `score`, `recommend_batch`, `score_batch`: a batch's queries' sum) and format (`json`, `grpc`) |
+| `request_seconds{endpoint, proto}` | Histogram (10 µs to 1 s): the handler (JSON: parse + compute + serialize) |
 
 Plus the standard `process_cpu_seconds_total`, `process_start_time_seconds`
 and `process_resident_memory_bytes` (Linux and macOS; it includes the pages

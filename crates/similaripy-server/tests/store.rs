@@ -26,6 +26,7 @@ use similaripy_core::CsrView;
 use similaripy_core::serve::view_file::ViewFile;
 use similaripy_core::serve::views::{Kind, Modified};
 use similaripy_core::serve::{Layout, Model};
+use similaripy_server::log::Level;
 use similaripy_server::{App, Config, client, router, serve, serve_writes, write_router};
 
 const N: usize = 40;
@@ -65,9 +66,10 @@ fn rt() -> tokio::runtime::Runtime {
 }
 
 /// The view `name`'s start-up / describe line.
-fn line<'a>(lines: &'a [String], name: &str) -> Option<&'a String> {
+fn line<'a>(lines: &'a [(Level, String)], name: &str) -> Option<&'a String> {
     lines
         .iter()
+        .map(|(_, l)| l)
         .find(|l| l.starts_with(&format!("view {name:?}:")))
 }
 
@@ -154,8 +156,11 @@ fn views_follow_the_store() {
         bad.contains("line 1") && bad.contains("not served"),
         "{bad}"
     );
+    // A view not served is an error line, the served ones info.
+    let errors: Vec<_> = lines.iter().filter(|(l, _)| *l == Level::Error).collect();
+    assert!(errors.len() == 1 && errors[0].1 == *bad, "{lines:?}");
     assert_eq!(
-        lines.iter().filter(|l| l.starts_with("view ")).count(),
+        lines.iter().filter(|(_, l)| l.starts_with("view ")).count(),
         3,
         "{lines:?}"
     );
