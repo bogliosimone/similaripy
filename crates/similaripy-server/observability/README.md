@@ -88,7 +88,8 @@ see whether a single instance is the slow one.
 The **health row** at the top answers "is it up, is it failing, do I need to
 scale" in seven tiles, each the worst instance, green / yellow / red. The
 thresholds are defaults: edit them for your deployment (the latency budget,
-`reload_interval`).
+`reload_interval`). The same checks as alert rules (PromQL):
+[Alerts](https://bogliosimone.github.io/similaripy/deployment/#alerts).
 
 | Tile | Green | Yellow | Red | Means |
 |---|---|---|---|---|
