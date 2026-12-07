@@ -61,7 +61,10 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `errors_total{code}`.
 - Logs on stderr, one line per event (start-up, shutdown, view changes,
   view writes, server errors with the request id); problems prefixed
-  `warning:` or `error:`.
+  `warning:` or `error:`. `log.format = json`: one object per line (`ts`,
+  `level`, `msg`). `log.access`: one line per call (request id, endpoint,
+  format, outcome, milliseconds), off by default; `log.access_min_ms` keeps
+  the slow ones only.
 - Named views from the views store, `views.path`: a folder of `NAME.view`
   files or an S3 prefix (`s3://BUCKET/PREFIX`, credentials from the `AWS_*`
   environment: keys, web identity, ECS, instance role; each check one `LIST`
@@ -90,7 +93,8 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   can't mix two model versions.
 - `GET /metrics` (Prometheus: `similaripy_server_info{version, model}`,
   request / compute histograms per endpoint and format (10 µs to 1 s),
-  `queries_total{thread}`, `errors_total{code}`, `connections` and
+  `queries_total{thread}`, `errors_total{code}`, `empty_total` (recommend
+  queries answered with no items), `connections`, `connections_total` and
   `max_connections`, the views'
   gauges and counters (`view_last_check_timestamp_seconds`: the store still
   lists), other counters,

@@ -119,10 +119,10 @@ cost and saturation, balance, views.
 | CPU per query | `rate(process_cpu_seconds_total) / rate(queries_total)`: did a deploy make each answer costlier |
 | CPU use | `rate(process_cpu_seconds_total) / threads` per instance: 100% = every serving thread busy |
 | Resident memory | `process_resident_memory_bytes` per instance (with mmap: the model pages read so far, growing towards the model's size, not a leak) |
-| Open connections | `connections` per instance (the cap is in the Instances table, the share in the health row) |
+| Connections: open, new/s | `connections` per instance and `rate(connections_total)`: new/s near the request rate = a connection per request (the cap is in the Instances table, the share in the health row) |
 | Queries/s per thread | `queries_total` by instance and thread (round-robin balance) |
 | Queries/s per view | `view_queries_total` by instance and view |
-| History: unknown ids, truncated | `1 - rate(known_ids_total) / rate(history_ids_total)`; `truncated_total` over `queries_total` |
+| History: unknown ids, truncated, empty answers | `1 - rate(known_ids_total) / rate(history_ids_total)`; `truncated_total` and `empty_total` over `queries_total` |
 | Views: items allowed, version | `view_allowed`, `view_version` by instance and view: equal everywhere = a change is live on every instance |
 | Views: since last check | `time() - view_last_check_timestamp_seconds` per instance (no line without `views.path`): climbing past a few `reload_interval` = the store doesn't list |
 | Views: reload errors | `increase(view_reload_errors_total)` by instance and view (the reason is an `error:` log line) |

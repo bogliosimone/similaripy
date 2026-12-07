@@ -61,7 +61,19 @@ network, sizing, shutdown, Kubernetes and new models.
   (served, but look: a view that allows nothing, a writer with no token) or
   `similaripy-server: error: ...` (something failed: a view not served, a
   store that doesn't list, a server error): grep or alert on them. Client
-  errors (4xx) are only counted, in `errors_total{code}`.
+  errors (4xx) are only counted, in `errors_total{code}`. For a log
+  pipeline, `log.format = "json"`: one object per line (`ts`, `level`,
+  `msg`), a panic included.
+- **Access log.** Off by default: metrics, the `x-request-id` header and
+  the client's own logs cover a call. `log.access = true` writes one line
+  per call (request id, endpoint, format, `ok` or the error code,
+  milliseconds: JSON from the headers to the answer, body read included, so
+  a slow upload shows; gRPC the handler, tonic's decode and encode outside).
+  Each line is a blocking write on a server thread: every call
+  (`log.access_min_ms = 0`) is for debugging, not steady high load (a slow
+  log reader stalls the server); `log.access_min_ms = 50` keeps only the
+  calls at least that slow (a slow log, cheap at any rate). There is no
+  per-request switch: a client never decides the server's log volume.
 
 ### Sizing
 

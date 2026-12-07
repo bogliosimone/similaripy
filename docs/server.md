@@ -180,6 +180,9 @@ and meaning: copy it and edit.
 | `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([How changes reach the instances](#how-changes-reach-the-instances)). |
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item). More views in the store at start is a start error: delete views on the writer before lowering it. |
 | `views.write_addr` | `""` (not a writer) | The writer's own address: the view writes (JSON; the `SIMILARIPY_VIEWS_TOKEN` bearer token when set). One writer per store; every instance reads it. |
+| `log.format` | `text` | `text` (`similaripy-server: [warning: \| error: ]message`) or `json` (one object per line: `ts`, `level`, `msg`), for a log pipeline ([Deploying: Logs](deployment.md#in-production)). |
+| `log.access` | `false` | One line per call on `server.addr`: request id, endpoint, format, outcome (`ok` or the [error code](#errors)), milliseconds. |
+| `log.access_min_ms` | `0` | With `log.access`: only calls at least this slow (`0` = every call; e.g. `50` = a slow log). |
 
 Relative file paths are relative to the server's working directory.
 
@@ -611,9 +614,11 @@ histories is 1 call and 64 queries.
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
 | `threads`, `block_size`, `items`, `active_items`, `max_connections` | Gauges: the setup |
 | `connections` | Open connections on `server.addr`; at `max_connections` new ones wait in the OS backlog, with no error anywhere |
+| `connections_total` | Connections accepted on `server.addr`: its rate is the churn (a client opening a connection per request pays its setup each time) |
 | `queries_total{thread}` | Queries that reached the worker, per thread: one it rejects (weights of another length) included, a call rejected before it (bad JSON, `k` over `max_k`, see `errors_total`) not. A call is 1 query, a batch its queries (`request_seconds_count` counts calls) |
 | `errors_total{code}` | Calls with no answer, per [error code](#errors) (a batch counts once; the write address's too): alert on `internal` and `store_error`. Not counted: answers with no code (an unknown route or method on `server.addr`), gRPC messages tonic rejects before the handler (over `max_body_bytes`, not decodable) |
 | `truncated_total` | Queries whose history was cut to `max_history` |
+| `empty_total` | Recommend queries answered with no items (an empty history, ids the model doesn't have, a view that allows nothing): a 200 with `"ids": []`, the failure no error shows |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
 | `view_queries_total{view}` | Queries per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
 | `view_reloads_total` | Store checks that added, rebuilt or removed a view ([How changes reach the instances](#how-changes-reach-the-instances)) |

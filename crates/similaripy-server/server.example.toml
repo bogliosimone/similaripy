@@ -77,3 +77,15 @@ max_views = 1024
 # The writer's own address: the view writes (JSON, the SIMILARIPY_VIEWS_TOKEN
 # bearer token when set); "" = not a writer. One writer per store.
 write_addr = ""
+
+[log]
+# "text" (similaripy-server: [warning: | error: ]message) or "json" (one
+# object per line: ts, level, msg; access lines their fields).
+format = "text"
+# One line per call on server.addr: request id, endpoint, format, outcome
+# ("ok" or the error code), milliseconds. Off by default (metrics and the
+# x-request-id header cover a call); a write per logged call when on.
+access = false
+# With access: only calls at least this slow, in milliseconds (0 = every
+# call; e.g. 50 = a slow log).
+access_min_ms = 0.0

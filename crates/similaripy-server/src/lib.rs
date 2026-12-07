@@ -347,8 +347,12 @@ pub struct App {
     /// The last check that listed the store (Unix seconds as f64 bits, 0 =
     /// none).
     last_check: AtomicU64,
-    /// Open connections on `server.addr` (`Slot`s alive).
+    /// Open connections on `server.addr` (`Slot`s alive), and accepted
+    /// since start (the acceptor's alone).
     connections: Arc<AtomicUsize>,
+    accepted: AtomicU64,
+    /// `log.access`: the slowest calls' threshold in seconds, None = off.
+    access_min: Option<f64>,
     /// Set by `serve` on shutdown: `/ready` answers 503, the views thread
     /// stops.
     draining: AtomicBool,
@@ -369,6 +373,7 @@ impl App {
         cfg.model.fill_name();
         cfg.check_timeouts()?;
         cfg.check_limits()?;
+        let cfg_access_min = cfg.log.access.then_some(cfg.log.access_min_ms / 1000.0);
         if !cfg.views.write_addr.is_empty() && cfg.views.path.as_os_str().is_empty() {
             return Err("views.write_addr needs views.path: the store it writes".into());
         }
@@ -440,6 +445,8 @@ impl App {
             last_reload: AtomicU64::new(0),
             last_check: AtomicU64::new(checked),
             connections: Arc::default(),
+            accepted: AtomicU64::new(0),
+            access_min: cfg_access_min,
             draining: AtomicBool::new(false),
             stop: tokio::sync::watch::channel(false).0,
             token: None,
@@ -779,6 +786,23 @@ impl App {
         Ok(history)
     }
 
+    /// `log.access`: the call started at `t` (its outcome `r`), when at
+    /// least `log.access_min_ms` slow. Off: one branch.
+    #[inline]
+    fn access<R>(&self, t: Instant, id: &str, e: Endpoint, p: Proto, r: &Result<R, Fail>) {
+        if let Some(min) = self.access_min {
+            let s = t.elapsed().as_secs_f64();
+            if s >= min {
+                let code = match r {
+                    Ok(_) => "ok",
+                    Err(f) => f.0.as_str(),
+                };
+                let (e, p) = (metrics::ENDPOINTS[e as usize], metrics::PROTOS[p as usize]);
+                log::access(id, e, p, code, s);
+            }
+        }
+    }
+
     /// `q.k` within `limits.max_k`.
     fn check_k(&self, k: usize) -> Result<(), Fail> {
         let max_k = self.cfg.limits.max_k;
@@ -863,6 +887,9 @@ impl App {
                 m.compute[Endpoint::Recommend as usize][p as usize].record(compute);
             }
             let history = r?;
+            if c.ids.is_empty() {
+                m.empty();
+            }
             Ok(encode(&Answer {
                 ids: &c.ids[..],
                 scores: &c.scores[..],
@@ -957,6 +984,9 @@ impl App {
                             &mut spent,
                         )
                         .map_err(|f| f.at(u))?;
+                    if c.ids.is_empty() {
+                        m.empty();
+                    }
                     each(&c.ids[..], &c.scores[..], h);
                 }
                 Ok(())
@@ -1975,6 +2005,7 @@ async fn post_json(app: &App, req: axum::extract::Request, e: Endpoint) -> Respo
         }
         Err(f) => Err(f),
     };
+    app.access(t, &id, e, Proto::Json, &r);
     with_request_id(r.unwrap_or_else(|f| f.json(app, &id)), &id)
 }
 
@@ -2118,6 +2149,7 @@ impl Grpc {
         let id = request_id(r.metadata().get(X_REQUEST_ID).map(|v| v.as_bytes()));
         let r = f(&self.0, m, r.get_ref(), &id);
         m.total[e as usize][Proto::Grpc as usize].record(t.elapsed());
+        self.0.access(t, &id, e, Proto::Grpc, &r);
         let v: tonic::metadata::AsciiMetadataValue =
             id.parse().expect("checked or generated: printable ASCII");
         match r {
@@ -2188,6 +2220,7 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
         last_view_reload: f64::from_bits(app.last_reload.load(Relaxed)),
         last_view_check: f64::from_bits(app.last_check.load(Relaxed)),
         connections: app.connections.load(Relaxed),
+        accepted: app.accepted.load(Relaxed),
         max_connections: app.cfg.limits.max_connections,
     };
     metrics::render(&app.metrics, &info)
@@ -2353,7 +2386,7 @@ pub fn serve(
             &listener,
             &threads,
             &open,
-            &app.connections,
+            (&app.connections, &app.accepted),
             &mut next,
             shutdown,
         )
@@ -2370,7 +2403,7 @@ pub fn serve(
             &listener,
             &threads,
             &open,
-            &app.connections,
+            (&app.connections, &app.accepted),
             &mut next,
             tokio::time::sleep(drain),
         )
@@ -2453,7 +2486,7 @@ async fn accept(
     listener: &tokio::net::TcpListener,
     threads: &[tokio::sync::mpsc::UnboundedSender<Conn>],
     open: &Arc<Semaphore>,
-    connections: &Arc<AtomicUsize>,
+    (connections, accepted): (&Arc<AtomicUsize>, &AtomicU64),
     next: &mut usize,
     until: impl Future<Output = ()>,
 ) -> io::Result<()> {
@@ -2479,6 +2512,7 @@ async fn accept(
         let _ = s.set_nodelay(true);
         let i = *next % threads.len();
         connections.fetch_add(1, Relaxed);
+        accepted.fetch_add(1, Relaxed);
         let slot = Slot {
             _permit: permit,
             open: connections.clone(),

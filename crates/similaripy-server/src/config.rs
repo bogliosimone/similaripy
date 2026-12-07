@@ -21,6 +21,7 @@ pub struct Config {
     pub limits: Limits,
     pub timeouts: Timeouts,
     pub views: Views,
+    pub log: Log,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -126,6 +127,28 @@ pub struct Views {
     /// The writer's own address (the view writes, JSON); "" = not a writer.
     /// One writer per store; every instance reads the store.
     pub write_addr: String,
+}
+
+/// The server's log (stderr).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Log {
+    /// `text` (one `similaripy-server: ...` line per event) or `json` (one
+    /// object per line: `ts`, `level`, `msg`; access lines their fields).
+    pub format: LogFormat,
+    /// One line per call on `server.addr` (`log::access`); off by default.
+    pub access: bool,
+    /// With `access`: only calls at least this slow, in milliseconds (0 =
+    /// every call; > 0 = a slow log).
+    pub access_min_ms: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum LogFormat {
+    #[default]
+    Text,
+    Json,
 }
 
 impl Default for ModelConfig {
@@ -279,6 +302,12 @@ impl Config {
         }
         if self.views.max_views == 0 {
             return Err("views.max_views must be >= 1".into());
+        }
+        let ms = self.log.access_min_ms;
+        if !(0.0..=3_600_000.0).contains(&ms) {
+            return Err(format!(
+                "log.access_min_ms = {ms}: milliseconds, 0 to an hour"
+            ));
         }
         Ok(())
     }
@@ -588,6 +617,11 @@ mod tests {
                 max_views: 12,
                 write_addr: "127.0.0.1:7".into(),
             },
+            log: Log {
+                format: LogFormat::Json,
+                access: true,
+                access_min_ms: 2.5,
+            },
         };
         let keys = [
             ("model.path", "/models/x"),
@@ -614,6 +648,9 @@ mod tests {
             ("views.reload_interval", "2"),
             ("views.max_views", "12"),
             ("views.write_addr", "127.0.0.1:7"),
+            ("log.format", "json"),
+            ("log.access", "true"),
+            ("log.access_min_ms", "2.5"),
         ];
         // Every field of Config is in `keys`: the TOML of `want` has as many.
         assert_eq!(want.to_toml().matches(" = ").count(), keys.len());
@@ -710,6 +747,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("truncate"), "{e}");
+        let e = cfg(&["--model", "/m", "--log.access_min_ms", "-1"], &[]).unwrap_err();
+        assert!(e.contains("log.access_min_ms"), "{e}");
         let e = cfg(&["--model", "/m", "--limits.history_policy", "drop"], &[]).unwrap_err();
         assert!(e.contains("drop"), "{e}");
         // A request's defaults are its own (k 10, sorted true): no [defaults]

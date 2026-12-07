@@ -1237,7 +1237,8 @@
           "server",
           "limits",
           "timeouts",
-          "views"
+          "views",
+          "log"
         ],
         "properties": {
           "model": {
@@ -1381,6 +1382,31 @@
               "write_addr": {
                 "type": "string",
                 "description": "The writer's own address; \"\" = not a writer."
+              }
+            }
+          },
+          "log": {
+            "type": "object",
+            "required": [
+              "format",
+              "access",
+              "access_min_ms"
+            ],
+            "properties": {
+              "format": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "json"
+                ]
+              },
+              "access": {
+                "type": "boolean",
+                "description": "One line per call on server.addr."
+              },
+              "access_min_ms": {
+                "type": "number",
+                "description": "With access: only calls at least this slow (0 = every call)."
               }
             }
           }
