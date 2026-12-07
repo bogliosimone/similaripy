@@ -904,6 +904,88 @@ fn grpc_presence_rules() {
     });
 }
 
+/// A raw gRPC `Recommend` on an h2 connection with this `grpc-timeout`
+/// (tonic's client would time the call out itself): (`grpc-status`,
+/// `x-error-code`, the echoed `x-request-id`), from the headers or the
+/// trailers.
+async fn recommend_with_timeout(
+    s: &mut hyper::client::conn::http2::SendRequest<http_body_util::Full<Bytes>>,
+    addr: SocketAddr,
+    timeout: &str,
+) -> (String, String, String) {
+    use http_body_util::BodyExt;
+    let q = RecommendRequest {
+        history: vec![1000, 1007],
+        ..Default::default()
+    };
+    let msg = prost::Message::encode_to_vec(&q);
+    let mut body = vec![0u8];
+    body.extend((msg.len() as u32).to_be_bytes());
+    body.extend(msg);
+    let req =
+        axum::http::Request::post(format!("http://{addr}/similaripy.v1.Recommender/Recommend"))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .header("grpc-timeout", timeout)
+            .header("x-request-id", "dl-1")
+            .body(http_body_util::Full::new(Bytes::from(body)))
+            .unwrap();
+    let (parts, b) = s.send_request(req).await.unwrap().into_parts();
+    let trailers = b
+        .collect()
+        .await
+        .unwrap()
+        .trailers()
+        .cloned()
+        .unwrap_or_default();
+    let get = |k: &str| {
+        let v = parts.headers.get(k).or(trailers.get(k));
+        v.map_or("", |v| v.to_str().unwrap()).to_string()
+    };
+    (get("grpc-status"), get("x-error-code"), get("x-request-id"))
+}
+
+#[test]
+fn grpc_deadline_passed_is_not_computed() {
+    let addr = start(config(1), false);
+    block_on(async {
+        let io = hyper_util::rt::TokioIo::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        let (mut s, conn) =
+            hyper::client::conn::http2::handshake(hyper_util::rt::TokioExecutor::new(), io)
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        // 1 ns: run out by the time the handler runs, always (4 = DEADLINE_EXCEEDED).
+        // Not pinned here: the deadline counts from the headers read, not the
+        // handler's start (hyper 1.12 `proto/h2/server.rs` calls the service,
+        // `Stamp`, as it accepts a stream; the router's `call` runs at the turn).
+        assert_eq!(
+            recommend_with_timeout(&mut s, addr, "1n").await,
+            ("4".into(), "deadline_exceeded".into(), "dl-1".into())
+        );
+        // A live deadline, and a malformed one (ignored): answered
+        for t in ["10S", "5x"] {
+            assert_eq!(
+                recommend_with_timeout(&mut s, addr, t).await,
+                ("0".into(), "".into(), "dl-1".into()),
+                "{t}"
+            );
+        }
+        let m = get_text(addr, "/metrics").await;
+        assert_eq!(
+            errors_by_code(&m),
+            BTreeMap::from([("deadline_exceeded", 1)])
+        );
+        // The expired call was never computed: 2 computes for 3 calls
+        for want in [
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 2\n",
+            "similaripy_server_request_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 3\n",
+        ] {
+            assert!(m.contains(want), "{want}");
+        }
+    });
+}
+
 #[test]
 fn grpc_errors_are_status_codes() {
     let addr = start(config(1), false);

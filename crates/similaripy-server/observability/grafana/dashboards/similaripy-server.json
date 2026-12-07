@@ -614,7 +614,7 @@
     {
       "type": "timeseries",
       "title": "Errors/s by code",
-      "description": "Calls with no answer, per error code (a batch counts once): client codes (400s, 404, 408, 413, 401, 409) by code, server errors (internal 500, store_error 503) on their own line: alert on those.",
+      "description": "Calls with no answer, per error code (a batch counts once): client codes (400s, 404, 408, 413, 401, 409) by code, deadline_exceeded = gRPC calls queued past their clients' deadlines (overload: scale), server errors (internal 500, store_error 503) on their own line: alert on those.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

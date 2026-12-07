@@ -45,9 +45,12 @@ network, sizing, shutdown, Kubernetes and new models.
   container's memory if untrusted clients can reach it.
 - **Overload.** No global in-flight cap and no load shedding: past
   capacity, requests queue on their connections, and each is still
-  computed, even when its client already gave up (µs to ms each). Scale
-  on CPU before that point (the dashboard's CPU tile: yellow at 60%, red
-  at 80%).
+  computed, even when its client already gave up (µs to ms each). A gRPC
+  call whose deadline ran out while it waited after the server read it is
+  answered `DEADLINE_EXCEEDED`, not computed ([gRPC](server.md#grpc)):
+  less wasted work when clients retry on timeout, not none (the wait in
+  the socket, before the server reads a call, doesn't count). Scale on CPU
+  before that point (the dashboard's CPU tile: yellow at 60%, red at 80%).
 - **Threads.** Each thread answers one request at a time, start to finish
   (a request takes tens of µs to about a ms). A connection stays on one
   thread: send concurrent requests over several connections.
@@ -100,6 +103,7 @@ traffic.
 | Views check stale | `time() - (similaripy_server_view_last_check_timestamp_seconds > 0) > 30` (3 x `views.reload_interval`; only with a views store and `reload_interval > 0`) | ticket |
 | A view not read | `increase(similaripy_server_view_reload_errors_total[10m]) > 0` | ticket |
 | A view that shrank | `similaripy_server_view_allowed < 0.5 * (similaripy_server_view_allowed offset 1h)` | ticket |
+| Calls past their deadline | `sum by (instance) (rate(similaripy_server_errors_total{code="deadline_exceeded"}[5m])) > 0` (gRPC: calls queued past their clients' deadlines; scale) | ticket |
 | Empty answers up | `sum(rate(similaripy_server_empty_total[10m])) / sum(rate(similaripy_server_queries_total[10m]))` above your usual share | ticket |
 
 - **p99 over budget** with low CPU: each answer got more expensive (a
@@ -107,6 +111,8 @@ traffic.
 - **A view not read** keeps serving its last good version; **a view that
   shrank** is served as written: a job that wrote half a list is a
   business problem no error shows.
+- **Calls past their deadline** answer in about a µs: they pull the
+  latency histogram's p99 down while the queue grows. Read them with CPU.
 - **Empty answers** are 200s with no items: unknown ids (a model older
   than the clients' catalog), a view that allows nothing.
 

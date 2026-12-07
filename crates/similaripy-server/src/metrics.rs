@@ -19,7 +19,7 @@ const BUCKETS_US: [u64; 18] = [
 ];
 
 /// The error codes (`Code` in lib.rs): `errors_total{code}`.
-pub const CODES: usize = 21;
+pub const CODES: usize = 22;
 
 /// One writer: a plain load + store, no atomic read-modify-write; a scrape
 /// on another thread sees a recent value.

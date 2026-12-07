@@ -59,6 +59,10 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata; every one counted in
   `errors_total{code}`.
+- gRPC deadlines: a call whose `grpc-timeout` ran out while it waited for
+  its turn is answered `DEADLINE_EXCEEDED` (`deadline_exceeded`), not
+  computed. Up to 64 calls per connection may be cancelled before the server
+  reads them (hyper's 20 closed the connection under overload).
 - Logs on stderr, one line per event (start-up, shutdown, view changes,
   view writes, server errors with the request id); problems prefixed
   `warning:` or `error:`. `log.format = json`: one object per line (`ts`,

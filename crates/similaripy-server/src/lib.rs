@@ -93,6 +93,9 @@ const WARM_SCORE_IDS: usize = 10_000;
 /// The request id's header (HTTP) and metadata key (gRPC).
 const X_REQUEST_ID: &str = "x-request-id";
 
+/// A gRPC call's deadline header (`Stamp`).
+const GRPC_TIMEOUT: HeaderName = HeaderName::from_static("grpc-timeout");
+
 /// gRPC's metadata key for an error's `Code` (JSON: `error.code`).
 const X_ERROR_CODE: &str = "x-error-code";
 
@@ -141,6 +144,9 @@ enum Code {
     WriteBusy,
     /// The views store failed; nothing changed.
     StoreError,
+    /// gRPC: the call's `grpc-timeout` ran out before its turn (not
+    /// computed: its client already gave up).
+    DeadlineExceeded,
 }
 
 impl Code {
@@ -168,6 +174,7 @@ impl Code {
         Code::ViewsOverMax,
         Code::WriteBusy,
         Code::StoreError,
+        Code::DeadlineExceeded,
     ];
 
     fn as_str(self) -> &'static str {
@@ -193,6 +200,7 @@ impl Code {
             Code::ViewsOverMax => "views_over_max",
             Code::WriteBusy => "write_busy",
             Code::StoreError => "store_error",
+            Code::DeadlineExceeded => "deadline_exceeded",
         }
     }
 
@@ -205,6 +213,7 @@ impl Code {
             Code::Unauthorized => StatusCode::UNAUTHORIZED,
             Code::ViewsOverMax | Code::WriteBusy => StatusCode::CONFLICT,
             Code::StoreError => StatusCode::SERVICE_UNAVAILABLE,
+            Code::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
             _ => StatusCode::BAD_REQUEST,
         }
     }
@@ -215,6 +224,7 @@ impl Code {
             // As tonic's own server timeout
             Code::BodyTimeout => tonic::Code::Cancelled,
             Code::Internal => tonic::Code::Internal,
+            Code::DeadlineExceeded => tonic::Code::DeadlineExceeded,
             _ => tonic::Code::InvalidArgument,
         }
     }
@@ -2147,7 +2157,13 @@ impl Grpc {
         let t = Instant::now();
         let m = &self.0.metrics[THREAD.get()];
         let id = request_id(r.metadata().get(X_REQUEST_ID).map(|v| v.as_bytes()));
-        let r = f(&self.0, m, r.get_ref(), &id);
+        let r = match r.extensions().get::<Deadline>() {
+            Some(&Deadline(d)) if t >= d => Err(Fail(
+                Code::DeadlineExceeded,
+                "the call's grpc-timeout ran out before its turn: not computed".into(),
+            )),
+            _ => f(&self.0, m, r.get_ref(), &id),
+        };
         m.total[e as usize][Proto::Grpc as usize].record(t.elapsed());
         self.0.access(t, &id, e, Proto::Grpc, &r);
         let v: tonic::metadata::AsciiMetadataValue =
@@ -2165,6 +2181,61 @@ impl Grpc {
             }
         }
     }
+}
+
+/// A call's deadline: its `grpc-timeout` from the moment hyper read its
+/// headers (`Stamp`). Calls read wait in turn on their connection's thread
+/// (an h2 connection's read together): a call whose client gave up while it
+/// waited is answered `DEADLINE_EXCEEDED`, not computed. The wait in the
+/// socket, before hyper reads a call, isn't seen. JSON handlers ignore it.
+#[derive(Clone, Copy)]
+struct Deadline(Instant);
+
+/// The service hyper calls as it reads a request's headers (the router's
+/// own `call` waits for the request's turn): stamps a `Deadline`.
+#[derive(Clone)]
+struct Stamp<S>(S);
+
+impl<S, B> hyper::service::Service<axum::http::Request<B>> for Stamp<S>
+where
+    S: hyper::service::Service<axum::http::Request<B>>,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = S::Future;
+
+    fn call(&self, mut req: axum::http::Request<B>) -> Self::Future {
+        if let Some(d) = req
+            .headers()
+            .get(&GRPC_TIMEOUT)
+            .and_then(|v| grpc_timeout(v.as_bytes()))
+        {
+            let at = Instant::now().checked_add(d);
+            if let Some(at) = at {
+                req.extensions_mut().insert(Deadline(at));
+            }
+        }
+        self.0.call(req)
+    }
+}
+
+/// gRPC's `grpc-timeout`: 1-8 digits and a unit (H M S m u n); anything
+/// else = no deadline.
+fn grpc_timeout(v: &[u8]) -> Option<Duration> {
+    let (&unit, digits) = v.split_last()?;
+    if digits.is_empty() || digits.len() > 8 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let n: u64 = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    Some(match unit {
+        b'H' => Duration::from_secs(n * 3600),
+        b'M' => Duration::from_secs(n * 60),
+        b'S' => Duration::from_secs(n),
+        b'm' => Duration::from_millis(n),
+        b'u' => Duration::from_micros(n),
+        b'n' => Duration::from_nanos(n),
+        _ => return None,
+    })
 }
 
 /// Readiness: 503 once `serve` is shutting down (the load balancer stops
@@ -2305,7 +2376,11 @@ pub fn serve(
                     .keep_alive_timeout(Duration::from_secs(20))
                     .max_concurrent_streams(H2_MAX_STREAMS)
                     .max_header_list_size(16 << 10)
-                    .max_pending_accept_reset_streams(20)
+                    // A client cancels each call at its deadline: under
+                    // overload all 64 streams can be opened and reset before
+                    // the thread reads them, and hyper's 20 closed the whole
+                    // connection (GOAWAY), live calls included. Still bounded.
+                    .max_pending_accept_reset_streams(H2_MAX_STREAMS as usize)
                     .max_local_error_reset_streams(1024);
                 let graceful = GracefulShutdown::new();
                 rt.block_on(async {
@@ -2317,7 +2392,7 @@ pub fn serve(
                         else {
                             continue;
                         };
-                        let svc = TowerToHyperService::new(router.clone());
+                        let svc = Stamp(TowerToHyperService::new(router.clone()));
                         let decided = Arc::new(AtomicBool::new(false));
                         let io = Preface {
                             s,
@@ -2632,7 +2707,24 @@ mod body_tests {
         assert_eq!(names.len(), Code::ALL.len());
         // The last variant is the last of ALL: a code added after it but
         // not to ALL fails here, not as an index panic on a request.
-        assert_eq!(Code::StoreError as usize + 1, metrics::CODES);
+        assert_eq!(Code::DeadlineExceeded as usize + 1, metrics::CODES);
+    }
+
+    #[test]
+    fn grpc_timeouts() {
+        let d = |s: &str| grpc_timeout(s.as_bytes());
+        assert_eq!(d("1n"), Some(Duration::from_nanos(1)));
+        assert_eq!(d("250m"), Some(Duration::from_millis(250)));
+        assert_eq!(d("99999999H"), Some(Duration::from_secs(99_999_999 * 3600)));
+        assert_eq!(d("3S"), Some(Duration::from_secs(3)));
+        assert_eq!(d("2M"), Some(Duration::from_secs(120)));
+        assert_eq!(d("7u"), Some(Duration::from_micros(7)));
+        // 0 = already run out (as tonic's and grpc-go's parsers)
+        assert_eq!(d("0m"), Some(Duration::ZERO));
+        // tonic's parser takes a sign; the spec doesn't
+        for bad in ["", "m", "5", "5x", "-5m", "+5m", "123456789m", " 5m", "5 m"] {
+            assert_eq!(d(bad), None, "{bad:?}");
+        }
     }
 
     // The direct writer == serde_json, byte for byte, on edge values and random bit patterns.
