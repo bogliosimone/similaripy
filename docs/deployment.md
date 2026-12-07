@@ -42,8 +42,12 @@ network, sizing, shutdown, Kubernetes and new models.
   `limits.max_connections` connections are open at once: with the defaults,
   about 64 GiB in the worst case (`max_connections` x 64 x
   `max_body_bytes`). Lower `max_connections` (or the body limit) to fit the
-  container's memory if untrusted clients can reach it. There is no global
-  in-flight request cap (load shedding) yet: a later version may add one.
+  container's memory if untrusted clients can reach it.
+- **Overload.** No global in-flight cap and no load shedding: past
+  capacity, requests queue on their connections, and each is still
+  computed, even when its client already gave up (µs to ms each). Scale
+  on CPU before that point (the dashboard's CPU tile: yellow at 60%, red
+  at 80%).
 - **Threads.** Each thread answers one request at a time, start to finish
   (a request takes tens of µs to about a ms). A connection stays on one
   thread: send concurrent requests over several connections.
@@ -53,7 +57,12 @@ network, sizing, shutdown, Kubernetes and new models.
 - **Proxies too.** A sidecar or ingress in front keeps a pool of upstream
   connections (e.g. nginx `keepalive 8`): at most that many threads get
   work. Keep the pool at least `server.threads`;
-  `queries_total{thread}` shows the balance.
+  `queries_total{thread}` shows the balance. Keep the proxy's upstream
+  idle timeout below `timeouts.header_read` (30 s, also the server's
+  keep-alive idle close), or raise `header_read` above it: else the proxy
+  reuses a connection the server just closed, and a few calls fail with
+  502 (nginx's upstream `keepalive_timeout` and the AWS ALB idle timeout
+  are both 60 s by default).
 - **Logs.** On stderr, one line per event: start-up and shutdown, each view
   change and each view write (with the request id), one line per server
   error (500 / `INTERNAL` and the writer's 503 `store_error`, with the
@@ -74,6 +83,32 @@ network, sizing, shutdown, Kubernetes and new models.
   log reader stalls the server); `log.access_min_ms = 50` keeps only the
   calls at least that slow (a slow log, cheap at any rate). There is no
   per-request switch: a client never decides the server's log volume.
+
+### Alerts
+
+Alert on metrics, not logs: the `error:` lines and the access log are for
+finding out why, once an alert fired. The thresholds are starting points,
+the same as the dashboard's health row; set them from your own budget and
+traffic.
+
+| Alert | PromQL | Severity |
+|---|---|---|
+| Instance down | `up{job="similaripy-server"} == 0` for 1m | page |
+| Server errors | <code>sum by (instance) (rate(similaripy_server_errors_total{code=~"internal&#124;store_error"}[5m])) > 0</code> | page |
+| p99 over budget | `histogram_quantile(0.99, sum by (le, instance) (rate(similaripy_server_request_seconds_bucket[5m]))) > 0.01` for 10m | page |
+| Connections near the cap | `similaripy_server_connections / on (instance) similaripy_server_max_connections > 0.9` for 5m | ticket |
+| Views check stale | `time() - (similaripy_server_view_last_check_timestamp_seconds > 0) > 30` (3 x `views.reload_interval`; only with a views store and `reload_interval > 0`) | ticket |
+| A view not read | `increase(similaripy_server_view_reload_errors_total[10m]) > 0` | ticket |
+| A view that shrank | `similaripy_server_view_allowed < 0.5 * (similaripy_server_view_allowed offset 1h)` | ticket |
+| Empty answers up | `sum(rate(similaripy_server_empty_total[10m])) / sum(rate(similaripy_server_queries_total[10m]))` above your usual share | ticket |
+
+- **p99 over budget** with low CPU: each answer got more expensive (a
+  larger `k`, longer histories, a new model); with high CPU: scale.
+- **A view not read** keeps serving its last good version; **a view that
+  shrank** is served as written: a job that wrote half a list is a
+  business problem no error shows.
+- **Empty answers** are 200s with no items: unknown ids (a model older
+  than the clients' catalog), a view that allows nothing.
 
 ### Sizing
 

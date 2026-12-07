@@ -180,7 +180,7 @@ and meaning: copy it and edit.
 | `views.reload_interval` | `10` | Seconds between checks of the store (`0` or at least `0.1`): new and changed views are served from the next request on, views gone two checks in a row are removed; `0` = read at start only ([How changes reach the instances](#how-changes-reach-the-instances)). |
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item). More views in the store at start is a start error: delete views on the writer before lowering it. |
 | `views.write_addr` | `""` (not a writer) | The writer's own address: the view writes (JSON; the `SIMILARIPY_VIEWS_TOKEN` bearer token when set). One writer per store; every instance reads it. |
-| `log.format` | `text` | `text` (`similaripy-server: [warning: \| error: ]message`) or `json` (one object per line: `ts`, `level`, `msg`), for a log pipeline ([Deploying: Logs](deployment.md#in-production)). |
+| `log.format` | `text` | `text` (`similaripy-server: message`, problems prefixed `warning:` or `error:`) or `json` (one object per line: `ts`, `level`, `msg`), for a log pipeline ([Deploying: Logs](deployment.md#in-production)). |
 | `log.access` | `false` | One line per call on `server.addr`: request id, endpoint, format, outcome (`ok` or the [error code](#errors)), milliseconds. |
 | `log.access_min_ms` | `0` | With `log.access`: only calls at least this slow (`0` = every call; e.g. `50` = a slow log). |
 
