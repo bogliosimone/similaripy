@@ -1047,8 +1047,8 @@
     },
     {
       "type": "timeseries",
-      "title": "Open connections, per instance",
-      "description": "Open connections on server.addr. At limits.max_connections (in the Instances table) new ones wait in the OS backlog with no error anywhere; the health tile shows the share of the cap.",
+      "title": "Connections: open, and new per second",
+      "description": "Open connections on server.addr, and new ones per second (connections_total). New/s near the request rate = clients opening a connection per request (each pays the setup: use keep-alive or a pool). At limits.max_connections (in the Instances table) new ones wait in the OS backlog with no error anywhere; the health tile shows the share of the cap.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1090,6 +1090,15 @@
           "expr": "similaripy_server_connections{instance=~\"$instance\"}",
           "legendFormat": "{{instance}}",
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(similaripy_server_connections_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} new/s",
+          "refId": "B"
         }
       ],
       "id": 18
@@ -1196,8 +1205,8 @@
     },
     {
       "type": "timeseries",
-      "title": "History: unknown ids, truncated (share)",
-      "description": "Unknown: history ids (after the max_history cut) the model doesn't have, ignored; high = stale model or id mismatch. Truncated: queries whose history was cut to max_history.",
+      "title": "History: unknown ids, truncated, empty answers (share)",
+      "description": "Unknown: history ids (after the max_history cut) the model doesn't have, ignored; high = stale model or id mismatch. Truncated: queries whose history was cut to max_history. Empty answers: recommend queries answered with no items (cold users, all ids unknown, a view that allows nothing), over every query (score included): a 200 nobody alerts on.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1248,6 +1257,15 @@
           "expr": "sum(rate(similaripy_server_truncated_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "truncated histories",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(similaripy_server_empty_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "empty answers",
+          "refId": "C"
         }
       ],
       "id": 10

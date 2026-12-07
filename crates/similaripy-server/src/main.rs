@@ -48,6 +48,9 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --timeouts.shutdown_grace S then seconds for open requests to finish; default 10
                               (a second signal exits at once, code 1)
   --timeouts.view_write S     seconds a view write's body has to arrive (408); default 60
+  --log.format F              text | json (one object per line: ts, level, msg); default text
+  --log.access BOOL           one line per call on server.addr; default false
+  --log.access_min_ms MS      with log.access: only calls at least this slow (0 = every call); default 0
   e.g. SIMILARIPY_LIMITS__MAX_K=500 = --limits.max_k 500 = [limits] max_k = 500
 Short forms: --model, --addr, --threads, --block-size, --max-history, --no-mmap.
   --print-config   print the resolved config (TOML) and exit
@@ -82,7 +85,12 @@ fn run() -> Result<(), String> {
         }
         Cli::Run(cfg) => cfg,
     };
-    eprint!("{}\nconfig:\n{}", version(), cfg.to_toml());
+    log::init(cfg.log.format);
+    if log::json() {
+        log::info(format_args!("{}\nconfig:\n{}", version(), cfg.to_toml()));
+    } else {
+        eprint!("{}\nconfig:\n{}", version(), cfg.to_toml());
+    }
     let addr = cfg.server.addr.clone();
     // Resolved once: each file is opened through `dir`, so a symlink flipped
     // to another version mid-load would mix two models' files.

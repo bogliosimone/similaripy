@@ -459,7 +459,10 @@ fn connections_gauge_counts_open_connections() {
         for c in [&mut a, &mut b] {
             send(c, "/health", None).await.unwrap();
         }
-        assert_eq!(open(get_text(addr, "/metrics").await), 3.0);
+        let m = get_text(addr, "/metrics").await;
+        assert_eq!(open(m.clone()), 3.0);
+        // Accepted so far: the two and the scrape's.
+        assert_eq!(metric(&m, "similaripy_server_connections_total"), Some(3.0));
         drop((a, b));
         // Closed once the server reads their FIN: only the scrape's.
         let t = std::time::Instant::now();
@@ -467,6 +470,26 @@ fn connections_gauge_counts_open_connections() {
             assert!(t.elapsed() < Duration::from_secs(5), "never back to 1");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+    });
+}
+
+/// `empty_total`: recommend queries answered with no items (an empty
+/// history, all ids unknown, a batch's each), not score calls.
+#[test]
+fn empty_answers_are_counted() {
+    let addr = start(config(1), false);
+    block_on(async {
+        let empty = |m: &str| metric(m, "similaripy_server_empty_total").unwrap();
+        assert_eq!(empty(&get_text(addr, "/metrics").await), 0.0);
+        post(addr, r#"{"history": [1000, 1007]}"#).await; // items
+        post(addr, r#"{"history": []}"#).await;
+        post(addr, r#"{"history": [5, 99]}"#).await; // unknown ids only
+        let batch = r#"{"queries": [{"history": []}, {"history": [1000]}]}"#;
+        let (s, _, t) = post_to_with(addr, "/v1/recommend_batch", batch, &[]).await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        let (s, _, t) = post_score(addr, r#"{"history": [], "ids": [1000]}"#).await;
+        assert_eq!(s, StatusCode::OK, "{t}");
+        assert_eq!(empty(&get_text(addr, "/metrics").await), 3.0);
     });
 }
 
@@ -486,7 +509,7 @@ fn metrics_count_served_requests_per_thread() {
             "similaripy_server_queries_total{thread=\"0\"} 1\n",
             "similaripy_server_queries_total{thread=\"1\"} 1\n",
             "similaripy_server_truncated_total 1\n",
-            "similaripy_server_history_ids_total 23\n", // 3 + the last 20
+            "similaripy_server_history_ids_total 23\n", // 3 + the 20 kept
             "similaripy_server_known_ids_total 22\n",   // 99 is unknown
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 2\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 0\n",

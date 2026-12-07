@@ -34,7 +34,7 @@ pub enum Proto {
     Grpc,
 }
 
-const PROTOS: [&str; 2] = ["json", "grpc"];
+pub const PROTOS: [&str; 2] = ["json", "grpc"];
 
 /// The request's endpoint: the `endpoint` label of the request histograms.
 #[derive(Clone, Copy)]
@@ -45,7 +45,7 @@ pub enum Endpoint {
     ScoreBatch,
 }
 
-const ENDPOINTS: [&str; 4] = ["recommend", "score", "recommend_batch", "score_batch"];
+pub const ENDPOINTS: [&str; 4] = ["recommend", "score", "recommend_batch", "score_batch"];
 
 #[derive(Default)]
 pub struct Histogram {
@@ -93,6 +93,8 @@ pub struct Thread {
     known_ids: AtomicU64,
     /// Histories cut to `max_history` ids.
     pub truncated: AtomicU64,
+    /// Recommend queries answered with no items.
+    pub empty: AtomicU64,
     /// The worker's call alone (a batch: its queries' summed), per
     /// `Endpoint` and `Proto`.
     pub compute: [[Histogram; 2]; 4],
@@ -122,6 +124,10 @@ impl Thread {
 
     pub fn truncated(&self) {
         add(&self.truncated, 1);
+    }
+
+    pub fn empty(&self) {
+        add(&self.empty, 1);
     }
 }
 
@@ -165,6 +171,8 @@ pub struct Info<'a> {
     pub last_view_check: f64,
     /// Open connections on `server.addr`, and the cap.
     pub connections: usize,
+    /// Connections accepted on `server.addr` since start.
+    pub accepted: u64,
     pub max_connections: usize,
 }
 
@@ -212,6 +220,10 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         head(&mut o, name, "gauge", help);
         let _ = writeln!(o, "similaripy_server_{name} {v}");
     }
+    let help = "Connections accepted on server.addr: its rate is the churn (clients opening a \
+        connection per request pay its setup each time).";
+    head(&mut o, "connections_total", "counter", help);
+    let _ = writeln!(o, "similaripy_server_connections_total {}", info.accepted);
     let start = START
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -264,11 +276,16 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         let _ = writeln!(o, "similaripy_server_errors_total{{code=\"{code}\"}} {v}");
     }
     type Field = fn(&Thread) -> &AtomicU64;
-    let totals: [(&str, &str, Field); 3] = [
+    let totals: [(&str, &str, Field); 4] = [
         (
             "truncated_total",
             "Queries whose history was cut to max_history ids.",
             |t| &t.truncated,
+        ),
+        (
+            "empty_total",
+            "Recommend queries answered with no items (an empty or all-unknown history, a view that allows nothing): a 200 with no items. Counted per query as computed, like queries_total (a batch that fails later included).",
+            |t| &t.empty,
         ),
         (
             "history_ids_total",
