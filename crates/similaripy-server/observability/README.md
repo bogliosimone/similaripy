@@ -103,7 +103,9 @@ thresholds are defaults: edit them for your deployment (the latency budget,
 
 CPU is the signal to scale on, not latency: under overload a request waits
 before the handler starts, so the handler's p99 stays flat while clients see
-it grow (only a client or load balancer metric shows that wait). 60% leaves
+it grow (only a client or load balancer metric shows that wait; for gRPC,
+`errors_total{code="deadline_exceeded"}` counts calls that waited past
+their clients' deadlines). 60% leaves
 room for one instance of three failing. More threads share one mapped model;
 each new instance maps it again (memory per instance).
 

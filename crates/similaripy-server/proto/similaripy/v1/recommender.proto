@@ -4,7 +4,9 @@
 // and limits. The defaults belong to the request (Python's), never to a
 // deployment.
 // The request id: `x-request-id` metadata in (kept if 1-128 printable ASCII
-// bytes, else generated) and out, and in the answer. Field numbers are never
+// bytes, else generated) and out, and in the answer. A call whose
+// `grpc-timeout` ran out before its turn = DEADLINE_EXCEEDED (x-error-code
+// deadline_exceeded), not computed. Field numbers are never
 // reused: a removed field's number and name are reserved.
 syntax = "proto3";
 

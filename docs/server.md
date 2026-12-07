@@ -307,6 +307,9 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 | 413 | `body_too_large` | Body over `limits.max_body_bytes` (a declared `Content-Length` over it: at once) |
 | 500 | `internal` | A server error (also logged to stderr with the request id) |
 
+gRPC adds `deadline_exceeded` (`DEADLINE_EXCEEDED`: the call's deadline ran
+out before its turn, [Deadlines](#grpc)).
+
 The write address (`views.write_addr`, [Writing views](#writing-views)) adds:
 
 | Status | `code` | When |
@@ -347,12 +350,19 @@ Differences from JSON (protobuf's rules):
 - Unknown fields are ignored, not rejected.
 - Errors are status codes: `INVALID_ARGUMENT` (JSON's 400), `OUT_OF_RANGE`
   (a message over `limits.max_body_bytes`), `CANCELLED` (JSON's 408: the
-  message didn't arrive within `timeouts.header_read`), `INTERNAL` (a server
-  error or a malformed message). Messages are cut to 256 bytes (JSON too). The metadata carries `x-request-id` and, for the
+  message didn't arrive within `timeouts.header_read`),
+  `DEADLINE_EXCEEDED` (below), `INTERNAL` (a server error or a malformed
+  message). Messages are cut to 256 bytes (JSON too). The metadata carries `x-request-id` and, for the
   server's own errors, `x-error-code` with JSON's `code` (e.g.
   `k_over_max`). An oversized or malformed message is rejected by the gRPC
   library before the server sees it: no `x-error-code`, no
   `x-request-id`.
+- Deadlines: a call's `grpc-timeout` (a client's deadline, e.g. Python
+  grpcio's `timeout=`) counts from when the server reads the call. Calls the
+  server has read wait in turn on their connection's thread: one whose
+  deadline ran out while it waited is answered `DEADLINE_EXCEEDED`
+  (`deadline_exceeded`) without being computed, as its client already gave
+  up. A call that started computing always finishes. JSON has no deadline.
 
 ### Other endpoints
 
