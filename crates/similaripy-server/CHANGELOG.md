@@ -57,8 +57,11 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   included), `code` a fixed string (`bad_json`, `k_over_max`,
   `ids_over_max`, `batch_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`,
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
-  same `code` in the `x-error-code` metadata. One stderr line per server
-  error.
+  same `code` in the `x-error-code` metadata; every one counted in
+  `errors_total{code}`.
+- Logs on stderr, one line per event (start-up, shutdown, view changes,
+  view writes, server errors with the request id); problems prefixed
+  `warning:` or `error:`.
 - Named views from the views store, `views.path`: a folder of `NAME.view`
   files or an S3 prefix (`s3://BUCKET/PREFIX`, credentials from the `AWS_*`
   environment: keys, web identity, ECS, instance role; each check one `LIST`
@@ -86,7 +89,11 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - `model.path` is resolved once at start: a symlink flipped during the load
   can't mix two model versions.
 - `GET /metrics` (Prometheus: `similaripy_server_info{version, model}`,
-  request / compute histograms per endpoint and format, counters,
+  request / compute histograms per endpoint and format (10 µs to 1 s),
+  `queries_total{thread}`, `errors_total{code}`, `connections` and
+  `max_connections`, the views'
+  gauges and counters (`view_last_check_timestamp_seconds`: the store still
+  lists), other counters,
   `process_start_time_seconds`,
   `process_resident_memory_bytes`), `GET /health` (liveness), `GET /ready`
   (readiness: 503 while draining).

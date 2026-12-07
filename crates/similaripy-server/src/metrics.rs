@@ -10,10 +10,16 @@ use std::time::{Duration, SystemTime};
 use similaripy_core::serve::Stats;
 
 /// Bucket upper bounds in µs: dense around a 10 ms budget, so the
-/// share under budget reads straight off `le="0.01"`.
-const BUCKETS_US: [u64; 15] = [
+/// share under budget reads straight off `le="0.01"`; up to 1 s for
+/// batches (64 queries at ~1.3 ms) and large-k answers. A request stops
+/// at its bucket: the slow ones add no compares to the fast.
+const BUCKETS_US: [u64; 18] = [
     10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 7_500, 10_000, 15_000, 25_000, 50_000, 100_000,
+    250_000, 500_000, 1_000_000,
 ];
+
+/// The error codes (`Code` in lib.rs): `errors_total{code}`.
+pub const CODES: usize = 21;
 
 /// One writer: a plain load + store, no atomic read-modify-write; a scrape
 /// on another thread sees a recent value.
@@ -80,16 +86,12 @@ impl Counter {
 #[repr(align(128))]
 #[derive(Default)]
 pub struct Thread {
-    /// The worker's `Stats` since warm-up (requests, invalid weights,
-    /// history ids after the cap, of which the model has).
+    /// The worker's `Stats` since warm-up (queries, history ids after the
+    /// cap, of which the model has).
     requests: AtomicU64,
-    errors: AtomicU64,
     ids: AtomicU64,
     known_ids: AtomicU64,
-    /// Rejected at the edge, never reached the worker (the causes: the
-    /// `bad_requests_total` HELP in `render`).
-    pub bad_requests: AtomicU64,
-    /// Histories cut to their last `max_history` ids.
+    /// Histories cut to `max_history` ids.
     pub truncated: AtomicU64,
     /// The worker's call alone (a batch: its queries' summed), per
     /// `Endpoint` and `Proto`.
@@ -98,18 +100,24 @@ pub struct Thread {
     /// gRPC message decoded → answer copied (tonic's decode and encode are
     /// outside). Queue wait and HTTP reads are not in it.
     pub total: [[Histogram; 2]; 4],
+    /// Calls with no answer, per `Code` (counted where the error is sent);
+    /// last: the served path's fields stay together.
+    errors: [AtomicU64; CODES],
 }
 
 impl Thread {
     pub fn set_stats(&self, s: Stats) {
         self.requests.store(s.requests, Relaxed);
-        self.errors.store(s.errors, Relaxed);
         self.ids.store(s.ids, Relaxed);
         self.known_ids.store(s.known_ids, Relaxed);
     }
 
-    pub fn bad_request(&self) {
-        add(&self.bad_requests, 1);
+    /// A call with no answer: its code's index (`Code as usize`).
+    pub fn error(&self, code: usize) {
+        // ponytail: a code missing from Code::ALL loses its count, never panics
+        if let Some(a) = self.errors.get(code) {
+            add(a, 1);
+        }
     }
 
     pub fn truncated(&self) {
@@ -138,6 +146,8 @@ pub struct ViewLine {
 
 /// Fixed facts about the server, as gauges, and the requests per view.
 pub struct Info<'a> {
+    /// The error codes' strings, by index.
+    pub codes: &'a [&'a str; CODES],
     pub version: &'a str,
     /// `model.name`: any string (escaped in the label).
     pub model: &'a str,
@@ -151,10 +161,16 @@ pub struct Info<'a> {
     /// (Unix seconds, 0 = none).
     pub view_reloads: u64,
     pub last_view_reload: f64,
+    /// The last check that listed the store (Unix seconds, 0 = none).
+    pub last_view_check: f64,
+    /// Open connections on `server.addr`, and the cap.
+    pub connections: usize,
+    pub max_connections: usize,
 }
 
-/// Prometheus text exposition of every thread's metrics, summed (requests
-/// also per thread: the round-robin's balance).
+/// Prometheus text exposition of every thread's metrics, summed (queries
+/// also per server thread: the round-robin's balance). `threads`: the
+/// server threads', then the write address's (errors only).
 pub fn render(threads: &[Thread], info: &Info) -> String {
     let mut o = String::new();
     head(
@@ -180,6 +196,16 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
             "active_items",
             "Items with a column (can be recommended).",
             info.active_items,
+        ),
+        (
+            "connections",
+            "Open connections on server.addr (at max_connections, new ones wait in the OS backlog).",
+            info.connections,
+        ),
+        (
+            "max_connections",
+            "limits.max_connections.",
+            info.max_connections,
         ),
     ];
     for (name, help, v) in gauges {
@@ -220,29 +246,28 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
     }
     head(
         &mut o,
-        "requests_total",
+        "queries_total",
         "counter",
-        "Requests computed by the worker, per thread.",
+        "Queries that reached the worker, per thread: one it rejects (weights of another length) included, a call rejected before it (bad JSON, k over max) not. A call = 1 query, a batch = its queries; request_seconds_count counts calls.",
     );
-    for (i, t) in threads.iter().enumerate() {
+    for (i, t) in threads.iter().take(info.threads).enumerate() {
         let v = t.requests.load(Relaxed);
-        let _ = writeln!(o, "similaripy_server_requests_total{{thread=\"{i}\"}} {v}");
+        let _ = writeln!(o, "similaripy_server_queries_total{{thread=\"{i}\"}} {v}");
+    }
+    let help = "Calls with no answer, per error code (JSON error.code, gRPC x-error-code; a batch \
+        counts once; the write address's too). Not counted: answers with no code (an unknown route or \
+        method on server.addr), gRPC messages tonic rejects before the handler (over max_body_bytes, \
+        not decodable).";
+    head(&mut o, "errors_total", "counter", help);
+    for (c, code) in info.codes.iter().enumerate() {
+        let v: u64 = threads.iter().map(|t| t.errors[c].load(Relaxed)).sum();
+        let _ = writeln!(o, "similaripy_server_errors_total{{code=\"{code}\"}} {v}");
     }
     type Field = fn(&Thread) -> &AtomicU64;
-    let totals: [(&str, &str, Field); 5] = [
-        (
-            "errors_total",
-            "Requests the worker rejected (weights).",
-            |t| &t.errors,
-        ),
-        (
-            "bad_requests_total",
-            "Requests rejected at the edge (JSON body: parse, read, 408, 413; k, ids, history, views; not gRPC decode errors).",
-            |t| &t.bad_requests,
-        ),
+    let totals: [(&str, &str, Field); 3] = [
         (
             "truncated_total",
-            "Histories cut to their last max_history ids.",
+            "Queries whose history was cut to max_history ids.",
             |t| &t.truncated,
         ),
         (
@@ -263,14 +288,14 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
     }
     head(
         &mut o,
-        "view_requests_total",
+        "view_queries_total",
         "counter",
-        "Requests per named view: each name in a request's `views`.",
+        "Queries per named view: each name in a query's `views` (a batch: each query).",
     );
     for v in &info.views {
         let _ = writeln!(
             o,
-            "similaripy_server_view_requests_total{{view=\"{}\"}} {}",
+            "similaripy_server_view_queries_total{{view=\"{}\"}} {}",
             v.name, v.requests
         );
     }
@@ -325,6 +350,14 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         o,
         "similaripy_server_view_last_reload_timestamp_seconds {}",
         info.last_view_reload
+    );
+    let help = "Unix time of the last views store check that listed the store, changed or not \
+        (the start read included), 0 = no views.path.";
+    head(&mut o, "view_last_check_timestamp_seconds", "gauge", help);
+    let _ = writeln!(
+        o,
+        "similaripy_server_view_last_check_timestamp_seconds {}",
+        info.last_view_check
     );
     let help = "Worker time (recommend or score; a batch: its queries' sum), per endpoint and \
         request format.";

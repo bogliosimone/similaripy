@@ -25,6 +25,7 @@ use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
 use similaripy_core::serve::view_file::{ViewFile, valid_name};
 use similaripy_core::serve::views::{Kind, Record, View, ViewTable};
 
+use crate::log::{self, Level};
 use crate::metrics::Counter;
 use crate::{Code, Fail};
 
@@ -176,7 +177,7 @@ impl Reader {
 /// failure alone is not one), the log lines (each change once).
 pub struct Checked {
     pub changed: bool,
-    pub lines: Vec<String>,
+    pub lines: Vec<(Level, String)>,
 }
 
 /// One check of `store` into `table`; `sides` gets the names listed (and
@@ -210,8 +211,9 @@ pub async fn check(
         };
         if !valid_name(name) {
             if !r.bad.contains(file) {
-                out.lines.push(format!(
-                    "{file}: not a view name (1-64 of a-z 0-9 _ -): skipped"
+                out.lines.push((
+                    Level::Warning,
+                    format!("{file}: not a view name (1-64 of a-z 0-9 _ -): skipped"),
                 ));
             }
             bad.insert(file.to_string());
@@ -240,8 +242,9 @@ pub async fn check(
         }
         r.held.remove(name);
         if side.fail(format!("past views.max_views = {max}: not served")) {
-            out.lines.push(format!(
-                "view {name:?}: past views.max_views = {max}: skipped"
+            out.lines.push((
+                Level::Error,
+                format!("view {name:?}: past views.max_views = {max}: skipped"),
             ));
         }
     }
@@ -315,19 +318,18 @@ pub async fn check(
                 r.held.insert(name.clone(), (meta.size, head, false));
                 out.changed = true;
                 let items = table.load().get(name).map_or(0, |v| v.model().n_items());
-                let warn = if rec.allowed == 0 {
-                    " (warning: every answer will be empty)"
-                } else {
-                    ""
+                let (level, warn) = match rec.allowed {
+                    0 => (Level::Warning, " (every answer will be empty)"),
+                    _ => (Level::Info, ""),
                 };
-                out.lines.push(format!(
+                out.lines.push((level, format!(
                     "view {name:?}: {} version {} ({}), {} of its ids known, allows {} of {items} items{warn}",
                     rec.kind.as_str(),
                     rec.version,
                     rec.modified,
                     rec.known,
                     rec.allowed,
-                ));
+                )));
             }
             Err(e) => {
                 // Held: counted and logged once until the file changes.
@@ -358,20 +360,22 @@ pub async fn check(
         sides.remove(&name);
         r.held.remove(&name);
         out.changed = true;
-        out.lines
-            .push(format!("view {name:?}: its file is gone: removed"));
+        out.lines.push((
+            Level::Info,
+            format!("view {name:?}: its file is gone: removed"),
+        ));
     }
     r.missing = missing;
     Ok(out)
 }
 
 /// A failed read's log line: the view keeps what it served, or isn't served.
-fn failed(name: &str, e: &str, table: &ViewTable) -> String {
+fn failed(name: &str, e: &str, table: &ViewTable) -> (Level, String) {
     let then = match table.load().get(name) {
         Some(_) => "serving the previous state",
         None => "not served",
     };
-    format!("view {name:?}: {e} ({then})")
+    (Level::Error, format!("view {name:?}: {e} ({then})"))
 }
 
 /// `f`, once more after an error other than `NotFound` (covers a file
@@ -427,31 +431,46 @@ pub fn entries(table: &ViewTable, sides: &Sides) -> Vec<Entry> {
 }
 
 /// The start-up log's lines: one per view, then the memory they hold.
-pub fn describe(table: &ViewTable, sides: &Sides, items: usize) -> Vec<String> {
+pub fn describe(table: &ViewTable, sides: &Sides, items: usize) -> Vec<(Level, String)> {
     let entries = entries(table, sides);
-    let mut lines: Vec<String> = entries
+    let mut lines: Vec<(Level, String)> = entries
         .iter()
         .map(|e| match (&e.error, e.allowed) {
-            (Some(err), None) => format!("view {:?}: {err} (not served)", e.name),
-            (Some(err), Some(_)) => {
-                format!("view {:?}: {err} (serving the previous state)", e.name)
-            }
-            (None, a) => format!(
-                "view {:?}: {} version {} ({}), allows {} of {items} items",
-                e.name,
-                e.kind.unwrap_or_default(),
-                e.version.unwrap_or_default(),
-                e.modified.as_deref().unwrap_or_default(),
-                a.unwrap_or_default(),
+            (Some(err), None) => (
+                Level::Error,
+                format!("view {:?}: {err} (not served)", e.name),
             ),
+            (Some(err), Some(_)) => (
+                Level::Error,
+                format!("view {:?}: {err} (serving the previous state)", e.name),
+            ),
+            (None, a) => {
+                // As a check's line: a view that lets nothing through
+                let (level, warn) = match a {
+                    Some(0) => (Level::Warning, " (every answer will be empty)"),
+                    _ => (Level::Info, ""),
+                };
+                let line = format!(
+                    "view {:?}: {} version {} ({}), allows {} of {items} items{warn}",
+                    e.name,
+                    e.kind.unwrap_or_default(),
+                    e.version.unwrap_or_default(),
+                    e.modified.as_deref().unwrap_or_default(),
+                    a.unwrap_or_default(),
+                );
+                (level, line)
+            }
         })
         .collect();
     let loaded = entries.iter().filter(|e| e.allowed.is_some()).count();
     if loaded > 0 {
         let each = items.div_ceil(64) * 8;
-        lines.push(format!(
-            "views: {loaded} x {each} B = {} KiB",
-            (loaded * each).div_ceil(1024)
+        lines.push((
+            Level::Info,
+            format!(
+                "views: {loaded} x {each} B = {} KiB",
+                (loaded * each).div_ceil(1024)
+            ),
         ));
     }
     lines
@@ -727,7 +746,9 @@ pub async fn delete_view(
     if let Some(dir) = &store.dir
         && let Err(e) = sync_dir(dir)
     {
-        eprintln!("similaripy-server: view {name:?}: deleted, folder sync failed: {e}");
+        log::warning(format_args!(
+            "view {name:?}: deleted, folder sync failed: {e}"
+        ));
     }
     let _ = table.delete(name);
     sides.remove(name);

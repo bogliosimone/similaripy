@@ -14,63 +14,160 @@
   },
   "panels": [
     {
-      "id": 13,
-      "type": "table",
-      "title": "Instances: version and model served",
+      "type": "stat",
+      "title": "Instances down",
+      "description": "Instances of the job(s) selected that Prometheus fails to scrape (up == 0). Every other tile takes the worst of the instances it can see: a dead one drops out and they stay green, this one turns red. The Job list comes from instances seen in the time range: a job whose every instance has been gone longer than that drops out of it (the up == 0 alert catches that).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 24,
+        "w": 4,
         "h": 4
       },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "similaripy_server_info",
-          "format": "table",
-          "instant": true,
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
           }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "count(up{job=~\"$job\"} == 0) or vector(0)",
+          "refId": "A"
         }
       ],
-      "transformations": [
+      "id": 26
+    },
+    {
+      "type": "stat",
+      "title": "Error ratio (all codes)",
+      "description": "Calls with no answer over all calls, every error code (client 4xx included): a client sending a bad k after its deploy shows here, not in Server errors. Yellow 1%, red 5%; Errors/s by code says which. Calls are the handled ones plus those failed while reading the body (never timed); errors on the views writer count too.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.01
+              },
+              {
+                "color": "red",
+                "value": 0.05
+              }
+            ]
+          },
+          "noValue": "no traffic"
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
         {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "Time": true,
-              "Value": true,
-              "__name__": true,
-              "job": true
-            },
-            "renameByName": {}
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(similaripy_server_errors_total{instance=~\"$instance\"}[$__rate_interval])) / (sum(rate(similaripy_server_request_seconds_count{instance=~\"$instance\"}[$__rate_interval])) + sum(rate(similaripy_server_errors_total{instance=~\"$instance\",code=~\"body_timeout|body_too_large\"}[$__rate_interval])))",
+          "refId": "A"
+        }
+      ],
+      "id": 27
+    },
+    {
+      "type": "stat",
+      "title": "Server errors/s",
+      "description": "internal + store_error: something is broken, not overloaded (the log has an error: line with the request id). Red on any.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.001
+              }
+            ]
           }
-        }
-      ],
-      "description": "similaripy_server_info{version, model}: during a rolling update, which pod serves which model.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      }
-    },
-    {
-      "type": "stat",
-      "title": "Threads",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 4,
-        "w": 6,
-        "h": 3
+        },
+        "overrides": []
       },
       "options": {
-        "colorMode": "none",
-        "graphMode": "none",
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -83,29 +180,55 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "similaripy_server_threads",
-          "refId": "A",
-          "instant": true
+          "expr": "sum(rate(similaripy_server_errors_total{instance=~\"$instance\",code=~\"internal|store_error\"}[$__rate_interval])) or vector(0)",
+          "refId": "A"
         }
       ],
-      "id": 1
+      "id": 23
     },
     {
       "type": "stat",
-      "title": "Block size (0 = one block)",
+      "title": "p99 latency (slowest)",
+      "description": "p99 of the handler on the slowest instance vs the 10 ms budget (the latency panels' red line; edit both for yours). Green < half the budget, yellow < budget, red over. High with low CPU = each answer got more expensive (k, history length, model), not more traffic.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 6,
-        "y": 4,
-        "w": 6,
-        "h": 3
+        "x": 11,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.005
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          },
+          "noValue": "no traffic"
+        },
+        "overrides": []
       },
       "options": {
-        "colorMode": "none",
-        "graphMode": "none",
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -118,29 +241,54 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "similaripy_server_block_size",
-          "refId": "A",
-          "instant": true
+          "expr": "max(histogram_quantile(0.99, sum by (le, instance) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))))",
+          "refId": "A"
         }
       ],
-      "id": 2
+      "id": 22
     },
     {
       "type": "stat",
-      "title": "Items",
+      "title": "CPU use (busiest)",
+      "description": "The scale signal: CPU over serving threads on the busiest instance. Green < 60% (room for one instance failing), yellow < 80%, red: queueing grows fast, add threads (up to the cores) or instances. Clients wait before the handler, so handler latency stays flat while this climbs.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
-        "x": 12,
-        "y": 4,
-        "w": 6,
-        "h": 3
+        "x": 15,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.6
+              },
+              {
+                "color": "red",
+                "value": 0.8
+              }
+            ]
+          }
+        },
+        "overrides": []
       },
       "options": {
-        "colorMode": "none",
-        "graphMode": "none",
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -153,29 +301,54 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "similaripy_server_items",
-          "refId": "A",
-          "instant": true
+          "expr": "max(rate(process_cpu_seconds_total{instance=~\"$instance\"}[$__rate_interval]) / on (instance) similaripy_server_threads{instance=~\"$instance\"})",
+          "refId": "A"
         }
       ],
-      "id": 3
+      "id": 21
     },
     {
       "type": "stat",
-      "title": "Active items",
+      "title": "Connections / cap",
+      "description": "Open connections over limits.max_connections on the fullest instance. At the cap new connections wait in the OS backlog, with no error anywhere. Yellow 70%, red 90%.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 18,
-        "y": 4,
-        "w": 6,
-        "h": 3
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.7
+              },
+              {
+                "color": "red",
+                "value": 0.9
+              }
+            ]
+          }
+        },
+        "overrides": []
       },
       "options": {
-        "colorMode": "none",
-        "graphMode": "none",
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
         "reduceOptions": {
           "calcs": [
             "lastNotNull"
@@ -188,12 +361,206 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "similaripy_server_active_items",
+          "expr": "max(similaripy_server_connections{instance=~\"$instance\"} / on (instance) similaripy_server_max_connections{instance=~\"$instance\"})",
+          "refId": "A"
+        }
+      ],
+      "id": 24
+    },
+    {
+      "type": "stat",
+      "title": "Views: last check",
+      "description": "Seconds since the stalest instance listed the views store. Red past 30 s: set it to ~3x your views.reload_interval. No views.path: no data; reload_interval 0 (start read only): it climbs, ignore it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 21,
+        "y": 0,
+        "w": 3,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "graphMode": "area",
+        "textMode": "value",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(time() - (similaripy_server_view_last_check_timestamp_seconds{instance=~\"$instance\"} > 0))",
+          "refId": "A"
+        }
+      ],
+      "id": 25
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Instances",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance, version, model) (similaripy_server_info{instance=~\"$instance\"})",
           "refId": "A",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance) (time() - process_start_time_seconds{instance=~\"$instance\"})",
+          "refId": "B",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance) (similaripy_server_threads{instance=~\"$instance\"})",
+          "refId": "C",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance) (similaripy_server_block_size{instance=~\"$instance\"})",
+          "refId": "D",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance) (similaripy_server_items{instance=~\"$instance\"})",
+          "refId": "E",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance) (similaripy_server_active_items{instance=~\"$instance\"})",
+          "refId": "F",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max by (instance) (similaripy_server_max_connections{instance=~\"$instance\"})",
+          "refId": "G",
+          "format": "table",
           "instant": true
         }
       ],
-      "id": 4
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Value #A": true
+            },
+            "renameByName": {
+              "Value #B": "Uptime",
+              "Value #C": "Threads",
+              "Value #D": "Block size (0 = one block)",
+              "Value #E": "Items",
+              "Value #F": "Active items",
+              "Value #G": "Max connections"
+            },
+            "indexByName": {
+              "instance": 0,
+              "version": 1,
+              "model": 2,
+              "Value #B": 3,
+              "Value #C": 4,
+              "Value #D": 5,
+              "Value #E": 6,
+              "Value #F": 7,
+              "Value #G": 8
+            }
+          }
+        }
+      ],
+      "description": "One row per instance: version and model (a rolling update shows both), uptime (a restart or a deploy resets it; a short one that keeps resetting = crash loop), and its settings.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Uptime"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          }
+        ]
+      }
     },
     {
       "type": "timeseries",
@@ -205,7 +572,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 7,
+        "y": 9,
         "w": 12,
         "h": 8
       },
@@ -237,7 +604,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (endpoint, proto) (rate(similaripy_server_request_seconds_count[$__rate_interval]))",
+          "expr": "sum by (endpoint, proto) (rate(similaripy_server_request_seconds_count{instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{endpoint}} {{proto}}",
           "refId": "A"
         }
@@ -246,557 +613,21 @@
     },
     {
       "type": "timeseries",
-      "title": "CPU per request",
-      "description": "Whole-process CPU (HTTP, JSON/gRPC, compute, syscalls) over handled requests.",
+      "title": "Errors/s by code",
+      "description": "Calls with no answer, per error code (a batch counts once): client codes (400s, 404, 408, 413, 401, 409) by code, server errors (internal 500, store_error 503) on their own line: alert on those.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 12,
-        "y": 7,
+        "y": 9,
         "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(process_cpu_seconds_total[$__rate_interval])) / sum(rate(similaripy_server_request_seconds_count[$__rate_interval]))",
-          "legendFormat": "process CPU / request",
-          "refId": "A"
-        }
-      ],
-      "id": 6
-    },
-    {
-      "type": "timeseries",
-      "title": "Request latency (handler)",
-      "description": "JSON parsed -> computed -> serialized; gRPC computed -> answer copied. Queue wait, HTTP reads and tonic decode/encode are outside. Red line: the 10 ms budget. Quantiles are interpolated inside buckets (10 us .. 100 ms).",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 15,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "thresholdsStyle": {
-              "mode": "dashed"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 0.01
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.5, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p50 {{endpoint}} {{proto}}",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.95, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p95 {{endpoint}} {{proto}}",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.99, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p99 {{endpoint}} {{proto}}",
-          "refId": "C"
-        }
-      ],
-      "id": 7
-    },
-    {
-      "type": "timeseries",
-      "title": "Compute latency (worker: recommend or score)",
-      "description": "Worker::recommend alone. Red line: the 10 ms budget. Quantiles interpolate inside the buckets: all under 10 us reads as p50 5 us, p95 9.5 us.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 15,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never",
-            "thresholdsStyle": {
-              "mode": "dashed"
-            }
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 0.01
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.5, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p50 {{endpoint}} {{proto}}",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.95, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p95 {{endpoint}} {{proto}}",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "histogram_quantile(0.99, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket[$__rate_interval])))",
-          "legendFormat": "p99 {{endpoint}} {{proto}}",
-          "refId": "C"
-        }
-      ],
-      "id": 8
-    },
-    {
-      "type": "timeseries",
-      "title": "Rejected and truncated (share of requests)",
-      "description": "Bad requests over handled requests (edge 400s included); worker errors and truncated histories over requests the worker computed.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 23,
-        "w": 8,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(similaripy_server_bad_requests_total[$__rate_interval])) / sum(rate(similaripy_server_request_seconds_count[$__rate_interval]))",
-          "legendFormat": "bad requests (edge 400)",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(similaripy_server_errors_total[$__rate_interval])) / sum(rate(similaripy_server_requests_total[$__rate_interval]))",
-          "legendFormat": "worker errors (weights)",
-          "refId": "B"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(similaripy_server_truncated_total[$__rate_interval])) / sum(rate(similaripy_server_requests_total[$__rate_interval]))",
-          "legendFormat": "truncated histories",
-          "refId": "C"
-        }
-      ],
-      "id": 9
-    },
-    {
-      "type": "timeseries",
-      "title": "Unknown history ids (share)",
-      "description": "History ids (after the max_history cut) the model doesn't have: ignored. High = stale model or id mismatch.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 8,
-        "y": 23,
-        "w": 8,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "1 - rate(similaripy_server_known_ids_total[$__rate_interval]) / rate(similaripy_server_history_ids_total[$__rate_interval])",
-          "legendFormat": "unknown ids",
-          "refId": "A"
-        }
-      ],
-      "id": 10
-    },
-    {
-      "type": "timeseries",
-      "title": "Requests/s per view",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 16,
-        "y": 23,
-        "w": 8,
         "h": 8
       },
       "fieldConfig": {
         "defaults": {
           "unit": "reqps",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "rate(similaripy_server_view_requests_total[$__rate_interval])",
-          "legendFormat": "{{view}}",
-          "refId": "A"
-        },
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum(rate(similaripy_server_requests_total[$__rate_interval])) - sum(rate(similaripy_server_view_requests_total[$__rate_interval]))",
-          "legendFormat": "whole model",
-          "refId": "B"
-        }
-      ],
-      "id": 11
-    },
-    {
-      "type": "timeseries",
-      "title": "Requests/s per thread (round-robin balance)",
-      "description": "Requests each Worker computed. Even lines = balanced connections.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 31,
-        "w": 24,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "reqps",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "rate(similaripy_server_requests_total[$__rate_interval])",
-          "legendFormat": "thread {{thread}}",
-          "refId": "A"
-        }
-      ],
-      "id": 12
-    },
-    {
-      "type": "timeseries",
-      "title": "Views: items allowed, per instance",
-      "description": "view_allowed{view}: the items each view lets through. The instances agree once a change reached them.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 39,
-        "w": 8,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "similaripy_server_view_allowed",
-          "legendFormat": "{{instance}} {{view}}",
-          "refId": "A"
-        }
-      ],
-      "id": 14
-    },
-    {
-      "type": "timeseries",
-      "title": "Views: version, per instance",
-      "description": "view_version{view}: equal on every instance (with view_modified_microseconds) = the change is live everywhere.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 8,
-        "y": 39,
-        "w": 8,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "min": 0,
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 0,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "similaripy_server_view_version",
-          "legendFormat": "{{instance}} {{view}}",
-          "refId": "A"
-        }
-      ],
-      "id": 15
-    },
-    {
-      "type": "timeseries",
-      "title": "Seconds since a check changed a view",
-      "description": "time() - view_last_reload_timestamp_seconds per instance (0 = none since start); alert when older than your update period. Plus reload errors per view.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 16,
-        "y": 39,
-        "w": 8,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s",
           "min": 0,
           "custom": {
             "lineWidth": 1,
@@ -812,12 +643,11 @@
             },
             "properties": [
               {
-                "id": "unit",
-                "value": "short"
-              },
-              {
-                "id": "custom.axisPlacement",
-                "value": "right"
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
               }
             ]
           }
@@ -839,8 +669,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "time() - (similaripy_server_view_last_reload_timestamp_seconds > 0)",
-          "legendFormat": "{{instance}}",
+          "expr": "sum by (code) (rate(similaripy_server_errors_total{instance=~\"$instance\",code!~\"internal|store_error\"}[$__rate_interval])) > 0",
+          "legendFormat": "{{code}}",
           "refId": "A"
         },
         {
@@ -848,12 +678,831 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "increase(similaripy_server_view_reload_errors_total[$__rate_interval])",
-          "legendFormat": "{{instance}} {{view}} reload errors",
+          "expr": "sum(rate(similaripy_server_errors_total{instance=~\"$instance\",code=~\"internal|store_error\"}[$__rate_interval]))",
+          "legendFormat": "server errors (internal, store_error)",
           "refId": "B"
         }
       ],
+      "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "Request latency (handler)",
+      "description": "JSON parsed -> computed -> serialized; gRPC computed -> answer copied. Queue wait, HTTP reads and tonic decode/encode are outside. Red line: the 10 ms budget. Quantiles are interpolated inside buckets (10 us .. 1 s).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "refId": "A",
+          "legendFormat": "p50 {{endpoint}} {{proto}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "refId": "B",
+          "legendFormat": "p99 {{endpoint}} {{proto}}"
+        }
+      ],
+      "id": 7
+    },
+    {
+      "type": "timeseries",
+      "title": "Compute latency (worker: recommend or score)",
+      "description": "Worker::recommend alone. Red line: the 10 ms budget. Quantiles interpolate inside the buckets: all under 10 us reads as p50 5 us, p99 9.9 us.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "refId": "A",
+          "legendFormat": "p50 {{endpoint}} {{proto}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "refId": "B",
+          "legendFormat": "p99 {{endpoint}} {{proto}}"
+        }
+      ],
+      "id": 8
+    },
+    {
+      "type": "timeseries",
+      "title": "p99 handler latency per instance",
+      "description": "The handler p99 of each instance, all endpoints: one line above the others = the slow instance (Request latency sums the instances selected). Red line = the 10 ms budget.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le, instance) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "refId": "A",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "id": 28
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU per query",
+      "description": "Whole-process CPU (HTTP, JSON/gRPC, compute, syscalls) over the queries the worker ran (a batch = its queries; calls rejected before the worker not counted): the stable number for \"did this deploy make each answer costlier\".",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(process_cpu_seconds_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "process CPU / query"
+        }
+      ],
+      "id": 6
+    },
+    {
+      "type": "timeseries",
+      "title": "CPU use, share of server threads",
+      "description": "rate(process_cpu_seconds_total) / threads, per instance: 100% = every serving thread busy all the time, time to scale (more threads, cores or instances). The whole process: the acceptor, the views reload and the writer add a little, so it can pass 100% slightly.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(process_cpu_seconds_total{instance=~\"$instance\"}[$__rate_interval]) / on (instance) similaripy_server_threads{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "id": 19
+    },
+    {
+      "type": "timeseries",
+      "title": "Resident memory, per instance",
+      "description": "process_resident_memory_bytes. With mmap it includes the model pages read so far (page cache): it grows towards the model's size as items are first hit, which isn't a leak. Size the container memory limit to at least the model directory.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 33,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "process_resident_memory_bytes{instance=~\"$instance\"} and on (instance) similaripy_server_info{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "id": 17
+    },
+    {
+      "type": "timeseries",
+      "title": "Open connections, per instance",
+      "description": "Open connections on server.addr. At limits.max_connections (in the Instances table) new ones wait in the OS backlog with no error anywhere; the health tile shows the share of the cap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 33,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "similaripy_server_connections{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
+      "id": 18
+    },
+    {
+      "type": "timeseries",
+      "title": "Queries/s per thread (round-robin balance)",
+      "description": "Queries each Worker ran (a batch: its queries). Even lines = balanced connections.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "axisLabel": "queries/s"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} thread {{thread}}",
+          "refId": "A"
+        }
+      ],
+      "id": 12
+    },
+    {
+      "type": "timeseries",
+      "title": "Queries/s per view",
+      "description": "Each name in a query's views (a batch: each query).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "axisLabel": "queries/s"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "rate(similaripy_server_view_queries_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{view}}",
+          "refId": "A"
+        }
+      ],
+      "id": 11
+    },
+    {
+      "type": "timeseries",
+      "title": "History: unknown ids, truncated (share)",
+      "description": "Unknown: history ids (after the max_history cut) the model doesn't have, ignored; high = stale model or id mismatch. Truncated: queries whose history was cut to max_history.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 41,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "1 - sum(rate(similaripy_server_known_ids_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_history_ids_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "unknown ids",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(rate(similaripy_server_truncated_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "truncated histories",
+          "refId": "B"
+        }
+      ],
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Views: items allowed",
+      "description": "view_allowed{view}: the items each view lets through. The instances agree once a change reached them.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "similaripy_server_view_allowed{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} {{view}}",
+          "refId": "A"
+        }
+      ],
+      "id": 14
+    },
+    {
+      "type": "timeseries",
+      "title": "Views: version",
+      "description": "view_version{view}: equal on every instance (with view_modified_microseconds) = the change is live everywhere.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 49,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "similaripy_server_view_version{instance=~\"$instance\"}",
+          "legendFormat": "{{instance}} {{view}}",
+          "refId": "A"
+        }
+      ],
+      "id": 15
+    },
+    {
+      "type": "timeseries",
+      "title": "Views: since last check",
+      "description": "time() - view_last_check_timestamp_seconds per instance: every check that listed the store, changed or not (no line without views.path). Over a few reload_interval (when > 0; 0 = read at start only, the line just climbs) = the store doesn't list.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 49,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "time() - (similaripy_server_view_last_check_timestamp_seconds{instance=~\"$instance\"} > 0)",
+          "legendFormat": "{{instance}}",
+          "refId": "A"
+        }
+      ],
       "id": 16
+    },
+    {
+      "type": "timeseries",
+      "title": "Views: reload errors",
+      "description": "increase(view_reload_errors_total) per instance and view: a change to the view's file that failed to read (the view kept its previous state, or isn't served if it had none). The log has the reason (an error: line).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 49,
+        "w": 6,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "increase(similaripy_server_view_reload_errors_total{instance=~\"$instance\"}[$__rate_interval])",
+          "legendFormat": "{{instance}} {{view}}",
+          "refId": "A"
+        }
+      ],
+      "id": 20
     }
-  ]
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "job",
+        "label": "Job",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(similaripy_server_info, job)",
+          "refId": "job"
+        },
+        "definition": "label_values(similaripy_server_info, job)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 1
+      },
+      {
+        "name": "instance",
+        "label": "Instance",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "query": {
+          "query": "label_values(similaripy_server_info{job=~\"$job\"}, instance)",
+          "refId": "instance"
+        },
+        "definition": "label_values(similaripy_server_info{job=~\"$job\"}, instance)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 1
+      }
+    ]
+  }
 }
