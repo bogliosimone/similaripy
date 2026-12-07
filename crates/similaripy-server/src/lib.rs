@@ -714,6 +714,7 @@ impl App {
         let limits = &self.cfg.limits;
         let n = history.len();
         let cut = limits.history_cut(n);
+        let kept = limits.history_kept(n);
         if cut > 0 {
             if limits.history_policy == HistoryPolicy::Reject {
                 return Err(Fail(
@@ -738,10 +739,11 @@ impl App {
             let e = format!("weight {w:e}: |weight| over {MAX_WEIGHT:e}");
             return Err(Fail(Code::WeightOverMax, e));
         }
-        let weights = weights.map(|w| &w[cut..]);
+        // Weights of another length go whole to the worker (it rejects
+        // them); only a cut history's (checked above) are sliced.
         let kept = Cut {
-            ids: &history[cut..],
-            weights,
+            weights: weights.map(|w| if cut > 0 { &w[kept.clone()] } else { w }),
+            ids: &history[kept],
         };
         c.ids.clear();
         c.scores.clear();
@@ -808,15 +810,23 @@ impl App {
     }
 
     /// The exclude list a recommend with `q`'s options sends the worker for
-    /// a history of `n` ids: its cut ids (still excluded under
-    /// `exclude_history`, the policy truncating) and `exclude`; None when
-    /// nothing is cut (no allocation).
+    /// a history of `n` ids: its cut ids, on either side of the kept ones
+    /// (still excluded under `exclude_history`, the policy keeping one end),
+    /// and `exclude`; None when nothing is cut (no allocation).
     fn cut_exclude(&self, q: &Request, n: usize, exclude: Option<&[i64]>) -> Option<Vec<i64>> {
         let limits = &self.cfg.limits;
         let cut = limits.history_cut(n);
-        let truncate = limits.history_policy == HistoryPolicy::Truncate;
-        (cut > 0 && q.exclude_history && truncate)
-            .then(|| [&q.ids[..cut], exclude.unwrap_or_default()].concat())
+        let keeps = limits.history_policy != HistoryPolicy::Reject;
+        (cut > 0 && q.exclude_history && keeps).then(|| {
+            let kept = limits.history_kept(n);
+            let ids = q.ids;
+            [
+                &ids[..kept.start],
+                &ids[kept.end..],
+                exclude.unwrap_or_default(),
+            ]
+            .concat()
+        })
     }
 
     /// `q` (the whole history): `k` checked, then `query` with
@@ -832,7 +842,7 @@ impl App {
     ) -> Result<T, Fail> {
         self.check_k(q.k)?;
         // Built before `query` (outside the compute timer, as before score):
-        // `query` cuts the same `cut` oldest ids.
+        // `query` cuts the same ids (`Limits::history_kept`).
         let exclude = self.cut_exclude(q, q.ids.len(), q.exclude);
         let call = recommend_call(q, exclude.as_deref().or(q.exclude));
         self.with_call(views, |c| {
@@ -1332,7 +1342,8 @@ impl App {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
-    /// The history ids, oldest → newest (Python's `history`).
+    /// The history ids (Python's `history`; past `max_history`,
+    /// `history_policy` says which end is kept).
     history: Vec<i64>,
     #[serde(default)]
     /// f64 as sent, rounded to f32 after (numpy's two steps).
@@ -1482,7 +1493,8 @@ fn timed(mut r: Response, compute: Duration) -> Response {
     r
 }
 
-/// The history a worker call gets: its oldest ids past `max_history` cut.
+/// The history a worker call gets: the ids `limits.history_policy` keeps
+/// past `max_history` (`Limits::history_kept`).
 struct Cut<'a> {
     ids: &'a [i64],
     weights: Option<&'a [f32]>,

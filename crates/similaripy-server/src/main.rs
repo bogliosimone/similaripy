@@ -24,7 +24,7 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --server.block_size B       auto | off | N entries; default auto (from threads)
   --limits.max_k N            reject a larger k; default 2000
   --limits.max_history N      history ids a request uses; default 0 (no cap, as Python)
-  --limits.history_policy P   truncate (keep the last max_history ids) | reject; default truncate
+  --limits.history_policy P   keep_first | keep_last (the max_history ids kept) | reject; default keep_first
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
   --limits.max_ids N          reject a score request with more ids; default 10000
   --limits.max_batch N        reject a batch request with more queries; default 64

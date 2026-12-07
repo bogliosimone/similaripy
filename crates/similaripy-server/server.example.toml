@@ -30,9 +30,11 @@ block_size = "auto"
 max_k = 2000
 # History ids a request uses; 0 = no cap (as Python).
 max_history = 0
-# A longer history: "truncate" (keep the last max_history ids) or "reject"
+# A longer history: "keep_first" or "keep_last" (the max_history ids kept:
+# keep_first if clients send newest first, e.g. an event store read newest
+# first with a limit; keep_last if they append, oldest first) or "reject"
 # (400 history_over_max).
-history_policy = "truncate"
+history_policy = "keep_first"
 # A larger request body is rejected (JSON 413, gRPC OUT_OF_RANGE): about 100k
 # ids per MiB in JSON; raise it for a large include.
 max_body_bytes = 1048576

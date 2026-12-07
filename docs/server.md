@@ -166,7 +166,7 @@ and meaning: copy it and edit.
 | `server.block_size` | `auto` | `auto`, `off` or entries per block, as in [Serving](serving.md#parameters). |
 | `limits.max_k` | `2000` | A larger `k` is rejected. |
 | `limits.max_history` | `0` | History ids a request uses; 0 = no cap (as Python). |
-| `limits.history_policy` | `truncate` | A longer history: `truncate` (keep the last `max_history` ids) or `reject` ([History](#history)). |
+| `limits.history_policy` | `keep_first` | A longer history: `keep_first` or `keep_last` (the `max_history` ids kept) or `reject` ([History](#history)). |
 | `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include` (about 100k ids per MiB in JSON). |
 | `limits.max_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
 | `limits.max_batch` | `64` | A batch request with more queries is rejected (400 `batch_over_max`); a batch's body is still under `limits.max_body_bytes`. |
@@ -204,7 +204,7 @@ a deployment):
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `history` | (required) | The user's history. Order doesn't change the scores; a cap (`limits.max_history` with `history_policy = truncate`) keeps the last ids, so put the newest last. Ids the model doesn't have are ignored. |
+| `history` | (required) | The user's history. Order doesn't change the scores; with a server cap (`limits.max_history`), `history_policy` says which end is kept. Ids the model doesn't have are ignored. |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
 | `k` | `10` | Items to return (at most `limits.max_k`); `null` = the default. |
 | `exclude_history` | `true` | Never return the history's items. |
@@ -404,9 +404,15 @@ the answer. Same in Python's `recommend` (`weights=[1, -1]`) and in
 Order doesn't change the scores; the history is used whole by default (as
 Python). With `limits.max_history` set (e.g. 500), at most that many ids:
 
-- `truncate` (default): the oldest ids are cut, the last `max_history` kept;
-  cut ids are still excluded from the answer when `exclude_history` is on.
+- `keep_first` (default): the first `max_history` ids are kept, the rest cut.
+  For clients that send newest first, e.g. an event store read with
+  `ORDER BY ts DESC LIMIT n`.
+- `keep_last`: the last `max_history` ids are kept. For clients that append,
+  oldest first (`interactions_to_histories` keeps the log's order: oldest
+  first for a time-ordered log).
 - `reject`: a longer history is a 400 / `INVALID_ARGUMENT`.
+
+Cut ids are still excluded from the answer when `exclude_history` is on.
 
 With no cap, a history (and a batch) is bounded by the request body,
 `limits.max_body_bytes` (1 MiB, about 100k ids in JSON).

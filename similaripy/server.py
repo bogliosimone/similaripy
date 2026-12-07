@@ -278,9 +278,9 @@ class Client:
         `SparseKNN.recommend`.
 
         Args:
-            history: item ids. Order doesn't change the scores; a cap
-                (the server's `limits.max_history` with `history_policy =
-                truncate`) keeps the last ids, so put the newest last.
+            history: item ids. Order doesn't change the scores; with a server
+                cap (`limits.max_history`), `history_policy` says which end
+                is kept.
             weights: one finite weight per id (None = all 1.0).
             k: results wanted; fewer when fewer items score > 0.
             exclude_history: never recommend a history item.
