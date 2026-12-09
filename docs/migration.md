@@ -9,6 +9,17 @@ can break your code come first; the full lists are at the end.
 - Every parameter after `matrix2` (similarities) or `X` (normalizations) is
   keyword-only: `sim.cosine(m, None, 50)` and `sim.normalization.normalize(X, 'l1')` raise
   `TypeError`; write `sim.cosine(m, k=50)` and `sim.normalization.normalize(X, norm='l1')`.
+- `s_plus` names its parameters by term and side (row = a row of `matrix1`,
+  neighbor = a column of `matrix2`). An old keyword raises `TypeError` naming
+  the new one:
+
+    | 0.7.0 | 1.0 |
+    |---|---|
+    | `l1`, `l2`, `l3` | `tversky_weight`, `cosine_weight`, `popularity_weight` |
+    | `t1`, `t2` | `tversky_alpha`, `tversky_beta` |
+    | `c1`, `c2` | `cosine_row_exponent`, `cosine_neighbor_exponent` |
+    | `pop1`, `pop2` | `popularity_row`, `popularity_neighbor` |
+    | `beta1`, `beta2` | `popularity_row_exponent`, `popularity_neighbor_exponent` |
 - The normalizations are only in `similaripy.normalization` (0.7.0 also had
   them at the top level): `sim.bm25(X)` raises `AttributeError`; write
   `sim.normalization.bm25(X)`, as the 0.7.0 README did.
@@ -35,6 +46,12 @@ can break your code come first; the full lists are at the end.
 
 ## What may change in results
 
+- **`s_plus` popularity** defaults to `'sum'` on both sides (0.7.0's `pop1` /
+  `pop2`: `'none'`). No default result changes (the popularity weight and
+  exponents default to 0), but a call that sets `popularity_row_exponent` /
+  `popularity_neighbor_exponent` (0.7.0's `beta1` / `beta2`) without the
+  popularity now applies it: pass `popularity_row='none'` /
+  `popularity_neighbor='none'` for the old scores.
 - **`rp3beta` defaults** are `alpha=0.75, beta=0.3` (0.7.0: `1.0, 1.0`, a
   popularity penalty strong enough to collapse accuracy on real data): pass
   `alpha=1.0, beta=1.0` for the old scores.
@@ -68,7 +85,7 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
 ## Details
 
 ??? info "Validation: what now raises `ValueError`"
-    - Negative weights (e.g. `l1`, `c1`, `beta`), shrinks or `threshold`;
+    - Negative weights (e.g. `tversky_weight`, `cosine_row_exponent`, `beta`), shrinks or `threshold`;
       `alpha <= 0`; custom popularity arrays that are not finite and `>= 0`
       (`> 0` on rows/columns with entries).
     - Out-of-range ids in `target_rows`, and in `target_cols` / `filter_cols`
@@ -80,7 +97,7 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
     - A shrink that would do nothing: `additive` without a cosine term,
       `stabilized` on `dot_product` / `p3alpha` (it only rescaled the scores);
       see [Shrinkage Types](similarity.md#shrinkage-types).
-    - `tversky` / `s_plus` (`l1 != 0`, not binary) `alpha`/`beta` pairs whose
+    - `tversky` `alpha`/`beta` or `s_plus` `tversky_alpha`/`tversky_beta` (with `tversky_weight != 0`) pairs, not binary, whose
       denominator can be `<= 0`: when `alpha + beta > 1` on weighted input (e.g.
       `(3, 0.05)`, for which 0.7.0 silently dropped pairs), and when
       `alpha + beta < 1` on signed input. No default is affected, nor binary or
@@ -109,7 +126,7 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
       `dot_product` scores (the walk's normalization was erased); the input is
       now binarized first, then normalized. RP3β's popularity is then the item
       degree.
-    - `s_plus(alpha=...)` was ignored when `l1 = l2 = l3 = 0`; it now always
+    - `s_plus(alpha=...)` was ignored when the three weights were 0; it now always
       applies.
     - `tfidf` / `bm25` / `bm25plus` document counts no longer stop growing at
       2^24 documents (a float32 counter).

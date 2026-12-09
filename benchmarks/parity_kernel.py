@@ -33,6 +33,7 @@ import argparse
 import json
 import sys
 
+import compat
 import loaders
 import numpy as np
 import scipy.sparse as sp
@@ -161,7 +162,20 @@ def scoring_cases():
         ("rp3beta_alpha_beta", sim.rp3beta, {"alpha": 0.8, "beta": 0.6}),
         ("rp3beta_stabilized", sim.rp3beta, {"alpha": 0.8, "beta": 0.6, "shrink": 10, "shrink_type": "stabilized"}),
         ("rp3beta_bayesian", sim.rp3beta, {"alpha": 0.8, "beta": 0.6, "shrink": 10, "shrink_type": "bayesian"}),
-        ("splus", sim.s_plus, {"l3": 0.5, "alpha": 0.9, "beta1": 0.3, "beta2": 0.4, "pop1": "sum", "pop2": "sum"}),
+        (
+            "splus",
+            sim.s_plus,
+            compat.s_plus_kwargs(
+                {
+                    "popularity_weight": 0.5,
+                    "alpha": 0.9,
+                    "popularity_row_exponent": 0.3,
+                    "popularity_neighbor_exponent": 0.4,
+                    "popularity_row": "sum",
+                    "popularity_neighbor": "sum",
+                }
+            ),
+        ),
     ]
 
 

@@ -130,8 +130,8 @@ def _check_args(
     if not _is_int(k) or k < 1:
         raise ValueError(f"k must be an integer >= 1, got {k!r}")
 
-    _check_depop("pop1", weight_depop_matrix1, matrix1.shape[0])
-    _check_depop("pop2", weight_depop_matrix2, matrix2.shape[1])
+    _check_depop("popularity_row", weight_depop_matrix1, matrix1.shape[0])
+    _check_depop("popularity_neighbor", weight_depop_matrix2, matrix2.shape[1])
 
     # Column selectors: a list/array is one set of column ids for every row, a
     # sparse matrix one row of columns per output row (the core's `Csr` has no
@@ -374,15 +374,15 @@ def s_plus(
         target_cols=target_cols,
         format_output=format_output,
         weights={
-            "l1": l1,
-            "l2": l2,
-            "l3": l3,
-            "t1 (tversky alpha)": t1,
-            "t2 (tversky beta)": t2,
-            "c1": c1,
-            "c2": c2,
-            "p1 (beta1)": p1,
-            "p2 (beta2, rp3beta beta)": p2,
+            "tversky_weight": l1,
+            "cosine_weight": l2,
+            "popularity_weight": l3,
+            "tversky_alpha (tversky alpha)": t1,
+            "tversky_beta (tversky beta)": t2,
+            "cosine_row_exponent": c1,
+            "cosine_neighbor_exponent": c2,
+            "popularity_row_exponent": p1,
+            "popularity_neighbor_exponent (rp3beta beta)": p2,
             "threshold": threshold,
             "stabilized_shrink": stabilized_shrink,
             "bayesian_shrink": bayesian_shrink,

@@ -70,8 +70,10 @@ SIGNATURES = {
     "similarity.jaccard": f"(matrix1, matrix2=None, *, {_SIM})",
     "similarity.p3alpha": f"(matrix1, matrix2=None, *, alpha=1.0, {_SIM})",
     "similarity.rp3beta": f"(matrix1, matrix2=None, *, alpha=0.75, beta=0.3, {_SIM})",
-    "similarity.s_plus": "(matrix1, matrix2=None, *, l1=0.5, l2=0.5, l3=0.0, t1=1.0, t2=1.0, c1=0.5, c2=0.5, "
-    f"pop1='none', pop2='none', alpha=1.0, beta1=0.0, beta2=0.0, {_SIM})",
+    "similarity.s_plus": "(matrix1, matrix2=None, *, tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, "
+    "tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, "
+    "popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=0.0, popularity_neighbor_exponent=0.0, "
+    f"alpha=1.0, {_SIM})",
     "similarity.tversky": f"(matrix1, matrix2=None, *, alpha=1.0, beta=1.0, {_SIM})",
     "normalization.binarize": "(X)",
     "normalization.bm25": f"(X, *, axis=1, k1=1.2, b=0.75, logbase={_E}, tf_mode='raw', idf_mode='bm25')",
@@ -145,3 +147,29 @@ def test_public_signatures():
         }
     assert {k: _signature(f) for k, f in found.items()} == SIGNATURES
     assert [n for n, v in vars(K).items() if isinstance(v, property)] == ["ids"]
+
+
+# 0.x keywords renamed in 1.0: no alias, a TypeError naming the new keyword (one migration.md line each).
+_RENAMED = {
+    "s_plus": {
+        "l1": "tversky_weight",
+        "l2": "cosine_weight",
+        "l3": "popularity_weight",
+        "t1": "tversky_alpha",
+        "t2": "tversky_beta",
+        "c1": "cosine_row_exponent",
+        "c2": "cosine_neighbor_exponent",
+        "pop1": "popularity_row",
+        "pop2": "popularity_neighbor",
+        "beta1": "popularity_row_exponent",
+        "beta2": "popularity_neighbor_exponent",
+    },
+}
+
+
+@pytest.mark.parametrize("name, old, new", [(f, o, n) for f, m in _RENAMED.items() for o, n in m.items()])
+def test_renamed_0x_keyword_names_the_new_one(name, old, new):
+    f = getattr(similarity, name)
+    assert new in inspect.signature(f).parameters
+    with pytest.raises(TypeError, match=rf"^{name}\(\) got the 0\.x keyword '{old}': renamed '{new}' in 1\.0"):
+        f(None, **{old: 1})
