@@ -2,7 +2,7 @@
 //! layer checks scalars first, with its own messages), finite values, and the
 //! score rules on signed / weighted input. Messages as the Python layer's.
 
-use super::{Options, Pop};
+use super::{Options, Popularity};
 use crate::Error;
 use crate::kernel::Params;
 use crate::prep::Csr;
@@ -11,25 +11,28 @@ fn bad<T>(msg: String) -> Result<T, Error> {
     Err(Error::InvalidInput(msg))
 }
 
-/// Scalars finite and >= 0 (a1, walk alpha > 0, k >= 1), depop weights.
+/// Scalars finite and >= 0 (a1, walk alpha > 0, k >= 1), popularity.
 pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), Error> {
     let p = &o.params;
     if o.k < 1 {
         return bad("k must be >= 1".into());
     }
     let weights = [
-        ("l1", p.l1),
-        ("l2", p.l2),
-        ("l3", p.l3),
-        ("t1", p.t1),
-        ("t2", p.t2),
+        ("tversky_weight", p.tversky_weight),
+        ("cosine_weight", p.cosine_weight),
+        ("popularity_weight", p.popularity_weight),
+        ("tversky_alpha", p.tversky_alpha),
+        ("tversky_beta", p.tversky_beta),
         ("stabilized_shrink", p.stabilized_shrink),
         ("bayesian_shrink", p.bayesian_shrink),
         ("threshold", p.threshold),
-        ("c1", o.c1),
-        ("c2", o.c2),
-        ("p1", o.p1),
-        ("p2", o.p2),
+        ("cosine_row_exponent", o.cosine_row_exponent),
+        ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
+        ("popularity_row_exponent", o.popularity_row_exponent),
+        (
+            "popularity_neighbor_exponent",
+            o.popularity_neighbor_exponent,
+        ),
         ("additive_shrink", o.additive_shrink),
     ];
     for (name, v) in weights {
@@ -47,19 +50,21 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
             return bad(format!("{name} must be finite and > 0, got {v}"));
         }
     }
-    pop("pop1", o.pop1, n_rows)?;
-    // rp3beta's walk popularity replaces pop2
-    let pop2 = if o.walk.is_some_and(|w| w.popularity) {
-        Pop::None
+    pop("popularity_row", o.popularity_row, n_rows)?;
+    // rp3beta's walk popularity replaces popularity_neighbor
+    let popularity_neighbor = if o.walk.is_some_and(|w| w.popularity) {
+        Popularity::None
     } else {
-        o.pop2
+        o.popularity_neighbor
     };
-    pop("pop2", pop2, n_cols)
+    pop("popularity_neighbor", popularity_neighbor, n_cols)
 }
 
 /// Custom weights: `n` of them, finite and >= 0 (a negative one would flip signs).
-fn pop(name: &str, pop: Pop, n: usize) -> Result<(), Error> {
-    let Pop::Weights(w) = pop else { return Ok(()) };
+fn pop(name: &str, pop: Popularity, n: usize) -> Result<(), Error> {
+    let Popularity::Weights(w) = pop else {
+        return Ok(());
+    };
     if w.len() != n {
         return bad(format!(
             "{name} must be \"none\", \"sum\" or an array of length {n}, got shape ({},)",
@@ -82,7 +87,7 @@ pub(crate) fn finite(name: &str, data: &[f32]) -> Result<(), Error> {
 
 /// The rules on the values the kernel sees (after binary and the walk):
 /// bayesian shrink and a1 != 1 rejected on signed input, the tversky
-/// denominator rule, custom depop weights > 0 where used. Binary input is
+/// denominator rule, custom popularity > 0 where used. Binary input is
 /// never signed.
 pub(crate) fn rules(
     m1: &Csr<f32>,
@@ -90,8 +95,8 @@ pub(crate) fn rules(
     n_cols: usize,
     p: &Params,
     binary: bool,
-    pop1: Pop,
-    pop2: Pop,
+    popularity_row: Popularity,
+    popularity_neighbor: Popularity,
 ) -> Result<(), Error> {
     let signed = !binary && m1.data.iter().chain(&m2.data).any(|&x| x < 0.0);
     if signed && p.bayesian_shrink != 0.0 {
@@ -109,22 +114,22 @@ pub(crate) fn rules(
             p.a1
         ));
     }
-    // den = t1 |x|^2 + t2 |y|^2 + c xy (c = 1 - t1 - t2), |xy| <= |x| |y|: > 0 on
-    // every pair iff c = 0 or 4 t1 t2 > c^2. The worst pair has xy = |x||y| for
+    // den = tversky_alpha |x|^2 + tversky_beta |y|^2 + c xy (c = 1 - tversky_alpha - tversky_beta), |xy| <= |x| |y|: > 0 on
+    // every pair iff c = 0 or 4 tversky_alpha tversky_beta > c^2. The worst pair has xy = |x||y| for
     // c < 0 (any weighted input) and xy = -|x||y| for c > 0 (signed input only).
     // Binary, or every value in both matrices the same: den >= v^2 |X & Y| > 0.
-    let (t1, t2) = (p.t1, p.t2);
-    let c = 1.0 - t1 - t2;
-    if p.l1 != 0.0
+    let (tversky_alpha, tversky_beta) = (p.tversky_alpha, p.tversky_beta);
+    let c = 1.0 - tversky_alpha - tversky_beta;
+    if p.tversky_weight != 0.0
         && !binary
         && c != 0.0
         && (c < 0.0 || signed)
-        && 4.0 * t1 * t2 <= c * c
+        && 4.0 * tversky_alpha * tversky_beta <= c * c
         && !one_value(&m1.data, &m2.data)
     {
         return bad(format!(
-            "t1, t2 (tversky alpha, beta) = ({t1}, {t2}) give a denominator <= 0 on some pairs{}: \
-             need t1 + t2 = 1 or 4 t1 t2 > (1 - t1 - t2)^2",
+            "tversky alpha, beta = ({tversky_alpha}, {tversky_beta}) give a denominator <= 0 on some pairs{}: \
+             need alpha + beta = 1 or 4 alpha beta > (1 - alpha - beta)^2",
             if c > 0.0 {
                 " of signed input (values < 0)"
             } else {
@@ -132,15 +137,15 @@ pub(crate) fn rules(
             }
         ));
     }
-    if p.l3 != 0.0 {
-        if let Pop::Weights(w) = pop1 {
+    if p.popularity_weight != 0.0 {
+        if let Popularity::Weights(w) = popularity_row {
             let used = m1.indptr.windows(2).map(|r| r[1] > r[0]);
-            used_weights("pop1", w, used)?;
+            used_weights("popularity_row", w, used)?;
         }
-        if let Pop::Weights(w) = pop2 {
+        if let Popularity::Weights(w) = popularity_neighbor {
             let mut used = vec![false; n_cols];
             m2.indices.iter().for_each(|&c| used[c as usize] = true);
-            used_weights("pop2", w, used.into_iter())?;
+            used_weights("popularity_neighbor", w, used.into_iter())?;
         }
     }
     Ok(())
@@ -201,20 +206,20 @@ mod tests {
             ),
             (
                 Options {
-                    c1: f32::NAN,
+                    cosine_row_exponent: f32::NAN,
                     ..Default::default()
                 },
-                "c1 must be finite and >= 0",
+                "cosine_row_exponent must be finite and >= 0",
             ),
             (
                 Options {
                     params: Params {
-                        l2: -1.0,
+                        cosine_weight: -1.0,
                         ..Params::default()
                     },
                     ..Default::default()
                 },
-                "l2 must be",
+                "cosine_weight must be",
             ),
             (
                 Options {
@@ -238,21 +243,21 @@ mod tests {
             ),
             (
                 Options {
-                    pop1: Pop::Weights(&[1.0]),
+                    popularity_row: Popularity::Weights(&[1.0]),
                     ..Default::default()
                 },
                 "array of length 2, got shape (1,)",
             ),
             (
                 Options {
-                    pop2: Pop::Weights(&[1.0, -1.0, 1.0]),
+                    popularity_neighbor: Popularity::Weights(&[1.0, -1.0, 1.0]),
                     ..Default::default()
                 },
-                "pop2 weights must be finite and >= 0",
+                "popularity_neighbor weights must be finite and >= 0",
             ),
             (
                 Options {
-                    pop2: Pop::Weights(&[1.0, f32::INFINITY, 1.0]),
+                    popularity_neighbor: Popularity::Weights(&[1.0, f32::INFINITY, 1.0]),
                     ..Default::default()
                 },
                 "finite and >= 0",
@@ -284,9 +289,11 @@ mod tests {
         };
         let bayes = p(|p| p.bayesian_shrink = 1.0);
         let pow = p(|p| p.a1 = 0.5);
-        let tv_low = p(|p| (p.l1, p.t1, p.t2) = (1.0, 0.2, 0.2)); // c = 0.6 > 0: signed only
-        let tv_zero = p(|p| (p.l1, p.t1, p.t2) = (1.0, 0.0, 2.0)); // c = -1, 4 t1 t2 = 0
-        let r = |m: &Csr<f32>, p: &Params, binary| rules(m, m, 2, p, binary, Pop::None, Pop::None);
+        let tv_low = p(|p| (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.2, 0.2)); // c = 0.6 > 0: signed only
+        let tv_zero = p(|p| (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.0, 2.0)); // c = -1, 4 tversky_alpha tversky_beta = 0
+        let r = |m: &Csr<f32>, p: &Params, binary| {
+            rules(m, m, 2, p, binary, Popularity::None, Popularity::None)
+        };
         assert!(err(r(&neg, &bayes, false)).contains("not supported on signed input"));
         assert!(err(r(&neg, &pow, false)).contains("a1 (alpha) must be 1 on signed input"));
         assert!(err(r(&neg, &tv_low, false)).contains("pairs of signed input"));
@@ -304,19 +311,33 @@ mod tests {
         // m1: row 1 empty; m2: column 2 empty
         let m1 = csr(&[&[(0, 1.0)], &[]]);
         let m2 = csr(&[&[(0, 1.0), (1, 1.0)]]);
-        let l3 = Params {
-            l3: 1.0,
+        let with_popularity = Params {
+            popularity_weight: 1.0,
             ..Params::default()
         };
         let r = |w1: &[f32], w2: &[f32], p: &Params| {
-            rules(&m1, &m2, 3, p, false, Pop::Weights(w1), Pop::Weights(w2))
+            rules(
+                &m1,
+                &m2,
+                3,
+                p,
+                false,
+                Popularity::Weights(w1),
+                Popularity::Weights(w2),
+            )
         };
-        assert!(r(&[1.0, 0.0], &[1.0, 1.0, 0.0], &l3).is_ok());
-        assert!(err(r(&[0.0, 1.0], &[1.0, 1.0, 1.0], &l3)).contains("pop1 weights must be > 0"));
-        assert!(err(r(&[1.0, 1.0], &[1.0, 0.0, 1.0], &l3)).contains("pop2 weights must be > 0"));
+        assert!(r(&[1.0, 0.0], &[1.0, 1.0, 0.0], &with_popularity).is_ok());
+        assert!(
+            err(r(&[0.0, 1.0], &[1.0, 1.0, 1.0], &with_popularity))
+                .contains("popularity_row weights must be > 0")
+        );
+        assert!(
+            err(r(&[1.0, 1.0], &[1.0, 0.0, 1.0], &with_popularity))
+                .contains("popularity_neighbor weights must be > 0")
+        );
         assert!(
             r(&[0.0, 0.0], &[0.0; 3], &Params::default()).is_ok(),
-            "l3 = 0: unused"
+            "popularity_weight = 0: unused"
         );
     }
 

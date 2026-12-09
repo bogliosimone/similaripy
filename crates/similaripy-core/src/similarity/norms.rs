@@ -4,7 +4,7 @@
 
 use rayon::prelude::*;
 
-use super::{Pop, Walk};
+use super::{Popularity, Walk};
 use crate::Error;
 use crate::kernel::{Norms, Params};
 use crate::normalize::{Axis, Norm, normalize_checked};
@@ -17,8 +17,8 @@ pub(crate) struct Owned {
     pub y_tversky: Option<Vec<f32>>,
     pub x_cosine: Option<Vec<f32>>,
     pub y_cosine: Option<Vec<f32>>,
-    pub x_depop: Option<Vec<f32>>,
-    pub y_depop: Option<Vec<f32>>,
+    pub x_popularity: Option<Vec<f32>>,
+    pub y_popularity: Option<Vec<f32>>,
 }
 
 impl Owned {
@@ -28,14 +28,14 @@ impl Owned {
             y_tversky: self.y_tversky.as_deref(),
             x_cosine: self.x_cosine.as_deref(),
             y_cosine: self.y_cosine.as_deref(),
-            x_depop: self.x_depop.as_deref(),
-            y_depop: self.y_depop.as_deref(),
+            x_popularity: self.x_popularity.as_deref(),
+            y_popularity: self.y_popularity.as_deref(),
         }
     }
 
     /// The per-column arrays the kernel's drain reads (hot bytes, `block_size='auto'`).
     pub fn y_arrays(&self) -> usize {
-        [&self.y_tversky, &self.y_cosine, &self.y_depop]
+        [&self.y_tversky, &self.y_cosine, &self.y_popularity]
             .iter()
             .filter(|y| y.is_some())
             .count()
@@ -43,9 +43,13 @@ impl Owned {
 
     /// Per-column terms in a new column order (`new_to_old`).
     pub fn permute_y(&mut self, new_to_old: &[i32]) {
-        for y in [&mut self.y_tversky, &mut self.y_cosine, &mut self.y_depop]
-            .into_iter()
-            .flatten()
+        for y in [
+            &mut self.y_tversky,
+            &mut self.y_cosine,
+            &mut self.y_popularity,
+        ]
+        .into_iter()
+        .flatten()
         {
             *y = new_to_old.iter().map(|&c| y[c as usize]).collect();
         }
@@ -54,13 +58,13 @@ impl Owned {
 
 /// The options the terms need besides `Params`.
 pub(crate) struct Terms<'a> {
-    pub c1: f32,
-    pub c2: f32,
-    pub p1: f32,
-    pub p2: f32,
+    pub cosine_row_exponent: f32,
+    pub cosine_neighbor_exponent: f32,
+    pub popularity_row_exponent: f32,
+    pub popularity_neighbor_exponent: f32,
     pub additive_shrink: f32,
-    pub pop1: Pop<'a>,
-    pub pop2: Pop<'a>,
+    pub popularity_row: Popularity<'a>,
+    pub popularity_neighbor: Popularity<'a>,
 }
 
 /// Row sums of `f(x)` in f64, rows in parallel (each row sequential).
@@ -90,7 +94,7 @@ fn cast(v: impl IntoIterator<Item = f64>) -> Vec<f32> {
 }
 
 /// The terms `p` uses: tversky = sums of squares; cosine = (sums of squares +
-/// additive)^c; depop = weights^p ('none': ones, 'sum': sums of |x|, or
+/// additive)^c; popularity = weights^p ('none': ones, 'sum': sums of |x|, or
 /// `walk_pop` for m2 when the walk computed it).
 pub(crate) fn norms(
     m1: &Csr<f32>,
@@ -101,49 +105,57 @@ pub(crate) fn norms(
     walk_pop: Option<Vec<f64>>,
 ) -> Owned {
     let mut out = Owned::default();
-    if p.l1 != 0.0 || p.l2 != 0.0 {
+    if p.tversky_weight != 0.0 || p.cosine_weight != 0.0 {
         let sq = |x: f32| f64::from(x) * f64::from(x);
         let (x_sq, y_sq) = (row_sums(m1, sq), col_sums(m2, n_cols, sq));
-        if p.l2 != 0.0 {
+        if p.cosine_weight != 0.0 {
             let a = f64::from(t.additive_shrink);
             let pow = |s: &[f64], c: f32| cast(s.iter().map(|&s| (s + a).powf(f64::from(c))));
-            out.x_cosine = Some(pow(&x_sq, t.c1));
-            out.y_cosine = Some(pow(&y_sq, t.c2));
+            out.x_cosine = Some(pow(&x_sq, t.cosine_row_exponent));
+            out.y_cosine = Some(pow(&y_sq, t.cosine_neighbor_exponent));
         }
-        if p.l1 != 0.0 {
+        if p.tversky_weight != 0.0 {
             out.x_tversky = Some(cast(x_sq));
             out.y_tversky = Some(cast(y_sq));
         }
     }
-    if p.l3 != 0.0 {
+    if p.popularity_weight != 0.0 {
         let abs = |x: f32| f64::from(x.abs());
         let n_rows = m1.indptr.len() - 1;
-        out.x_depop = Some(depop(t.pop1, t.p1, n_rows, || row_sums(m1, abs)));
-        out.y_depop = Some(depop(t.pop2, t.p2, n_cols, || {
-            walk_pop.unwrap_or_else(|| col_sums(m2, n_cols, abs))
-        }));
+        out.x_popularity = Some(popularity(
+            t.popularity_row,
+            t.popularity_row_exponent,
+            n_rows,
+            || row_sums(m1, abs),
+        ));
+        out.y_popularity = Some(popularity(
+            t.popularity_neighbor,
+            t.popularity_neighbor_exponent,
+            n_cols,
+            || walk_pop.unwrap_or_else(|| col_sums(m2, n_cols, abs)),
+        ));
     }
     out
 }
 
-/// Depop weights `pop^power`: ones, `sums()` or the custom weights.
-fn depop(pop: Pop, power: f32, n: usize, sums: impl FnOnce() -> Vec<f64>) -> Vec<f32> {
+/// Popularity weights `pop^power`: ones, `sums()` or the custom weights.
+fn popularity(pop: Popularity, power: f32, n: usize, sums: impl FnOnce() -> Vec<f64>) -> Vec<f32> {
     let power = f64::from(power);
     match pop {
-        Pop::None => vec![1.0; n],
-        Pop::Sum => cast(sums().into_iter().map(|s| s.powf(power))),
-        Pop::Weights(w) => cast(w.iter().map(|&w| f64::from(w).powf(power))),
+        Popularity::None => vec![1.0; n],
+        Popularity::Sum => cast(sums().into_iter().map(|s| s.powf(power))),
+        Popularity::Weights(w) => cast(w.iter().map(|&w| f64::from(w).powf(power))),
     }
 }
 
-/// Depop-only weights (rp3beta) through the cosine slots: the kernel's COSINE
+/// Popularity-only weights (rp3beta) through the cosine slots: the kernel's COSINE
 /// mode instead of FULL, same bits (both compute `l * (x * y)`; FULL's den
 /// adds only zeros to it). A bayesian shrink stays FULL (kernel's choice).
-pub(crate) fn depop_as_cosine(p: &mut Params, n: &mut Owned) {
-    if p.l1 == 0.0 && p.l2 == 0.0 && p.l3 != 0.0 {
-        (p.l2, p.l3) = (p.l3, 0.0);
-        n.x_cosine = n.x_depop.take();
-        n.y_cosine = n.y_depop.take();
+pub(crate) fn popularity_as_cosine(p: &mut Params, n: &mut Owned) {
+    if p.tversky_weight == 0.0 && p.cosine_weight == 0.0 && p.popularity_weight != 0.0 {
+        (p.cosine_weight, p.popularity_weight) = (p.popularity_weight, 0.0);
+        n.x_cosine = n.x_popularity.take();
+        n.y_cosine = n.y_popularity.take();
     }
 }
 
@@ -187,22 +199,22 @@ mod tests {
 
     fn terms() -> Terms<'static> {
         Terms {
-            c1: 0.5,
-            c2: 1.0,
-            p1: 1.0,
-            p2: 2.0,
+            cosine_row_exponent: 0.5,
+            cosine_neighbor_exponent: 1.0,
+            popularity_row_exponent: 1.0,
+            popularity_neighbor_exponent: 2.0,
             additive_shrink: 1.0,
-            pop1: Pop::Sum,
-            pop2: Pop::Sum,
+            popularity_row: Popularity::Sum,
+            popularity_neighbor: Popularity::Sum,
         }
     }
 
     #[test]
     fn terms_from_f64_sums() {
         let p = Params {
-            l1: 1.0,
-            l2: 1.0,
-            l3: 1.0,
+            tversky_weight: 1.0,
+            cosine_weight: 1.0,
+            popularity_weight: 1.0,
             ..Params::default()
         };
         let n = norms(&m(), &m(), 2, &p, &terms(), None);
@@ -214,51 +226,51 @@ mod tests {
             [6f64.sqrt() as f32, 10f64.sqrt() as f32]
         );
         assert_eq!(n.y_cosine.unwrap(), [2.0, 14.0]);
-        assert_eq!(n.x_depop.unwrap(), [3.0, 3.0]); // sums of |x|, ^1
-        assert_eq!(n.y_depop.unwrap(), [1.0, 25.0]); // (1, 5)^2
+        assert_eq!(n.x_popularity.unwrap(), [3.0, 3.0]); // sums of |x|, ^1
+        assert_eq!(n.y_popularity.unwrap(), [1.0, 25.0]); // (1, 5)^2
         // unused terms stay None
         let n = norms(&m(), &m(), 2, &Params::default(), &terms(), None);
-        assert!(n.x_tversky.is_none() && n.x_cosine.is_none() && n.y_depop.is_none());
+        assert!(n.x_tversky.is_none() && n.x_cosine.is_none() && n.y_popularity.is_none());
     }
 
     #[test]
-    fn depop_none_custom_and_walk_pop() {
+    fn popularity_none_custom_and_walk_pop() {
         let p = Params {
-            l3: 1.0,
+            popularity_weight: 1.0,
             ..Params::default()
         };
         let w = [2.0f32, 3.0];
         let t = Terms {
-            pop1: Pop::None,
-            pop2: Pop::Weights(&w),
+            popularity_row: Popularity::None,
+            popularity_neighbor: Popularity::Weights(&w),
             ..terms()
         };
         let n = norms(&m(), &m(), 2, &p, &t, None);
-        assert_eq!(n.x_depop.unwrap(), [1.0, 1.0]);
-        assert_eq!(n.y_depop.unwrap(), [4.0, 9.0]);
+        assert_eq!(n.x_popularity.unwrap(), [1.0, 1.0]);
+        assert_eq!(n.y_popularity.unwrap(), [4.0, 9.0]);
         let n = norms(&m(), &m(), 2, &p, &terms(), Some(vec![2.0, 4.0]));
         assert_eq!(
-            n.y_depop.unwrap(),
+            n.y_popularity.unwrap(),
             [4.0, 16.0],
             "walk popularity replaces the sums"
         );
     }
 
     #[test]
-    fn depop_only_moves_to_cosine_slots() {
+    fn popularity_only_moves_to_cosine_slots() {
         let mut p = Params {
-            l3: 2.0,
+            popularity_weight: 2.0,
             ..Params::default()
         };
         let mut n = Owned {
-            x_depop: Some(vec![1.0]),
-            y_depop: Some(vec![2.0]),
+            x_popularity: Some(vec![1.0]),
+            y_popularity: Some(vec![2.0]),
             ..Owned::default()
         };
-        depop_as_cosine(&mut p, &mut n);
-        assert_eq!((p.l2, p.l3), (2.0, 0.0));
+        popularity_as_cosine(&mut p, &mut n);
+        assert_eq!((p.cosine_weight, p.popularity_weight), (2.0, 0.0));
         assert_eq!((n.x_cosine, n.y_cosine), (Some(vec![1.0]), Some(vec![2.0])));
-        assert!(n.x_depop.is_none() && n.y_depop.is_none());
+        assert!(n.x_popularity.is_none() && n.y_popularity.is_none());
     }
 
     #[test]
@@ -304,12 +316,12 @@ mod tests {
     fn permute_y_and_count() {
         let mut n = Owned {
             y_cosine: Some(vec![1.0, 2.0, 3.0]),
-            y_depop: Some(vec![4.0, 5.0, 6.0]),
+            y_popularity: Some(vec![4.0, 5.0, 6.0]),
             ..Owned::default()
         };
         n.permute_y(&[2, 0, 1]);
         assert_eq!(n.y_cosine.as_deref(), Some(&[3.0, 1.0, 2.0][..]));
-        assert_eq!(n.y_depop.as_deref(), Some(&[6.0, 4.0, 5.0][..]));
+        assert_eq!(n.y_popularity.as_deref(), Some(&[6.0, 4.0, 5.0][..]));
         assert_eq!(n.y_arrays(), 2);
     }
 }

@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use similaripy_core::Error;
 use similaripy_core::prep::{self, Csr, Sparse};
 use similaripy_core::similarity::{
-    self as core, ColumnOrder, Options, Phase, Pop, Selector, Similarity, Walk,
+    self as core, ColumnOrder, Options, Phase, Popularity, Selector, Similarity, Walk,
 };
 
 use crate::progress::ProgressBar;
@@ -196,29 +196,29 @@ pub(crate) fn canonical<'py>(
 }
 
 /// 'none', 'sum' or one float32 weight per row / column.
-enum PopArg<'py> {
+enum PopularityArg<'py> {
     None,
     Sum,
     Weights(Ro<'py, f32>),
 }
 
-impl<'py> PopArg<'py> {
+impl<'py> PopularityArg<'py> {
     fn new(v: &Bound<'py, PyAny>) -> PyResult<Self> {
         match v.extract::<&str>() {
             Ok("none") => Ok(Self::None),
             Ok("sum") => Ok(Self::Sum),
             Ok(s) => Err(PyValueError::new_err(format!(
-                "depop weights must be \"none\", \"sum\" or an array, got {s:?}"
+                "popularity must be \"none\", \"sum\" or an array, got {s:?}"
             ))),
             Err(_) => Ok(Self::Weights(v.extract()?)),
         }
     }
 
-    fn pop(&self) -> PyResult<Pop<'_>> {
+    fn pop(&self) -> PyResult<Popularity<'_>> {
         Ok(match self {
-            Self::None => Pop::None,
-            Self::Sum => Pop::Sum,
-            Self::Weights(w) => Pop::Weights(w.as_slice()?),
+            Self::None => Popularity::None,
+            Self::Sum => Popularity::Sum,
+            Self::Weights(w) => Popularity::Weights(w.as_slice()?),
         })
     }
 }
@@ -264,7 +264,7 @@ impl<'a> SelSlices<'a> {
 /// `similaripy_core::similarity` on the canonical copies of `m1` and `m2`
 /// (each a `Sparse`, see `Input`; output columns = m2's): every copy and the
 /// driver run with the GIL released, on the global rayon pool
-/// (`num_threads = 0`) or the calling thread's pool. `pop1` / `pop2`: 'none',
+/// (`num_threads = 0`) or the calling thread's pool. `popularity_row` / `popularity_neighbor`: 'none',
 /// 'sum' or float32 weights; `walk`: (alpha, popularity) or None; selectors:
 /// int64 ids, a `Sparse` or None; `block_size`: 'auto', None or an int > 0;
 /// `column_order`: 'popularity' | 'original'. `progress` ticks per row and
@@ -272,7 +272,7 @@ impl<'a> SelSlices<'a> {
 /// float32, kernel seconds).
 #[pyfunction]
 #[pyo3(signature = (
-    *, m1, m2, k, params, c1, c2, p1, p2, additive_shrink, pop1, pop2, binary, walk,
+    *, m1, m2, k, params, cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, additive_shrink, popularity_row, popularity_neighbor, binary, walk,
     target_rows, filter_cols, target_cols, block_size, column_order, num_threads, progress
 ))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -282,13 +282,13 @@ pub(crate) fn similarity<'py>(
     m2: SparseArg<'py>,
     k: usize,
     params: ParamsArg,
-    c1: f32,
-    c2: f32,
-    p1: f32,
-    p2: f32,
+    cosine_row_exponent: f32,
+    cosine_neighbor_exponent: f32,
+    popularity_row_exponent: f32,
+    popularity_neighbor_exponent: f32,
     additive_shrink: f32,
-    pop1: Bound<'py, PyAny>,
-    pop2: Bound<'py, PyAny>,
+    popularity_row: Bound<'py, PyAny>,
+    popularity_neighbor: Bound<'py, PyAny>,
     binary: bool,
     walk: Option<(f32, bool)>,
     target_rows: Option<Ro<'py, i64>>,
@@ -316,7 +316,10 @@ pub(crate) fn similarity<'py>(
     let (m1, m2) = (Input::from_arg(&m1)?, Input::from_arg(&m2)?);
     let (s1, s2) = (m1.slices()?, m2.slices()?);
     let n_cols = s2.shape.1;
-    let (pop1, pop2) = (PopArg::new(&pop1)?, PopArg::new(&pop2)?);
+    let (popularity_row, popularity_neighbor) = (
+        PopularityArg::new(&popularity_row)?,
+        PopularityArg::new(&popularity_neighbor)?,
+    );
     let (filter, target) = (SelArg::new(filter_cols)?, SelArg::new(target_cols)?);
     let (filter, target) = (
         filter.as_ref().map(SelArg::slices).transpose()?,
@@ -326,13 +329,13 @@ pub(crate) fn similarity<'py>(
     let o = Options {
         k,
         params: params.into(),
-        c1,
-        c2,
-        p1,
-        p2,
+        cosine_row_exponent,
+        cosine_neighbor_exponent,
+        popularity_row_exponent,
+        popularity_neighbor_exponent,
         additive_shrink,
-        pop1: pop1.pop()?,
-        pop2: pop2.pop()?,
+        popularity_row: popularity_row.pop()?,
+        popularity_neighbor: popularity_neighbor.pop()?,
         binary,
         walk: walk.map(|(alpha, popularity)| Walk { alpha, popularity }),
         target_rows,

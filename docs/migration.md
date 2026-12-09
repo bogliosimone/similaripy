@@ -111,7 +111,7 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
     - Norms out of float32 range in `cosine` and `asymmetric_cosine` without a
       shrink (e.g. data scaled by `1e-40` or `3e38`; the sums of squares are
       float64, so `1e-25` or `1e19` work), in `rp3beta` when its `pop^beta`
-      leaves float32 range, and in `s_plus` with a single cosine or depop
+      leaves float32 range, and in `s_plus` with a single cosine or popularity
       term: rescale the input. With a shrink, such inputs still return empty
       rows.
 
