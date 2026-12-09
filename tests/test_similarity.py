@@ -38,13 +38,19 @@ def _dense_scores(m, name, kw):
             den = np.outer((sq + additive) ** c1, (sq + additive) ** (1 - c1))
         elif name == "s_plus":
             xy = xy ** kw.get("alpha", 1.0)
-            l1, l2, l3 = kw.get("l1", 0.5), kw.get("l2", 0.5), kw.get("l3", 0.0)
+            l1, l2, l3 = (kw.get(f"{t}_weight", w) for t, w in (("tversky", 0.5), ("cosine", 0.5), ("popularity", 0.0)))
             raw = A @ A.T
-            p1 = pop ** kw.get("beta1", 0.0) if kw.get("pop1") == "sum" else np.ones_like(pop)
-            p2 = pop ** kw.get("beta2", 0.0) if kw.get("pop2") == "sum" else np.ones_like(pop)
+            p1, p2 = (
+                pop ** kw.get(f"popularity_{side}_exponent", 0.0)
+                if kw.get(f"popularity_{side}", "sum") == "sum"
+                else np.ones_like(pop)
+                for side in ("row", "neighbor")
+            )
+            t1, t2 = kw.get("tversky_alpha", 1.0), kw.get("tversky_beta", 1.0)
+            c1, c2 = kw.get("cosine_row_exponent", 0.5), kw.get("cosine_neighbor_exponent", 0.5)
             den = (
-                l1 * (kw.get("t1", 1.0) * (sq[:, None] - raw) + kw.get("t2", 1.0) * (sq[None, :] - raw) + raw)
-                + l2 * np.outer((sq + additive) ** kw.get("c1", 0.5), (sq + additive) ** kw.get("c2", 0.5))
+                l1 * (t1 * (sq[:, None] - raw) + t2 * (sq[None, :] - raw) + raw)
+                + l2 * np.outer((sq + additive) ** c1, (sq + additive) ** c2)
                 + l3 * np.outer(p1, p2)
             )
             if l1 == l2 == l3 == 0:
@@ -92,16 +98,25 @@ _CASES = [
     (
         "s_plus",
         {
-            "l1": 0.5,
-            "l2": 0.5,
-            "l3": 1,
-            "t1": 1,
-            "t2": 1,
-            "c1": 0.3,
-            "c2": 0.6,
-            "pop2": "sum",
-            "beta2": 0.4,
+            "tversky_weight": 0.5,
+            "cosine_weight": 0.5,
+            "popularity_weight": 1,
+            "tversky_alpha": 0.8,  # unequal pairs: a row / neighbor swap changes the scores
+            "tversky_beta": 0.6,
+            "cosine_row_exponent": 0.3,
+            "cosine_neighbor_exponent": 0.6,
+            "popularity_neighbor_exponent": 0.4,
             "alpha": 1.5,
+        },
+    ),
+    # 'none' = 1 on that side: its exponent is ignored (accepted, not an error)
+    (
+        "s_plus",
+        {
+            "popularity_weight": 1,
+            "popularity_row": "none",
+            "popularity_row_exponent": 0.7,
+            "popularity_neighbor_exponent": 0.4,
         },
     ),
 ]
@@ -173,7 +188,7 @@ def test_s_plus_alpha_without_normalization():
     # Regression: alpha was ignored when no normalization term was active
     m = random_csr(80, 30, density=0.1).tocsr()
     xy = (m @ m.T).toarray()
-    out = sim.s_plus(m, l1=0, l2=0, l3=0, alpha=2, k=m.shape[0], verbose=False)
+    out = sim.s_plus(m, tversky_weight=0, cosine_weight=0, popularity_weight=0, alpha=2, k=m.shape[0], verbose=False)
     np.testing.assert_allclose(out.toarray(), xy**2, rtol=1e-5)
 
 
@@ -228,7 +243,13 @@ _SIGNED_CASES = [
     ("tversky", {"alpha": 0.8, "beta": 0.6}),
     (
         "s_plus",
-        {"l1": 0.5, "l2": 0.5, "l3": 1, "t1": 1, "t2": 1, "pop1": "sum", "pop2": "sum", "beta1": 0.3, "beta2": 0.4},
+        {
+            "tversky_weight": 0.5,
+            "cosine_weight": 0.5,
+            "popularity_weight": 1,
+            "popularity_row_exponent": 0.3,
+            "popularity_neighbor_exponent": 0.4,
+        },
     ),
 ]
 

@@ -18,7 +18,7 @@ import similaripy as sim   # sim.cosine, sim.rp3beta, ...
 | `tversky(alpha=1.0, beta=1.0)` | Tversky similarity, a generalization of Jaccard and Dice. |
 | `p3alpha(alpha=1.0)` | Graph-based similarity computed as normalized matrix multiplication with `alpha` exponentiation. |
 | `rp3beta(alpha=0.75, beta=0.3)` | P3alpha variant that penalizes popular items with a `beta` exponent. |
-| `s_plus(l1=0.5, l2=0.5, l3=0.0, t1=1.0, t2=1.0, c1=0.5, c2=0.5, alpha=1, pop1='none', pop2='none', beta1=0.0, beta2=0.0)` | Hybrid similarity model that combines Tversky and Cosine normalizations with RP3Beta-style depopularization, controlled by tunable weights. The `pop1` and `pop2` parameters define item popularity weights and may be provided as custom arrays of arbitrary values, or initialized with built-in options: `'sum'`: use the sum of `|x|` per item (the interaction count on binary input); `'none'`: disable popularity weighting  *(default: `'none'`)* |
+| `s_plus(tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=0.0, popularity_neighbor_exponent=0.0, alpha=1)` | Hybrid similarity model that combines Tversky and Cosine normalizations with RP3Beta-style depopularization, controlled by tunable weights. The `popularity_row` and `popularity_neighbor` parameters define item popularity weights and may be provided as custom arrays of arbitrary values, or initialized with built-in options: `'sum'`: use the sum of `|x|` per item (the interaction count on binary input); `'none'`: 1 for every item (that side's factor is off)  *(default: `'sum'`)* |
 
 ## Common Parameters
 
@@ -47,9 +47,9 @@ The shrinkage equations are displayed with the cosine normalization for simplici
 
 | Shrink type | Applies to |
 |-------------|------------|
-| `stabilized` | Every similarity with a denominator: all but `dot_product`, `p3alpha` and `s_plus` with `l1 = l2 = l3 = 0` (there it would divide every score by the same constant). |
+| `stabilized` | Every similarity with a denominator: all but `dot_product`, `p3alpha` and `s_plus` with `tversky_weight = cosine_weight = popularity_weight = 0` (there it would divide every score by the same constant). |
 | `bayesian` | Every similarity (non-negative input only: see [Signed Input](signed-input.md)). |
-| `additive` | The cosine norms: `cosine`, `asymmetric_cosine`, `s_plus` with `l2 != 0`. |
+| `additive` | The cosine norms: `cosine`, `asymmetric_cosine`, `s_plus` with `cosine_weight != 0`. |
 
 ### Stabilized Shrinkage
 $s_{xy} = \frac{x \cdot y}{\sqrt{\sum_i x_i^2} \cdot \sqrt{\sum_i y_i^2} + h}$
@@ -106,7 +106,7 @@ $s_{xy} = \frac{x \cdot y}{\frac{1}{2}|x| + \frac{1}{2}|y|}$
 $s_{xy} = \frac{x \cdot y}{\alpha(|x| - x \cdot y) + \beta(|y| - x \cdot y) + x \cdot y}$
 
 - **`α`**, **`β`**: Tversky coefficients `>= 0`
-- **Pair rule:** the denominator must stay `> 0` on every pair, so `α + β = 1` or `4αβ > (1 - α - β)²` is needed when `α + β > 1` on weighted (non-binary) input, and also when `α + β < 1` on [signed input](signed-input.md); otherwise `ValueError`. Binary and 0/1 data are exempt; in `s_plus` the rule applies to `t1`/`t2` when `l1 != 0`.
+- **Pair rule:** the denominator must stay `> 0` on every pair, so `α + β = 1` or `4αβ > (1 - α - β)²` is needed when `α + β > 1` on weighted (non-binary) input, and also when `α + β < 1` on [signed input](signed-input.md); otherwise `ValueError`. Binary and 0/1 data are exempt; in `s_plus` the rule applies to `tversky_alpha`/`tversky_beta` when `tversky_weight != 0`.
 
 ### P3α
 $s_{xy} =  x^\alpha \cdot  y^\alpha$
@@ -128,10 +128,10 @@ $s_{xy} = \frac{x^\alpha \cdot y^\alpha}{{pop}(y)^\beta}$
 
 $s_{xy} = \frac{(x \cdot y)^\alpha}{l_1 \left(t_1(|x| - x \cdot y) + t_2(|y| - x \cdot y) + x \cdot y\right) + l_2\left(\sum x_i^2\right)^{c_1} \cdot \left(\sum y_i^2\right)^{c_2} + l_3(pop_1(x)^{\beta_1} \cdot pop_2(y)^{\beta_2})}$
 
-- **`l1`**, **`l2`**: Tversky, Cosine normalization strength `>= 0`
-- **`l3`**: Popularity penalization strength `>= 0`
-- **`t1`**, **`t2`**: Tversky coefficients `>= 0` (the [Tversky](#tversky) pair rule applies when `l1 != 0`)
-- **`c1`**, **`c2`**: Cosine weighting exponents `>= 0`
-- **`α`**: Power of the raw overlap `x · y`, `> 0` (different from P3α)
-- **`β1`**, **`β2`**: Popularity penalization coefficient for the item x/y `>= 0`
-- **`pop(x)`**, **`pop(y)`**: Popularity value for the item x/y
+- **`l1`**, **`l2`** (`tversky_weight`, `cosine_weight`): Tversky, Cosine normalization strength `>= 0`
+- **`l3`** (`popularity_weight`): Popularity penalization strength `>= 0`
+- **`t1`**, **`t2`** (`tversky_alpha`, `tversky_beta`): Tversky coefficients `>= 0` (the [Tversky](#tversky) pair rule applies when `tversky_weight != 0`)
+- **`c1`**, **`c2`** (`cosine_row_exponent`, `cosine_neighbor_exponent`): Cosine weighting exponents `>= 0`
+- **`α`** (`alpha`): Power of the raw overlap `x · y`, `> 0` (different from P3α)
+- **`β1`**, **`β2`** (`popularity_row_exponent`, `popularity_neighbor_exponent`): Popularity penalization coefficient for the item x/y `>= 0`
+- **`pop(x)`**, **`pop(y)`** (`popularity_row`, `popularity_neighbor`): Popularity value for the item x/y

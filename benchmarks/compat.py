@@ -10,7 +10,8 @@ lack `SparseKNN(item_order=)`, builds before W1 `SparseKNN.load(block_size=)`
 spell `exclude_history` as `exclude_seen`, builds before lane A's A3 take per-user include /
 exclude lists in the core batch call (5 arguments, shared lists after: 2), builds before A5 spell
 `layout`, `candidate_ids`, `save_model` / `load_model` as `item_order`, `candidate_items`,
-`save` / `load`. Its similarity signatures match v1 by name; it defaults to verbose=True and
+`save` / `load`, builds before N2 PR 1 spell the s_plus keywords `l1`, `t1`, `pop1`, `beta1`, ... (0.7.0's).
+0.7.0's other similarity keywords match v1 by name; it defaults to verbose=True and
 format_output='coo' (the harness always passes both) and spells the library's block size 0
 (v1: 'auto'), so 'auto' is left out of the call.
 """
@@ -88,6 +89,28 @@ def item_order_kwargs(order):
     if LAYOUT is None:
         raise ValueError("--item-order: this build's SparseKNN has no layout")
     return {LAYOUT: order}
+
+
+# N2 PR 1: s_plus keywords by term and side; 0.7.0 and older v1 builds take the short ones.
+_S_PLUS_OLD = {
+    "tversky_weight": "l1",
+    "cosine_weight": "l2",
+    "popularity_weight": "l3",
+    "tversky_alpha": "t1",
+    "tversky_beta": "t2",
+    "cosine_row_exponent": "c1",
+    "cosine_neighbor_exponent": "c2",
+    "popularity_row": "pop1",
+    "popularity_neighbor": "pop2",
+    "popularity_row_exponent": "beta1",
+    "popularity_neighbor_exponent": "beta2",
+}
+_S_PLUS_NEW = "tversky_weight" in inspect.signature(sim.s_plus).parameters
+
+
+def s_plus_kwargs(kwargs):
+    """s_plus keywords in this build's spelling (new names in, the short 0.x ones for a build before the rename)."""
+    return dict(kwargs) if _S_PLUS_NEW else {_S_PLUS_OLD.get(k, k): v for k, v in kwargs.items()}
 
 
 def block_size_kwargs(block_size):

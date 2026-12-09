@@ -186,7 +186,11 @@ def _signed_m(seed=0):
     [
         ("cosine", {"shrink": 5, "shrink_type": "bayesian"}, "shrink_type='bayesian'.*not supported on signed"),
         ("dot_product", {"shrink": 5, "shrink_type": "bayesian"}, "shrink_type='bayesian'.*not supported on signed"),
-        ("s_plus", {"l1": 1, "l2": 0, "t1": 0.2, "t2": 0.2}, "denominator <= 0 on some pairs of signed input"),
+        (
+            "s_plus",
+            {"tversky_weight": 1, "cosine_weight": 0, "tversky_alpha": 0.2, "tversky_beta": 0.2},
+            "denominator <= 0 on some pairs of signed input",
+        ),
         ("s_plus", {"alpha": 2}, r"a1 \(alpha\) must be 1 on signed"),
         ("s_plus", {"alpha": 0.5}, r"a1 \(alpha\) must be 1 on signed"),
         ("tversky", {"alpha": 0.2, "beta": 0.2}, "denominator <= 0 on some pairs of signed input"),
@@ -229,7 +233,16 @@ def test_tversky_denominator_rule(alpha, beta, data, ok):
     kw = {"alpha": alpha, "beta": beta, "k": 5, "binary": data == "binary", "verbose": False}
     if ok:
         sim.tversky(m, **kw)
-        sim.s_plus(m, l1=1, l2=0, t1=alpha, t2=beta, k=5, binary=data == "binary", verbose=False)
+        sim.s_plus(
+            m,
+            tversky_weight=1,
+            cosine_weight=0,
+            tversky_alpha=alpha,
+            tversky_beta=beta,
+            k=5,
+            binary=data == "binary",
+            verbose=False,
+        )
     else:
         with pytest.raises(ValueError, match=r"t1, t2 \(tversky alpha, beta\)"):
             sim.tversky(m, **kw)
@@ -257,16 +270,16 @@ def test_weighted_tversky_rule_closes_negative_denominator():
 
 
 def test_signed_depop_sum_uses_abs():
-    # pop 'sum' = sum of |x|: on |m| (same pattern) the denominators are the same
+    # popularity 'sum' = sum of |x|: on |m| (same pattern) the denominators are the same
     m = _signed_m()
     kw = {
-        "l1": 0,
-        "l2": 0,
-        "l3": 1,
-        "pop1": "sum",
-        "pop2": "sum",
-        "beta1": 0.5,
-        "beta2": 0.5,
+        "tversky_weight": 0,
+        "cosine_weight": 0,
+        "popularity_weight": 1,
+        "popularity_row": "sum",
+        "popularity_neighbor": "sum",
+        "popularity_row_exponent": 0.5,
+        "popularity_neighbor_exponent": 0.5,
         "k": 60,
         "verbose": False,
     }
@@ -274,7 +287,7 @@ def test_signed_depop_sum_uses_abs():
     xy, xy_abs = (m @ m.T).toarray(), (a @ a.T).toarray()
     den = np.divide(
         xy_abs, sim.s_plus(a, **kw).toarray(), out=np.zeros_like(xy_abs), where=xy_abs != 0
-    )  # pop1 pop2 per pair, from the non-negative run
+    )  # row x neighbor popularity per pair, from the non-negative run
     got = sim.s_plus(m, **kw).toarray()
     expected = np.divide(xy, den, out=np.zeros_like(xy), where=den != 0)
     expected[expected <= 0] = 0
@@ -354,14 +367,14 @@ _BAD_PARAMS = [
     ("s_plus", {"alpha": 0}, "alpha"),
     ("s_plus", {"alpha": -1}, "alpha"),
     ("s_plus", {"alpha": np.nan}, "alpha"),
-    ("s_plus", {"l2": -1}, "l2"),
-    ("s_plus", {"c1": np.inf}, "c1"),
-    ("s_plus", {"beta1": -1, "l3": 1}, "beta1"),
-    ("s_plus", {"pop2": np.ones(5)}, "array of length 60"),
-    ("s_plus", {"pop2": "max"}, "pop2"),
-    ("s_plus", {"pop1": None}, 'pop1 must be "none", "sum"'),
-    ("s_plus", {"pop1": np.zeros(60), "l3": 1}, "on every row/column with entries"),
-    ("s_plus", {"pop2": -np.ones(60), "l3": 1}, "finite and >= 0"),
+    ("s_plus", {"cosine_weight": -1}, "cosine_weight"),
+    ("s_plus", {"cosine_row_exponent": np.inf}, "cosine_row_exponent"),
+    ("s_plus", {"popularity_row_exponent": -1, "popularity_weight": 1}, "popularity_row_exponent"),
+    ("s_plus", {"popularity_neighbor": np.ones(5)}, "array of length 60"),
+    ("s_plus", {"popularity_neighbor": "max"}, "popularity_neighbor"),
+    ("s_plus", {"popularity_row": None}, 'popularity_row must be "none", "sum"'),
+    ("s_plus", {"popularity_row": np.zeros(60), "popularity_weight": 1}, "on every row/column with entries"),
+    ("s_plus", {"popularity_neighbor": -np.ones(60), "popularity_weight": 1}, "finite and >= 0"),
 ]
 
 
@@ -377,25 +390,26 @@ def test_rejects_dense_matrix1():
 
 
 def test_zero_weight_on_empty_columns_accepted():
-    # pop as interaction counts is 0 for items nobody touched: never scored, so allowed.
+    # popularity as interaction counts is 0 for items nobody touched: never scored, so allowed.
     m = _m(60, 60)
     m = sp.csr_array(m.multiply((np.arange(60) != 7).astype(np.float32)))  # column 7 empty
     m.eliminate_zeros()
     counts = np.diff(m.tocsc().indptr).astype(np.float64)
     assert counts[7] == 0
     ones = np.where(counts == 0, 1.0, counts)
-    kw = {"l1": 0, "l2": 0, "l3": 1, "beta2": 0.5, "k": 10, "verbose": False}
-    _same(sim.s_plus(m.T, m, pop2=counts, **kw), sim.s_plus(m.T, m, pop2=ones, **kw))
+    kw = {"tversky_weight": 0, "cosine_weight": 0, "popularity_weight": 1, "popularity_neighbor_exponent": 0.5}
+    kw |= {"k": 10, "verbose": False}
+    _same(sim.s_plus(m.T, m, popularity_neighbor=counts, **kw), sim.s_plus(m.T, m, popularity_neighbor=ones, **kw))
 
 
 def test_accepts_numpy_scalars_and_sequences():
     # Validation must not reject numpy types or tuples the old code took.
     m = _m(60, 60)
-    ref = sim.s_plus(m, l3=1, pop1=list(np.arange(1, 61)), k=np.int64(5), verbose=False)
+    ref = sim.s_plus(m, popularity_weight=1, popularity_row=list(np.arange(1, 61)), k=np.int64(5), verbose=False)
     out = sim.s_plus(
         m,
-        l3=1,
-        pop1=tuple(np.arange(1, 61)),
+        popularity_weight=1,
+        popularity_row=tuple(np.arange(1, 61)),
         k=5,
         verbose=np.True_,
         target_rows=np.arange(60, dtype=np.int64),
