@@ -37,20 +37,27 @@ def _dense_scores(m, name, kw):
             c1 = kw.get("alpha", 0.5)
             den = np.outer((sq + additive) ** c1, (sq + additive) ** (1 - c1))
         elif name == "s_plus":
-            xy = xy ** kw.get("alpha", 1.0)
+
+            def side(M, s):  # one side's input step, on the rows of M
+                if kw.get(f"input_{s}_norm", "none") == "l1":
+                    M = M / np.maximum(np.abs(M).sum(axis=1, keepdims=True), 1e-300)
+                return np.sign(M) * np.abs(M) ** kw.get(f"input_{s}_exponent", 1.0)
+
+            X, Y = side(A, "row"), side(A.T, "neighbor")  # matrix2 = A.T
+            xy = X @ Y
+            sx, sy = (X**2).sum(axis=1), (Y**2).sum(axis=0)
             l1, l2, l3 = (kw.get(f"{t}_weight", w) for t, w in (("tversky", 0.5), ("cosine", 0.5), ("popularity", 0.0)))
-            raw = A @ A.T
             p1, p2 = (
-                pop ** kw.get(f"popularity_{side}_exponent", 0.0)
-                if kw.get(f"popularity_{side}", "sum") == "sum"
+                pop ** kw.get(f"popularity_{s}_exponent", e)  # the raw values, before the input step
+                if kw.get(f"popularity_{s}", "sum") == "sum"
                 else np.ones_like(pop)
-                for side in ("row", "neighbor")
+                for s, e in (("row", 1.0), ("neighbor", 0.3))
             )
             t1, t2 = kw.get("tversky_alpha", 1.0), kw.get("tversky_beta", 1.0)
             c1, c2 = kw.get("cosine_row_exponent", 0.5), kw.get("cosine_neighbor_exponent", 0.5)
             den = (
-                l1 * (t1 * (sq[:, None] - raw) + t2 * (sq[None, :] - raw) + raw)
-                + l2 * np.outer((sq + additive) ** c1, (sq + additive) ** c2)
+                l1 * (t1 * (sx[:, None] - xy) + t2 * (sy[None, :] - xy) + xy)
+                + l2 * np.outer((sx + additive) ** c1, (sy + additive) ** c2)
                 + l3 * np.outer(p1, p2)
             )
             if l1 == l2 == l3 == 0:
@@ -106,7 +113,10 @@ _CASES = [
             "cosine_row_exponent": 0.3,
             "cosine_neighbor_exponent": 0.6,
             "popularity_neighbor_exponent": 0.4,
-            "alpha": 1.5,
+            # the input step on one side each: row l1 + power, neighbor power only
+            "input_row_norm": "l1",
+            "input_row_exponent": 0.8,
+            "input_neighbor_exponent": 1.5,
         },
     ),
     # 'none' = 1 on that side: its exponent is ignored (accepted, not an error)
@@ -184,14 +194,74 @@ def test_exclude_neighbors_matrix():
     _check_scores(out, scores, 50)
 
 
-def test_s_plus_alpha_without_normalization():
-    # Regression: alpha was ignored when no normalization term was active
+# ---- Every similarity is an s_plus setting (docs/similarity.md, the preset table) ----
+
+_WALK = {"tversky_weight": 0, "cosine_weight": 0, "input_row_norm": "l1", "input_neighbor_norm": "l1"}
+_PRESETS = [
+    ("dot_product", {}, {"tversky_weight": 0, "cosine_weight": 0}),
+    ("cosine", {}, {"tversky_weight": 0, "cosine_weight": 1}),
+    (
+        "asymmetric_cosine",
+        {"alpha": 0.2},
+        {"tversky_weight": 0, "cosine_weight": 1, "cosine_row_exponent": 0.2, "cosine_neighbor_exponent": 0.8},
+    ),
+    (
+        "tversky",
+        {"alpha": 0.8, "beta": 0.4},
+        {"tversky_weight": 1, "cosine_weight": 0, "tversky_alpha": 0.8, "tversky_beta": 0.4},
+    ),
+    ("jaccard", {}, {"tversky_weight": 1, "cosine_weight": 0}),
+    ("dice", {}, {"tversky_weight": 1, "cosine_weight": 0, "tversky_alpha": 0.5, "tversky_beta": 0.5}),
+    ("p3alpha", {}, {**_WALK, "input_row_exponent": 1.0, "input_neighbor_exponent": 1.0}),
+    ("p3alpha", {"alpha": 0.8}, {**_WALK, "input_row_exponent": 0.8, "input_neighbor_exponent": 0.8}),
+    (
+        "rp3beta",
+        {},
+        {
+            **_WALK,
+            "input_row_exponent": 0.75,
+            "input_neighbor_exponent": 0.75,
+            "popularity_weight": 1,
+            "popularity_row_exponent": 0,
+            "popularity_neighbor_exponent": 0.3,
+        },
+    ),
+    (
+        "rp3beta",
+        {"alpha": 0.5, "beta": 0.6},
+        {
+            **_WALK,
+            "input_row_exponent": 0.5,
+            "input_neighbor_exponent": 0.5,
+            "popularity_weight": 1,
+            "popularity_row_exponent": 0,
+            "popularity_neighbor_exponent": 0.6,
+        },
+    ),
+]
+
+
+@pytest.mark.parametrize("name, kw, preset", _PRESETS, ids=[f"{n}-{i}" for i, (n, _, _) in enumerate(_PRESETS)])
+@pytest.mark.parametrize("binary", [False, True])
+def test_similarity_is_an_s_plus_preset(name, kw, preset, binary):
+    # The same route (the private s_plus) with the same arguments: the same bits.
+    # Pins the docs table and the s_plus defaults the presets rely on.
     m = random_csr(80, 30, density=0.1).tocsr()
-    xy = (m @ m.T).toarray()
-    out = sim.s_plus(
-        m, tversky_weight=0, cosine_weight=0, popularity_weight=0, alpha=2, k=m.shape[0], show_progress=False
-    )
-    np.testing.assert_allclose(out.toarray(), xy**2, rtol=1e-5)
+    a = getattr(sim, name)(m, binary=binary, show_progress=False, **kw)
+    b = sim.s_plus(m, binary=binary, show_progress=False, **preset)
+    for x, y in ((a.indptr, b.indptr), (a.indices, b.indices), (a.data, b.data)):
+        np.testing.assert_array_equal(x, y)
+
+
+def test_binary_input_exponent_without_l1_stays_binary():
+    # 1^e = 1: an input exponent without the l1 norm leaves binary input binary
+    # (the core's `binary` flag for the score rules), the same scores as without it.
+    m = random_csr(80, 30, density=0.1).tocsr()
+    kw = {"binary": True, "show_progress": False}
+    a = sim.s_plus(m, input_row_exponent=0.5, input_neighbor_exponent=2.0, **kw)
+    b = sim.s_plus(m, **kw)
+    for x, y in ((a.indptr, b.indptr), (a.indices, b.indices), (a.data, b.data)):
+        np.testing.assert_array_equal(x, y)
 
 
 @pytest.mark.parametrize("name", ["p3alpha", "rp3beta"])
@@ -277,14 +347,29 @@ def test_signed_float_input_matches_dense_reference(name, kw):
     _check_scores(out, _dense_scores(m, name, kw), 5, 0.0)
 
 
-@pytest.mark.parametrize("name, beta", [("p3alpha", None), ("rp3beta", 0.6)])
+@pytest.mark.parametrize(
+    "name, kw",
+    [
+        ("p3alpha", {"alpha": 0.8}),
+        ("rp3beta", {"alpha": 0.8, "beta": 0.6}),
+        # the input step under tversky + cosine: sign(x) |x|^e after the l1 norm by sum |x|
+        (
+            "s_plus",
+            {
+                "input_row_norm": "l1",
+                "input_neighbor_norm": "l1",
+                "input_row_exponent": 0.5,
+                "input_neighbor_exponent": 0.5,
+            },
+        ),
+    ],
+)
 @pytest.mark.parametrize("block_size", [None, 8])
 @pytest.mark.parametrize("k", [5, 60])
 @pytest.mark.parametrize("integer", [True, False])
-def test_signed_random_walk_matches_dense_reference(name, beta, block_size, k, integer):
+def test_signed_random_walk_matches_dense_reference(name, kw, block_size, k, integer):
     # threshold 1e-4: well below the scores (~1e-2), above f32 residues of cancelled sums
     m = _signed_matrix(integer=integer)
-    kw = {"alpha": 0.8} if beta is None else {"alpha": 0.8, "beta": beta}
     scores = _dense_scores(m, name, kw)
     assert (scores < -1e-4).any()
     out = getattr(sim, name)(m, k=k, threshold=1e-4, block_size=block_size, show_progress=False, **kw)

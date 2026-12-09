@@ -10,10 +10,9 @@ use crate::kernel::Params;
 use crate::prep::{Csr, LEAF_NNZ, par_leaves_one};
 
 /// One cosine term (or popularity, after `popularity_as_cosine`; an additive shrink sits
-/// inside the norms), no power, no other term or shrink.
+/// inside the norms), no other term or shrink.
 pub(crate) fn product_form(p: &Params) -> bool {
-    p.a1 == 1.0
-        && p.tversky_weight == 0.0
+    p.tversky_weight == 0.0
         && (p.cosine_weight != 0.0) != (p.popularity_weight != 0.0)
         && p.stabilized_shrink == 0.0
         && p.bayesian_shrink == 0.0
@@ -101,7 +100,6 @@ mod tests {
         assert!(p(|p| p.popularity_weight = 1.0));
         assert!(!p(|_| ()), "no term: plain dot already");
         assert!(!p(|p| (p.cosine_weight, p.popularity_weight) = (1.0, 1.0)));
-        assert!(!p(|p| (p.cosine_weight, p.a1) = (1.0, 0.5)));
         assert!(!p(|p| (p.cosine_weight, p.tversky_weight) = (1.0, 1.0)));
         assert!(!p(|p| (p.cosine_weight, p.stabilized_shrink) = (1.0, 1.0)));
         assert!(!p(|p| (p.cosine_weight, p.bayesian_shrink) = (1.0, 1.0)));

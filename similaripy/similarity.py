@@ -718,7 +718,10 @@ def p3alpha(
         num_threads=num_threads,
         block_size=block_size,
         binary=binary,
-        walk=(alpha, False),
+        input_row_norm="l1",
+        input_neighbor_norm="l1",
+        input_row_exponent=alpha,
+        input_neighbor_exponent=alpha,
     )
 
 
@@ -802,8 +805,11 @@ def rp3beta(
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,
-        popularity_neighbor_exponent=beta,
         popularity_weight=1,
+        popularity_row="sum",
+        popularity_neighbor="sum",
+        popularity_row_exponent=0,
+        popularity_neighbor_exponent=beta,
         k=k,
         stabilized_shrink=stabilized_shrink,
         bayesian_shrink=bayesian_shrink,
@@ -817,7 +823,10 @@ def rp3beta(
         num_threads=num_threads,
         block_size=block_size,
         binary=binary,
-        walk=(alpha, True),
+        input_row_norm="l1",
+        input_neighbor_norm="l1",
+        input_row_exponent=alpha,
+        input_neighbor_exponent=alpha,
     )
 
 
@@ -835,9 +844,12 @@ def s_plus(
     cosine_neighbor_exponent: float = 0.5,
     popularity_row: Literal["none", "sum"] | np.ndarray = "sum",
     popularity_neighbor: Literal["none", "sum"] | np.ndarray = "sum",
-    popularity_row_exponent: float = 0.0,
-    popularity_neighbor_exponent: float = 0.0,
-    alpha: float = 1.0,
+    popularity_row_exponent: float = 1.0,
+    popularity_neighbor_exponent: float = 0.3,
+    input_row_norm: Literal["none", "l1"] = "none",
+    input_neighbor_norm: Literal["none", "l1"] = "none",
+    input_row_exponent: float = 1.0,
+    input_neighbor_exponent: float = 1.0,
     k: int = 100,
     shrink: float = 0.0,
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
@@ -854,7 +866,8 @@ def s_plus(
     """
     Top-k S-Plus similarities: Tversky and cosine normalizations with an RP3beta-style popularity
     penalization, each with its own weight. A row is a row of matrix1, a neighbor a
-    column of matrix2 (a row of matrix1 when matrix2 is None).
+    column of matrix2 (a row of matrix1 when matrix2 is None). Every other similarity
+    here is an s_plus setting (the preset table in the Similarities guide).
 
     Args:
         matrix1: (n_rows, d) sparse matrix, e.g. `URM.T` for item-item: values finite,
@@ -874,18 +887,28 @@ def s_plus(
             cosine term.
         popularity_row: Where the rows' popularity comes from: 'sum' (the sum of |x| over
             the row), 'none' (1 for every row), or a custom array of length n_rows
-            (finite, >= 0; > 0 on rows with entries).
+            (finite, >= 0; > 0 on rows with entries). 'sum' counts the values passed in
+            (after `binary`), before the input norm and exponent: a popular item stays
+            popular when the rows are l1-normalized.
         popularity_neighbor: Where the neighbors' popularity comes from: 'sum' (the sum
-            of |x| over the column of matrix2), 'none', or a custom array of length
-            n_cols (finite, >= 0; > 0 on columns with entries).
+            of |x| over the column of matrix2, before the input step, as for the row),
+            'none', or a custom array of length n_cols (finite, >= 0; > 0 on columns
+            with entries).
         popularity_row_exponent: Exponent (>= 0) of the row's popularity; ignored when
             the popularity is 'none'.
         popularity_neighbor_exponent: Exponent (>= 0) of the neighbor's popularity;
             ignored when the popularity is 'none'. With 'sum' on binary input this is
             rp3beta's `beta` (the neighbor's degree).
-        alpha: Power applied to the raw similarity value before normalizations (also without
-            them); must be > 0, and 1 on signed input (a power of a negative score is NaN or
-            positive).
+        input_row_norm: 'l1' scales each row of matrix1 to sum 1 in |x| (transition
+            probabilities, as p3alpha's first step); 'none' keeps the values. Applied
+            before `input_row_exponent`.
+        input_neighbor_norm: 'l1' scales each row of matrix2 to sum 1 in |x|: each
+            feature's values over the neighbors (item-item on `URM.T`: each user's
+            history), the random walk's step back. Not the neighbor's own vector (a
+            column of matrix2). Applied before `input_neighbor_exponent`.
+        input_row_exponent: Every value of matrix1 becomes sign(x) |x|^e (> 0; 1 = unchanged),
+            after `input_row_norm`. p3alpha's `alpha`, with the norm 'l1'.
+        input_neighbor_exponent: The same on matrix2, after `input_neighbor_norm`.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
@@ -943,11 +966,14 @@ def s_plus(
         tversky_beta=tversky_beta,
         cosine_row_exponent=cosine_row_exponent,
         cosine_neighbor_exponent=cosine_neighbor_exponent,
-        a1=alpha,
         popularity_row=popularity_row,
         popularity_neighbor=popularity_neighbor,
         popularity_row_exponent=popularity_row_exponent,
         popularity_neighbor_exponent=popularity_neighbor_exponent,
+        input_row_norm=input_row_norm,
+        input_neighbor_norm=input_neighbor_norm,
+        input_row_exponent=input_row_exponent,
+        input_neighbor_exponent=input_neighbor_exponent,
         k=k,
         stabilized_shrink=stabilized_shrink,
         bayesian_shrink=bayesian_shrink,

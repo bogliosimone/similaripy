@@ -9,7 +9,7 @@ use pyo3::prelude::*;
 use similaripy_core::Error;
 use similaripy_core::prep::{self, Csr, Sparse};
 use similaripy_core::similarity::{
-    self as core, ColumnOrder, Options, Phase, Popularity, Selector, Similarity, Walk,
+    self as core, ColumnOrder, Options, Phase, Popularity, Selector, Similarity,
 };
 
 use crate::progress::ProgressBar;
@@ -265,14 +265,14 @@ impl<'a> SelSlices<'a> {
 /// (each a `Sparse`, see `Input`; output columns = m2's): every copy and the
 /// driver run with the GIL released, on the global rayon pool
 /// (`num_threads = 0`) or the calling thread's pool. `popularity_row` / `popularity_neighbor`: 'none',
-/// 'sum' or float32 weights; `walk`: (alpha, popularity) or None; selectors:
+/// 'sum' or float32 weights; `input_row` / `input_neighbor`: (l1, exponent); selectors:
 /// int64 ids, a `Sparse` or None; `block_size`: 'auto', None or an int > 0;
 /// `column_order`: 'popularity' | 'original'. `progress` ticks per row and
 /// shows the core's phases. Returns (indptr int64, indices int32, data
 /// float32, kernel seconds).
 #[pyfunction]
 #[pyo3(signature = (
-    *, m1, m2, k, params, cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, additive_shrink, popularity_row, popularity_neighbor, binary, walk,
+    *, m1, m2, k, params, cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, additive_shrink, popularity_row, popularity_neighbor, binary, input_row, input_neighbor,
     rows, exclude_neighbors, include_neighbors, block_size, column_order, num_threads, progress
 ))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -290,7 +290,8 @@ pub(crate) fn similarity<'py>(
     popularity_row: Bound<'py, PyAny>,
     popularity_neighbor: Bound<'py, PyAny>,
     binary: bool,
-    walk: Option<(f32, bool)>,
+    input_row: (bool, f32),
+    input_neighbor: (bool, f32),
     rows: Option<Ro<'py, i64>>,
     exclude_neighbors: Option<Bound<'py, PyAny>>,
     include_neighbors: Option<Bound<'py, PyAny>>,
@@ -340,7 +341,14 @@ pub(crate) fn similarity<'py>(
         popularity_row: popularity_row.pop()?,
         popularity_neighbor: popularity_neighbor.pop()?,
         binary,
-        walk: walk.map(|(alpha, popularity)| Walk { alpha, popularity }),
+        input_row: core::Input {
+            l1: input_row.0,
+            exponent: input_row.1,
+        },
+        input_neighbor: core::Input {
+            l1: input_neighbor.0,
+            exponent: input_neighbor.1,
+        },
         rows,
         exclude_neighbors: None,
         include_neighbors: None,

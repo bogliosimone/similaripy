@@ -50,7 +50,6 @@ impl<'a> Norms<'a> {
 /// Scoring weights, same meaning as the `s_plus` arguments.
 #[derive(Clone, Copy)]
 pub struct Params {
-    pub a1: f32,
     pub tversky_weight: f32,
     pub cosine_weight: f32,
     pub popularity_weight: f32,
@@ -65,7 +64,6 @@ impl Default for Params {
     /// Plain dot product.
     fn default() -> Self {
         Self {
-            a1: 1.0,
             tversky_weight: 0.0,
             cosine_weight: 0.0,
             popularity_weight: 0.0,
@@ -334,7 +332,7 @@ struct RowTerms {
 // the per-column weight tests drop out of the common workloads. A `u8`: enum
 // const generics aren't stable.
 
-/// Raw `xy_pow`: no denominator term, no shrink (dot product).
+/// Raw `xy`: no denominator term, no shrink (dot product).
 const DOT: u8 = 0;
 /// `cosine_weight` only, stabilized shrink allowed (cosine, asymmetric cosine).
 const COSINE: u8 = 1;
@@ -397,12 +395,11 @@ impl Params {
             || self.bayesian_shrink != 0.0
     }
 
-    /// The s_plus score of one column. `a1` applies with or without a
-    /// denominator; with no denominator term the value is `xy_pow`, times the
-    /// bayesian factor if set.
+    /// The s_plus score of one column. With no denominator term the value is
+    /// `xy`, times the bayesian factor if set.
     ///
     /// Reject bound: `bound` is `k1_bound(floor)`. With a denominator (`COSINE`,
-    /// `FULL`) a column whose `xy_pow < bound * den` (den > 0) scores below
+    /// `FULL`) a column whose `xy < bound * den` (den > 0) scores below
     /// `floor` for sure and returns NaN before any division; every other
     /// column takes the exact path. The caller's `val >= floor` drops the NaN
     /// as it would have dropped the score (and LLVM folds that compare: the
@@ -411,12 +408,11 @@ impl Params {
     ///
     /// # Safety
     /// `col` is in range of every norm pair whose weight is non-zero; `x` is
-    /// `row_terms` of the row. `POW` must equal `a1 != 1.0` (see
-    /// `Scratch::drain`), `MODE` must be `self.mode()` or `FULL`. `DOT` and
+    /// `row_terms` of the row. `MODE` must be `self.mode()` or `FULL`. `DOT` and
     /// `COSINE` give the same bits as `FULL`: they only skip terms that are +0.0
     /// (which flips a -0.0 den to +0.0, both take den == 0).
     #[inline(always)]
-    unsafe fn score<const POW: bool, const MODE: u8>(
+    unsafe fn score<const MODE: u8>(
         &self,
         n: &NormSlices,
         x: &RowTerms,
@@ -424,22 +420,21 @@ impl Params {
         xy: f32,
         bound: f32,
     ) -> f32 {
-        let xy_pow = if POW { xy.powf(self.a1) } else { xy };
         if MODE == DOT {
-            return xy_pow;
+            return xy;
         }
         if MODE == COSINE {
             // SAFETY: caller contract, checked in `validate`.
             let cs = self.cosine_weight * (x.cosine * unsafe { n.y_cosine.get_unchecked(col) });
             let den = cs + self.stabilized_shrink;
-            if den > 0.0 && xy_pow < bound * den {
+            if den > 0.0 && xy < bound * den {
                 return f32::NAN;
             }
             // den == 0 with cosine_weight != 0: 0, as FULL.
-            return if den != 0.0 { xy_pow / den } else { 0.0 };
+            return if den != 0.0 { xy / den } else { 0.0 };
         }
         if !self.normalizes() {
-            return xy_pow;
+            return xy;
         }
         let (mut tv, mut cs, mut dp) = (0.0, 0.0, 0.0);
         // SAFETY: caller contract, checked in `validate`.
@@ -457,13 +452,13 @@ impl Params {
             }
         }
         // den != 0 first: the common case. den == 0 means either no denominator
-        // term (only bayesian shrink: the raw xy_pow) or terms summing to 0: 0.
+        // term (only bayesian shrink: the raw xy) or terms summing to 0: 0.
         // The Python layer keeps every weight >= 0 and, on any input sign,
         // den > 0 (signed-input tversky rule, `_check_score_rules` in
         // `_s_plus.py`), bar f32 underflow; the guard stays for direct core
         // callers.
         let den = tv + cs + dp + self.stabilized_shrink;
-        // With the bayesian factor x / (x + s) (x = xy_pow >= 0, s >= 0; 0 when
+        // With the bayesian factor x / (x + s) (x = xy >= 0, s >= 0; 0 when
         // off): val = x^2 / (den (x + s)), so reject x^2 < bound den (x + s). Most
         // bayesian rejects come from the factor, not the quotient: a test on
         // the quotient alone missed them (rp3beta_bayesian +7..+15%, df1).
@@ -471,25 +466,25 @@ impl Params {
         // so the margin argument of `k1_bound` holds unchanged; s = 0 is the
         // quotient test (x > 0). x < 0 (signed input, where the factor can
         // exceed 1) takes the exact path.
-        if den > 0.0 && xy_pow >= 0.0 && {
-            let x = f64::from(xy_pow);
+        if den > 0.0 && xy >= 0.0 && {
+            let x = f64::from(xy);
             x * x < f64::from(bound) * f64::from(den) * (x + f64::from(self.bayesian_shrink))
         } {
             return f32::NAN;
         }
         let mut val = if den != 0.0 {
-            xy_pow / den
+            xy / den
         } else if self.tversky_weight == 0.0
             && self.cosine_weight == 0.0
             && self.popularity_weight == 0.0
             && self.stabilized_shrink == 0.0
         {
-            xy_pow
+            xy
         } else {
             0.0
         };
         if self.bayesian_shrink != 0.0 {
-            val *= xy_pow / (xy_pow + self.bayesian_shrink);
+            val *= xy / (xy + self.bayesian_shrink);
         }
         val
     }
@@ -706,8 +701,8 @@ impl Scratch {
     #[inline(never)]
     unsafe fn drain(&mut self, inp: &Ready, t: usize, offset: usize) {
         macro_rules! drain_with {
-            ($pow:literal, $mode:ident) => {
-                drain_impl::<$pow, $mode>(
+            ($mode:ident) => {
+                drain_impl::<$mode>(
                     &mut self.sums,
                     &self.touched,
                     &mut self.topk,
@@ -718,18 +713,14 @@ impl Scratch {
                 )
             };
         }
-        // Branch once per drain: inside the loop LLVM speculates `powf` (a pure
-        // intrinsic) and calls it for every column even when a1 == 1. The mode
-        // takes the weight tests out of the loop for dot and cosine.
+        // Branch once per drain: the mode takes the weight tests out of the
+        // loop for dot and cosine.
         // SAFETY: caller contract, forwarded.
         unsafe {
-            match (inp.params.a1 != 1.0, inp.params.mode()) {
-                (true, DOT) => drain_with!(true, DOT),
-                (true, COSINE) => drain_with!(true, COSINE),
-                (true, _) => drain_with!(true, FULL),
-                (false, DOT) => drain_with!(false, DOT),
-                (false, COSINE) => drain_with!(false, COSINE),
-                (false, _) => drain_with!(false, FULL),
+            match inp.params.mode() {
+                DOT => drain_with!(DOT),
+                COSINE => drain_with!(COSINE),
+                _ => drain_with!(FULL),
             }
         }
         self.touched.clear();
@@ -746,7 +737,7 @@ impl Scratch {
 /// As `Scratch::drain`; `MODE` = `inp.params.mode()`, `sel` = (exclude_neighbors,
 /// include_neighbors) marked for row `t`.
 #[inline(always)]
-unsafe fn drain_impl<const POW: bool, const MODE: u8>(
+unsafe fn drain_impl<const MODE: u8>(
     sums: &mut [f32],
     touched: &[u32],
     topk: &mut TopK,
@@ -779,7 +770,7 @@ unsafe fn drain_impl<const POW: bool, const MODE: u8>(
         };
         if keep {
             // SAFETY: col in range of the active norms (validate).
-            let val = unsafe { p.score::<POW, MODE>(&inp.norms, &x, col, xy, bound) };
+            let val = unsafe { p.score::<MODE>(&inp.norms, &x, col, xy, bound) };
             if val >= floor {
                 topk.push(col as i32, val);
                 // The floor moves only at a cut: the bound's call is as rare.
@@ -797,8 +788,8 @@ unsafe fn drain_impl<const POW: bool, const MODE: u8>(
 /// `floor > 0`, NaN (no reject) otherwise or when `!ok` (a negative or NaN
 /// bayesian shrink, which can lift a score past its quotient). Why exact: the
 /// bound and its product with den round by <= 2^-23 relative (or below the f32
-/// grid that `xy_pow` sits on), so `xy_pow < bound * den` means
-/// `xy_pow / den < floor * (1 - 2^-11)`: thousands of ulps below `floor`, which
+/// grid that `xy` sits on), so `xy < bound * den` means
+/// `xy / den < floor * (1 - 2^-11)`: thousands of ulps below `floor`, which
 /// the division's rounding can't cross. The 2^-10 margin only sends that band's
 /// columns down the exact path. Not for +inf (k = 0): an xy whose score
 /// overflows to +inf still passes.
@@ -991,18 +982,18 @@ mod tests {
     }
 
     /// `score` in `p.mode()` vs `FULL`, as bits.
-    fn mode_and_full_bits<const POW: bool>(p: &Params, n: &NormSlices, xy: f32) -> (u32, u32) {
+    fn mode_and_full_bits(p: &Params, n: &NormSlices, xy: f32) -> (u32, u32) {
         // SAFETY: row 0 and col 0 exist in every norm slice.
         unsafe {
             let x = p.row_terms(n, 0);
             let m = match p.mode() {
-                DOT => p.score::<POW, DOT>(n, &x, 0, xy, f32::NAN),
-                COSINE => p.score::<POW, COSINE>(n, &x, 0, xy, f32::NAN),
-                _ => p.score::<POW, FULL>(n, &x, 0, xy, f32::NAN),
+                DOT => p.score::<DOT>(n, &x, 0, xy, f32::NAN),
+                COSINE => p.score::<COSINE>(n, &x, 0, xy, f32::NAN),
+                _ => p.score::<FULL>(n, &x, 0, xy, f32::NAN),
             };
             (
                 m.to_bits(),
-                p.score::<POW, FULL>(n, &x, 0, xy, f32::NAN).to_bits(),
+                p.score::<FULL>(n, &x, 0, xy, f32::NAN).to_bits(),
             )
         }
     }
@@ -1017,15 +1008,10 @@ mod tests {
         fn score_mode_matches_full_bitwise(
             w in proptest::array::uniform5(prop_oneof![Just(0.0f32), Just(-0.0f32), 0.125f32..2.0]),
             t in proptest::array::uniform2(0.0f32..1.0),
-            pow in any::<bool>(),
             norms in proptest::array::uniform6(prop_oneof![Just(0.0f32), 0.125f32..3.0]),
             xy in prop_oneof![Just(0.0f32), -5.0f32..5.0],
         ) {
-            // Not under Miri: it adds random error to powf (and random NaN bits),
-            // so two equal calls can differ there. Natively powf is deterministic.
-            let pow = pow && !cfg!(miri);
             let p = Params {
-                a1: if pow { 0.5 } else { 1.0 },
                 tversky_weight: w[0], cosine_weight: w[1], popularity_weight: w[2], tversky_alpha: t[0], tversky_beta: t[1],
                 stabilized_shrink: w[3], bayesian_shrink: w[4],
                 threshold: 0.0,
@@ -1035,11 +1021,7 @@ mod tests {
                 x_tversky: &v[0], y_tversky: &v[1], x_cosine: &v[2],
                 y_cosine: &v[3], x_popularity: &v[4], y_popularity: &v[5],
             };
-            let (m, f) = if pow {
-                mode_and_full_bits::<true>(&p, &n, xy)
-            } else {
-                mode_and_full_bits::<false>(&p, &n, xy)
-            };
+            let (m, f) = mode_and_full_bits(&p, &n, xy);
             prop_assert_eq!(m, f, "mode {} xy {}", p.mode(), xy);
         }
     }
@@ -1052,14 +1034,11 @@ mod tests {
         fn popularity_in_cosine_slot_matches_full_bitwise(
             w in 0.125f32..2.0,
             shrink in proptest::array::uniform2(prop_oneof![Just(0.0f32), 0.125f32..2.0]),
-            pow in any::<bool>(),
             xd in prop_oneof![Just(0.0f32), 0.125f32..3.0],
             yd in prop_oneof![Just(0.0f32), 0.125f32..3.0],
             xy in prop_oneof![Just(0.0f32), -5.0f32..5.0],
         ) {
-            let pow = pow && !cfg!(miri); // see score_mode_matches_full_bitwise
             let p = |cosine_weight: f32, popularity_weight: f32| Params {
-                a1: if pow { 0.5 } else { 1.0 },
                 cosine_weight, popularity_weight,
                 stabilized_shrink: shrink[0], bayesian_shrink: shrink[1],
                 ..Params::default()
@@ -1071,13 +1050,8 @@ mod tests {
             let cosine = NormSlices {
                 x_tversky: &e, y_tversky: &e, x_cosine: &x, y_cosine: &y, x_popularity: &e, y_popularity: &e,
             };
-            let (full, swapped) = if pow {
-                (mode_and_full_bits::<true>(&p(0.0, w), &popularity, xy).1,
-                 mode_and_full_bits::<true>(&p(w, 0.0), &cosine, xy).0)
-            } else {
-                (mode_and_full_bits::<false>(&p(0.0, w), &popularity, xy).1,
-                 mode_and_full_bits::<false>(&p(w, 0.0), &cosine, xy).0)
-            };
+            let full = mode_and_full_bits(&p(0.0, w), &popularity, xy).1;
+            let swapped = mode_and_full_bits(&p(w, 0.0), &cosine, xy).0;
             prop_assert_eq!(swapped, full, "mode {} xy {}", p(w, 0.0).mode(), xy);
         }
     }
@@ -1095,7 +1069,6 @@ mod tests {
         fn k1_bound_keeps_the_exact_pushes(
             w in proptest::array::uniform5(prop_oneof![Just(0.0f32), 0.125f32..2.0]),
             t in proptest::array::uniform2(0.0f32..1.0),
-            pow in any::<bool>(),
             norms in proptest::array::uniform6(prop_oneof![Just(0.0f32), 0.125f32..3.0]),
             floor in prop_oneof![
                 Just(0.0f32), Just(-1.0f32), Just(f32::INFINITY), Just(f32::MIN_POSITIVE),
@@ -1107,9 +1080,7 @@ mod tests {
             xy_free in prop_oneof![Just(0.0f32), -5.0f32..5.0, 1e-30f32..1e-25],
             neg_shrink in any::<bool>(),
         ) {
-            let pow = pow && !cfg!(miri); // see score_mode_matches_full_bitwise
             let p = Params {
-                a1: if pow { 0.5 } else { 1.0 },
                 tversky_weight: w[0], cosine_weight: w[1], popularity_weight: w[2], tversky_alpha: t[0], tversky_beta: t[1],
                 stabilized_shrink: w[3], bayesian_shrink: if neg_shrink { -w[4] } else { w[4] },
                 threshold: 0.0,
@@ -1125,7 +1096,6 @@ mod tests {
                 } else {
                     floor * den * m
                 };
-                let q = if pow { q * q } else { q }; // xy_pow = sqrt(xy)
                 f32::from_bits((q.to_bits() as i32).wrapping_add(ulps) as u32)
             } else {
                 xy_free
@@ -1142,17 +1112,14 @@ mod tests {
                 let (fast, exact) = unsafe {
                     let x = p.row_terms(&n, 0);
                     macro_rules! both {
-                        ($pow:literal, $m:ident) => {
-                            (p.score::<$pow, $m>(&n, &x, 0, xy, bound), p.score::<$pow, $m>(&n, &x, 0, xy, f32::NAN))
+                        ($m:ident) => {
+                            (p.score::<$m>(&n, &x, 0, xy, bound), p.score::<$m>(&n, &x, 0, xy, f32::NAN))
                         };
                     }
-                    match (pow, mode) {
-                        (true, DOT) => both!(true, DOT),
-                        (true, COSINE) => both!(true, COSINE),
-                        (true, _) => both!(true, FULL),
-                        (false, DOT) => both!(false, DOT),
-                        (false, COSINE) => both!(false, COSINE),
-                        (false, _) => both!(false, FULL),
+                    match mode {
+                        DOT => both!(DOT),
+                        COSINE => both!(COSINE),
+                        _ => both!(FULL),
                     }
                 };
                 if fast.is_nan() && !exact.is_nan() {

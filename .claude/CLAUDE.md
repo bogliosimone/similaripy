@@ -25,7 +25,7 @@ SimilariPy is a high-performance KNN similarity library for Python, optimized fo
 
 - **Rust core** ([crates/similaripy-core](crates/similaripy-core)): pure Rust, no Python
   - [kernel.rs](crates/similaripy-core/src/kernel.rs) - S-Plus kernel (single-block and blocked paths, rayon)
-  - [similarity.rs](crates/similaripy-core/src/similarity.rs) - The S-Plus driver (in [similarity/](crates/similaripy-core/src/similarity)): `Options`, data rules, norms / popularity / walk (p3alpha, rp3beta) / prescale, selectors, popularity layout, auto block ([block.rs](crates/similaripy-core/src/block.rs)), `compute`; canonical `Csr<f32>` in, top-K out
+  - [similarity.rs](crates/similaripy-core/src/similarity.rs) - The S-Plus driver (in [similarity/](crates/similaripy-core/src/similarity)): `Options`, data rules, popularity (raw values) / input step (l1, exponent; p3alpha, rp3beta) / norms / prescale, selectors, popularity layout, auto block ([block.rs](crates/similaripy-core/src/block.rs)), `compute`; canonical `Csr<f32>` in, top-K out
   - [normalize.rs](crates/similaripy-core/src/normalize.rs) - Normalizations over canonical float32 CSR data, in place, `Axis` rows / cols (column stats: one serial pass in row order; sums, IDF, logs in float64); `Decay` (the one decay formula, for a future server too) + `user_ages`
   - [prep.rs](crates/similaripy-core/src/prep.rs) - `canonical` (CSR / CSC / COO, f32 or f64 values, i32 or i64 indices → one owned canonical float32 CSR), canonical rows (`canonical_row`, shared with the serving build), renumber + sort, `group_interactions` (logs → CSR: counting sort by user, rows in parallel)
   - [csr.rs](crates/similaripy-core/src/csr.rs), [topk.rs](crates/similaripy-core/src/topk.rs) - CSR views, top-K buffer (cut by select)

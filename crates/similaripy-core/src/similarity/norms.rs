@@ -1,11 +1,11 @@
 //! The kernel's normalization terms (x per m1 row, y per m2 column) and the
-//! random walk of p3alpha / rp3beta. Sums accumulate in f64 in data order and
-//! each term is finished in f64, cast once to f32 (RC-3).
+//! input step (l1, exponent; p3alpha / rp3beta's random walk). Sums accumulate
+//! in f64 in data order and each term is finished in f64, cast once to f32
+//! (RC-3).
 
 use rayon::prelude::*;
 
-use super::{Popularity, Walk};
-use crate::Error;
+use super::{Input, Popularity};
 use crate::kernel::{Norms, Params};
 use crate::normalize::{Axis, Norm, normalize_checked};
 use crate::prep::Csr;
@@ -94,17 +94,20 @@ fn cast(v: impl IntoIterator<Item = f64>) -> Vec<f32> {
 }
 
 /// The terms `p` uses: tversky = sums of squares; cosine = (sums of squares +
-/// additive)^c; popularity = weights^p ('none': ones, 'sum': sums of |x|, or
-/// `walk_pop` for m2 when the walk computed it).
+/// additive)^c; popularity = `popularity_terms`' (taken before the input step).
 pub(crate) fn norms(
     m1: &Csr<f32>,
     m2: &Csr<f32>,
     n_cols: usize,
     p: &Params,
     t: &Terms,
-    walk_pop: Option<Vec<f64>>,
+    (x_popularity, y_popularity): (Option<Vec<f32>>, Option<Vec<f32>>),
 ) -> Owned {
-    let mut out = Owned::default();
+    let mut out = Owned {
+        x_popularity,
+        y_popularity,
+        ..Owned::default()
+    };
     if p.tversky_weight != 0.0 || p.cosine_weight != 0.0 {
         let sq = |x: f32| f64::from(x) * f64::from(x);
         let (x_sq, y_sq) = (row_sums(m1, sq), col_sums(m2, n_cols, sq));
@@ -119,27 +122,48 @@ pub(crate) fn norms(
             out.y_tversky = Some(cast(y_sq));
         }
     }
-    if p.popularity_weight != 0.0 {
-        let abs = |x: f32| f64::from(x.abs());
-        let n_rows = m1.indptr.len() - 1;
-        out.x_popularity = Some(popularity(
+    out
+}
+
+/// The popularity terms `pop^exponent` (x per m1 row, y per m2 column) when
+/// `popularity_weight != 0`, else None: 'none' = ones, 'sum' = sums of |x| of
+/// the values given (the driver calls this before the input step), or the
+/// custom weights.
+pub(crate) fn popularity_terms(
+    m1: &Csr<f32>,
+    m2: &Csr<f32>,
+    n_cols: usize,
+    p: &Params,
+    t: &Terms,
+) -> (Option<Vec<f32>>, Option<Vec<f32>>) {
+    if p.popularity_weight == 0.0 {
+        return (None, None);
+    }
+    let abs = |x: f32| f64::from(x.abs());
+    let n_rows = m1.indptr.len() - 1;
+    (
+        Some(popularity(
             t.popularity_row,
             t.popularity_row_exponent,
             n_rows,
             || row_sums(m1, abs),
-        ));
-        out.y_popularity = Some(popularity(
+        )),
+        Some(popularity(
             t.popularity_neighbor,
             t.popularity_neighbor_exponent,
             n_cols,
-            || walk_pop.unwrap_or_else(|| col_sums(m2, n_cols, abs)),
-        ));
-    }
-    out
+            || col_sums(m2, n_cols, abs),
+        )),
+    )
 }
 
 /// Popularity weights `pop^power`: ones, `sums()` or the custom weights.
+/// Power 0 is ones without the sums (x^0 = 1, 0^0 = 1: the same bits), e.g.
+/// rp3beta's row side.
 fn popularity(pop: Popularity, power: f32, n: usize, sums: impl FnOnce() -> Vec<f64>) -> Vec<f32> {
+    if power == 0.0 {
+        return vec![1.0; n];
+    }
     let power = f64::from(power);
     match pop {
         Popularity::None => vec![1.0; n],
@@ -159,29 +183,19 @@ pub(crate) fn popularity_as_cosine(p: &mut Params, n: &mut Owned) {
     }
 }
 
-/// p3alpha / rp3beta prep on the call's copies: rp3beta's popularity (m2's
-/// column sums of |x|, the item degree when binary; returned), then every row
-/// l1-normalized (transition probabilities) and raised to alpha keeping its
-/// sign (`sign(x) |x|^alpha`; alpha = 1 leaves the values as they are).
-pub(crate) fn walk(
-    m1: &mut Csr<f32>,
-    m2: &mut Csr<f32>,
-    n_cols: usize,
-    w: Walk,
-) -> Result<Option<Vec<f64>>, Error> {
-    let pop = w
-        .popularity
-        .then(|| col_sums(m2, n_cols, |x| f64::from(x.abs())));
-    // Rows only: the column count is unused (the driver checked the structure)
-    for m in [m1, m2] {
+/// One side's input step on the call's copy, in place: rows l1-normalized
+/// (transition probabilities) if `l1`, then every value raised to the
+/// exponent keeping its sign (`sign(x) |x|^exponent`; skipped at 1).
+pub(crate) fn input(m: &mut Csr<f32>, i: Input) {
+    if i.l1 {
+        // Rows only: the column count is unused (the driver checked the structure)
         normalize_checked(Norm::L1, Axis::Rows, &mut m.data, &m.indices, &m.indptr, 0);
-        if w.alpha != 1.0 {
-            m.data
-                .par_iter_mut()
-                .for_each(|x| *x = x.abs().powf(w.alpha).copysign(*x));
-        }
     }
-    Ok(pop)
+    if i.exponent != 1.0 {
+        m.data
+            .par_iter_mut()
+            .for_each(|x| *x = x.abs().powf(i.exponent).copysign(*x));
+    }
 }
 
 #[cfg(test)]
@@ -217,7 +231,8 @@ mod tests {
             popularity_weight: 1.0,
             ..Params::default()
         };
-        let n = norms(&m(), &m(), 2, &p, &terms(), None);
+        let pop = popularity_terms(&m(), &m(), 2, &p, &terms());
+        let n = norms(&m(), &m(), 2, &p, &terms(), pop);
         assert_eq!(n.x_tversky.unwrap(), [5.0, 9.0]);
         assert_eq!(n.y_tversky.unwrap(), [1.0, 13.0]);
         // (5 + 1)^0.5, (9 + 1)^0.5; columns (1 + 1)^1, (13 + 1)^1
@@ -229,12 +244,17 @@ mod tests {
         assert_eq!(n.x_popularity.unwrap(), [3.0, 3.0]); // sums of |x|, ^1
         assert_eq!(n.y_popularity.unwrap(), [1.0, 25.0]); // (1, 5)^2
         // unused terms stay None
-        let n = norms(&m(), &m(), 2, &Params::default(), &terms(), None);
+        let n = norms(&m(), &m(), 2, &Params::default(), &terms(), (None, None));
         assert!(n.x_tversky.is_none() && n.x_cosine.is_none() && n.y_popularity.is_none());
+        let none = popularity_terms(&m(), &m(), 2, &Params::default(), &terms());
+        assert!(
+            none.0.is_none() && none.1.is_none(),
+            "popularity_weight = 0: no sums"
+        );
     }
 
     #[test]
-    fn popularity_none_custom_and_walk_pop() {
+    fn popularity_none_custom_and_power_zero() {
         let p = Params {
             popularity_weight: 1.0,
             ..Params::default()
@@ -245,15 +265,15 @@ mod tests {
             popularity_neighbor: Popularity::Weights(&w),
             ..terms()
         };
-        let n = norms(&m(), &m(), 2, &p, &t, None);
-        assert_eq!(n.x_popularity.unwrap(), [1.0, 1.0]);
-        assert_eq!(n.y_popularity.unwrap(), [4.0, 9.0]);
-        let n = norms(&m(), &m(), 2, &p, &terms(), Some(vec![2.0, 4.0]));
-        assert_eq!(
-            n.y_popularity.unwrap(),
-            [4.0, 16.0],
-            "walk popularity replaces the sums"
-        );
+        let (x, y) = popularity_terms(&m(), &m(), 2, &p, &t);
+        assert_eq!(x.unwrap(), [1.0, 1.0]);
+        assert_eq!(y.unwrap(), [4.0, 9.0]);
+        let t = Terms {
+            popularity_row_exponent: 0.0,
+            ..terms()
+        };
+        let (x, _) = popularity_terms(&m(), &m(), 2, &p, &t);
+        assert_eq!(x.unwrap(), [1.0, 1.0], "'sum'^0: ones");
     }
 
     #[test]
@@ -274,42 +294,26 @@ mod tests {
     }
 
     #[test]
-    fn walk_normalizes_keeps_signs_and_returns_popularity() {
-        let (mut a, mut b) = (m(), m());
-        let pop = walk(
-            &mut a,
-            &mut b,
-            2,
-            Walk {
-                alpha: 0.5,
-                popularity: true,
-            },
-        )
-        .unwrap();
-        assert_eq!(pop.unwrap(), [1.0, 5.0]);
-        let want = [(1.0f32 / 3.0).powf(0.5), -(2.0f32 / 3.0).powf(0.5), 1.0];
+    fn input_l1_then_power_keeping_signs() {
+        let run = |l1, exponent| {
+            let mut a = m();
+            input(&mut a, Input { l1, exponent });
+            a.data
+        };
         // close, not equal: Miri adds random error to powf
-        for d in [&a.data, &b.data] {
+        let close = |d: Vec<f32>, want: [f32; 3]| {
             assert!(
                 d.iter().zip(&want).all(|(x, w)| (x - w).abs() <= 1e-6),
                 "{d:?}"
             );
-        }
-        let (mut a, mut b) = (m(), m());
-        assert!(
-            walk(
-                &mut a,
-                &mut b,
-                2,
-                Walk {
-                    alpha: 1.0,
-                    popularity: false
-                }
-            )
-            .unwrap()
-            .is_none()
+        };
+        close(
+            run(true, 0.5),
+            [(1.0f32 / 3.0).sqrt(), -(2.0f32 / 3.0).sqrt(), 1.0],
         );
-        assert_eq!(a.data, [1.0 / 3.0, -2.0 / 3.0, 1.0]);
+        close(run(false, 2.0), [1.0, -4.0, 9.0]);
+        assert_eq!(run(true, 1.0), [1.0 / 3.0, -2.0 / 3.0, 1.0]);
+        assert_eq!(run(false, 1.0), m().data, "default: unchanged");
     }
 
     #[test]

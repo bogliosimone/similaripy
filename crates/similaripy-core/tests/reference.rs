@@ -71,7 +71,7 @@ struct Case {
     m1: Vec<Vec<f32>>,
     m2: Vec<Vec<f32>>,
     norms: [Vec<f32>; 6],
-    params: [f32; 8], // a1 tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta stabilized bayesian
+    params: [f32; 7], // tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta stabilized bayesian
     threshold: f32,
     filter: Option<Vec<Vec<f32>>>,
     target: Option<Vec<Vec<f32>>>,
@@ -96,7 +96,6 @@ fn case() -> impl Strategy<Value = Case> {
             dense(m, n),
             [pos(r), pos(n), pos(r), pos(n), pos(r), pos(n)],
             (
-                prop_oneof![Just(1.0f32), Just(0.5)],
                 weight.clone(),
                 weight.clone(),
                 weight.clone(),
@@ -130,7 +129,7 @@ fn case() -> impl Strategy<Value = Case> {
                     m1,
                     m2,
                     norms,
-                    params: [p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7],
+                    params: [p.0, p.1, p.2, p.3, p.4, p.5, p.6],
                     threshold,
                     filter,
                     target,
@@ -148,7 +147,6 @@ fn case() -> impl Strategy<Value = Case> {
 /// accuracy when the denominator terms cancel (cond = sum|terms| / |den|).
 fn ref_score(c: &Case, row: usize, col: usize, xy: f64) -> (f64, f64) {
     let [
-        a1,
         tversky_weight,
         cosine_weight,
         popularity_weight,
@@ -158,7 +156,7 @@ fn ref_score(c: &Case, row: usize, col: usize, xy: f64) -> (f64, f64) {
         bs,
     ] = c.params.map(f64::from);
     let n = |i: usize, j: usize| f64::from(c.norms[i][j]);
-    let p = xy.powf(a1);
+    let p = xy;
     if tversky_weight == 0.0
         && cosine_weight == 0.0
         && popularity_weight == 0.0
@@ -224,7 +222,6 @@ fn check(c: &Case) -> Result<(), TestCaseError> {
     let targets: Vec<i32> = c.targets.iter().map(|&t| t as i32).collect();
     let r = targets.len();
     let [
-        a1,
         tversky_weight,
         cosine_weight,
         popularity_weight,
@@ -246,7 +243,6 @@ fn check(c: &Case) -> Result<(), TestCaseError> {
             y_popularity: Some(&c.norms[5]),
         },
         params: Params {
-            a1,
             tversky_weight,
             cosine_weight,
             popularity_weight,
@@ -616,7 +612,7 @@ proptest! {
 }
 
 // ---- The similarity driver (`similarity::similarity`) against a dense f64
-// reference of the whole pipeline: binary, random walk, norms, selectors,
+// reference of the whole pipeline: binary, popularity, input step, norms, selectors,
 // target rows, every column order and block size. ----
 
 mod driver {
@@ -626,7 +622,7 @@ mod driver {
     use similaripy_core::block::BlockSize;
     use similaripy_core::prep::Csr as Owned;
     use similaripy_core::similarity::{
-        ColumnOrder, Options, Popularity, Selector, Walk, similarity,
+        ColumnOrder, Input, Options, Popularity, Selector, similarity,
     };
 
     const RTOL: f64 = 1e-4;
@@ -654,7 +650,7 @@ mod driver {
         p: (f32, f32),
         additive: f32,
         pop: (PopSpec, PopSpec),
-        walk: Option<Walk>,
+        inputs: (Input, Input),
     }
 
     /// `Params` printed on failure (the kernel type has no Debug).
@@ -666,8 +662,7 @@ mod driver {
             let p = &self.0;
             write!(
                 f,
-                "a1 {} l {} {} {} t {} {} shrink s {} b {} thr {}",
-                p.a1,
+                "l {} {} {} t {} {} shrink s {} b {} thr {}",
                 p.tversky_weight,
                 p.cosine_weight,
                 p.popularity_weight,
@@ -709,7 +704,11 @@ mod driver {
             0usize..9,
             (w(), w(), w(), w(), w(), w()),
             (frac.clone(), 0.125f32..1.5, 0.125f32..1.5),
-            (prop_oneof![Just(1.0f32), Just(0.5)], 0.0f32..1.0),
+            (
+                prop_oneof![Just(1.0f32), Just(0.5)],
+                0.0f32..1.0,
+                any::<(bool, bool)>(),
+            ),
             (pop(r), pop(n)),
         )
             .prop_map(
@@ -717,7 +716,7 @@ mod driver {
                     kind,
                     (tversky_weight, cosine_weight, popularity_weight, ss, bs, add),
                     (a, e1, e2), // an exponent pair (cosine or popularity)
-                    (pw, thr),
+                    (pw, thr, (l1_row, l1_neighbor)),
                     pops,
                 )| {
                     let mut p = Params::default();
@@ -728,7 +727,11 @@ mod driver {
                         p: (0.0, 0.0),
                         additive: 0.0,
                         pop: (PopSpec::None, PopSpec::None),
-                        walk: None,
+                        inputs: (Input::default(), Input::default()),
+                    };
+                    let walk = Input {
+                        l1: true,
+                        exponent: pw,
                     };
                     p.threshold = if thr < 0.3 { 0.0 } else { thr };
                     match kind {
@@ -756,19 +759,14 @@ mod driver {
                         }
                         6 => {
                             cfg.name = "p3alpha";
-                            cfg.walk = Some(Walk {
-                                alpha: pw,
-                                popularity: false,
-                            });
+                            cfg.inputs = (walk, walk);
                         }
                         7 => {
                             cfg.name = "rp3beta";
                             p.popularity_weight = 1.0;
                             cfg.p = (0.0, e2);
-                            cfg.walk = Some(Walk {
-                                alpha: pw,
-                                popularity: true,
-                            });
+                            cfg.pop = (PopSpec::Sum, PopSpec::Sum);
+                            cfg.inputs = (walk, walk);
                         }
                         _ => {
                             cfg.name = "s_plus";
@@ -779,7 +777,16 @@ mod driver {
                                 p.stabilized_shrink,
                                 p.bayesian_shrink,
                             ) = (tversky_weight, cosine_weight, popularity_weight, ss, bs);
-                            p.a1 = pw;
+                            cfg.inputs = (
+                                Input {
+                                    l1: l1_row,
+                                    exponent: pw,
+                                },
+                                Input {
+                                    l1: l1_neighbor,
+                                    exponent: e1,
+                                },
+                            );
                             cfg.c = (e1, e2);
                             cfg.p = (e1, e2);
                             cfg.additive = add;
@@ -787,7 +794,7 @@ mod driver {
                         }
                     }
                     if signed {
-                        (p.a1, p.bayesian_shrink) = (1.0, 0.0);
+                        p.bayesian_shrink = 0.0;
                     }
                     cfg.params = P(p);
                     cfg
@@ -882,7 +889,7 @@ mod driver {
         })
     }
 
-    /// The pipeline in f64 on dense matrices: values after binary + walk, and
+    /// The pipeline in f64 on dense matrices: values after binary + the input step, and
     /// the x / y terms [tversky, cosine, popularity].
     type Dense = Vec<Vec<f64>>;
 
@@ -909,21 +916,25 @@ mod driver {
                 .map(|j| (0..m).map(|u| b[u][j].abs()).sum())
                 .collect()
         };
-        let mut walk_pop = None;
-        if let Some(w) = c.cfg.walk {
-            if w.popularity {
-                walk_pop = Some(col_abs(&b));
-            }
-            for row in a.iter_mut().chain(b.iter_mut()) {
+        // popularity: the raw values, before the input step
+        let x_sums: Vec<f64> = a
+            .iter()
+            .map(|row| row.iter().map(|x| x.abs()).sum())
+            .collect();
+        let y_sums = col_abs(&b);
+        let input = |d: &mut Dense, i: Input| {
+            for row in d.iter_mut() {
                 let s: f64 = row.iter().map(|x| x.abs()).sum();
                 for x in row.iter_mut() {
-                    if s != 0.0 {
+                    if i.l1 && s != 0.0 {
                         *x /= s;
                     }
-                    *x = x.abs().powf(f64::from(w.alpha)).copysign(*x);
+                    *x = x.abs().powf(f64::from(i.exponent)).copysign(*x);
                 }
             }
-        }
+        };
+        input(&mut a, c.cfg.inputs.0);
+        input(&mut b, c.cfg.inputs.1);
         let (cosine_row_exponent, cosine_neighbor_exponent) =
             (f64::from(c.cfg.c.0), f64::from(c.cfg.c.1));
         let (popularity_row_exponent, popularity_neighbor_exponent) =
@@ -943,20 +954,8 @@ mod driver {
                 PopSpec::Weights(w) => w.iter().map(|&w| f64::from(w).powf(e)).collect(),
             }
         };
-        let xd = popularity(
-            &c.cfg.pop.0,
-            a.iter()
-                .map(|row| row.iter().map(|x| x.abs()).sum())
-                .collect(),
-            popularity_row_exponent,
-        );
-        let yd = match walk_pop {
-            Some(s) => s
-                .iter()
-                .map(|s| s.powf(popularity_neighbor_exponent))
-                .collect(),
-            None => popularity(&c.cfg.pop.1, col_abs(&b), popularity_neighbor_exponent),
-        };
+        let xd = popularity(&c.cfg.pop.0, x_sums, popularity_row_exponent);
+        let yd = popularity(&c.cfg.pop.1, y_sums, popularity_neighbor_exponent);
         let x = [
             xsq.clone(),
             xsq.iter()
@@ -989,7 +988,6 @@ mod driver {
             return None;
         }
         let [
-            a1,
             tversky_weight,
             cosine_weight,
             popularity_weight,
@@ -998,7 +996,6 @@ mod driver {
             ss,
             bs,
         ] = [
-            p.a1,
             p.tversky_weight,
             p.cosine_weight,
             p.popularity_weight,
@@ -1008,7 +1005,7 @@ mod driver {
             p.bayesian_shrink,
         ]
         .map(f64::from);
-        let pw = xy.powf(a1);
+        let pw = xy;
         let tv = tversky_weight * (tversky_alpha * (x[0] - xy) + tversky_beta * (y[0] - xy) + xy);
         let (cs, dp) = (cosine_weight * x[1] * y[1], popularity_weight * x[2] * y[2]);
         let den = tv + cs + dp + ss;
@@ -1034,7 +1031,7 @@ mod driver {
         } else {
             1.0
         };
-        let rel = RTOL + 64.0 * EPS * cond + (2.0 * a1 + 1.0 + cond) * tol_xy / xy.abs();
+        let rel = RTOL + 64.0 * EPS * cond + (3.0 + cond) * tol_xy / xy.abs();
         Some((v, 1e-6 + v.abs() * rel))
     }
 
@@ -1052,7 +1049,8 @@ mod driver {
             popularity_row: pop_of(&c.cfg.pop.0),
             popularity_neighbor: pop_of(&c.cfg.pop.1),
             binary: c.binary,
-            walk: c.cfg.walk,
+            input_row: c.cfg.inputs.0,
+            input_neighbor: c.cfg.inputs.1,
             rows: c.targets.as_deref(),
             exclude_neighbors: selector(&c.filter),
             include_neighbors: selector(&c.target),
@@ -1178,20 +1176,14 @@ mod driver {
         }
     }
 
-    // Finite is checked before binary and the walk: p3alpha(binary=True)
+    // Finite is checked before binary and the input step: p3alpha(binary=True)
     // no longer turns NaN into 1.0.
     #[test]
-    fn non_finite_rejected_before_binary_and_walk() {
-        for walk in [
-            None,
-            Some(Walk {
-                alpha: 1.0,
-                popularity: false,
-            }),
-        ] {
+    fn non_finite_rejected_before_binary_and_input() {
+        for l1 in [false, true] {
             let o = Options {
                 binary: true,
-                walk,
+                input_row: Input { l1, exponent: 1.0 },
                 ..Options::default()
             };
             let e = err(csr(&[&[f32::NAN, 1.0]]), csr(&[&[1.0], &[1.0]]), 1, o);
@@ -1229,16 +1221,17 @@ mod driver {
         assert!(out.kernel_seconds >= 0.0);
     }
 
-    // binary + a walk: the values after the walk are probabilities, so the
-    // tversky rule still applies (x = 1, y = 0.25: den = 2 * 0.0625 - 0.25 < 0).
+    // binary + an l1 step (here the neighbor side only): the values after it
+    // are probabilities, so the tversky rule still applies (x = 1, y = 0.25:
+    // den = 2 * 0.0625 - 0.25 < 0).
     #[test]
-    fn tversky_rule_applies_after_a_binary_walk() {
+    fn tversky_rule_applies_after_a_binary_l1_step() {
         let o = Options {
             binary: true,
-            walk: Some(Walk {
-                alpha: 1.0,
-                popularity: false,
-            }),
+            input_neighbor: Input {
+                l1: true,
+                exponent: 1.0,
+            },
             params: Params {
                 tversky_weight: 1.0,
                 tversky_alpha: 0.0,
@@ -1257,13 +1250,13 @@ mod driver {
         let signed = || csr(&[&[1.0, -1.0]]);
         let o = Options {
             params: Params {
-                a1: 0.5,
+                bayesian_shrink: 1.0,
                 ..Params::default()
             },
             ..Options::default()
         };
         assert!(
-            err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("a1 (alpha) must be 1 on signed")
+            err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("not supported on signed input")
         );
         let o = Options {
             rows: Some(&[1]),
@@ -1288,7 +1281,7 @@ proptest! {
     #![proptest_config(proptest_cases(500))]
     // Popularity-only weights (rp3beta) through the cosine slots (the driver's
     // `popularity_as_cosine`: COSINE mode instead of FULL) give the same bits, with
-    // a shrink, a power and zero weights (empty rows / columns), blocked or not.
+    // a shrink and zero weights (empty rows / columns), blocked or not.
     #[test]
     fn popularity_in_cosine_slots_same_bits(
         (m1, m2, x, y, block) in (1usize..6, 1usize..8, 2usize..30).prop_flat_map(|(r, m, n)| {
@@ -1296,16 +1289,13 @@ proptest! {
             (dense(r, m), dense(m, n), w(r), w(n), 0..n)
         }),
         l in 0.1f32..2.0,
-        a1 in prop_oneof![Just(1.0f32), 0.3f32..2.0],
         (stabilized, bayesian) in prop_oneof![Just((0.0f32, 0.0f32)), (0.1f32..5.0).prop_map(|s| (s, 0.0)), (0.1f32..5.0).prop_map(|b| (0.0, b))],
     ) {
-        // Not under Miri: it adds random error to powf, so the two runs' powers differ there.
-        let a1 = if cfg!(miri) { 1.0 } else { a1 };
         let (a, b) = (to_csr(&m1), to_csr(&m2));
         let (m, n) = (m2.len(), y.len());
         let targets: Vec<i32> = (0..m1.len() as i32).collect();
         let run = |popularity: bool| {
-            let p = Params { a1, stabilized_shrink: stabilized, bayesian_shrink: bayesian, ..Params::default() };
+            let p = Params { stabilized_shrink: stabilized, bayesian_shrink: bayesian, ..Params::default() };
             let (params, norms) = if popularity {
                 (Params { popularity_weight: l, ..p }, Norms { x_popularity: Some(&x), y_popularity: Some(&y), ..Norms::default() })
             } else {

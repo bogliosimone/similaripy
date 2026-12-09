@@ -72,8 +72,9 @@ SIGNATURES = {
     "similarity.rp3beta": f"(matrix1, matrix2=None, *, alpha=0.75, beta=0.3, {_SIM})",
     "similarity.s_plus": "(matrix1, matrix2=None, *, tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, "
     "tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, "
-    "popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=0.0, popularity_neighbor_exponent=0.0, "
-    f"alpha=1.0, {_SIM})",
+    "popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=1.0, popularity_neighbor_exponent=0.3, "
+    "input_row_norm='none', input_neighbor_norm='none', input_row_exponent=1.0, input_neighbor_exponent=1.0, "
+    f"{_SIM})",
     "similarity.tversky": f"(matrix1, matrix2=None, *, alpha=1.0, beta=1.0, {_SIM})",
     "normalization.binarize": "(X)",
     "normalization.bm25": f"(X, *, axis=1, k1=1.2, b=0.75, logbase={_E}, tf_mode='raw', idf_mode='bm25')",

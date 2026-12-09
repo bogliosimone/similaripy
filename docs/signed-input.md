@@ -46,7 +46,7 @@ similarity_matrix = sim.cosine(urm.T, k=50, threshold=1e-6)
 | `dot_product`, `cosine`, `asymmetric_cosine` | Accepted. `shrink_type='bayesian'` raises: `xy / (xy + h)` would flip the sign of negative scores. |
 | `jaccard`, `dice`, `tversky` | Accepted; the norms are sums of `x²`. `tversky`'s `alpha`/`beta` pair rule (see [Tversky](similarity.md#tversky)) also binds when `alpha + beta < 1`. Bayesian shrink raises. |
 | `p3alpha`, `rp3beta` | Accepted, as an extension (a signed walk): rows are l1-normalized by the sum of `|x|`, so likes and dislikes share the walk's budget, and the power keeps the sign, `sign(p)·|p|^alpha`. RP3β's popularity is the column sum of `|x|`. Bayesian shrink raises, so `p3alpha` takes no shrink on signed input. |
-| `s_plus` | Accepted with `alpha = 1` (another power of a negative score is NaN or positive) and no bayesian shrink; the `tversky_alpha`/`tversky_beta` pair rule applies when `tversky_weight != 0`; popularity `'sum'` is the sum of `|x|`. |
+| `s_plus` | Accepted without bayesian shrink; the `tversky_alpha`/`tversky_beta` pair rule applies when `tversky_weight != 0`; popularity `'sum'` is the sum of `|x|`; the input step (`input_*_norm='l1'`, `input_*_exponent`) is `p3alpha`'s signed walk. |
 
 ## Normalizations
 
