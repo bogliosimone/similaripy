@@ -300,7 +300,7 @@ A few tips based on the similarity family:
 | Family | Orientation |
 |--------|-------------|
 | Symmetric (`cosine`, `jaccard`, `dice`, `dot_product`) | Both are valid models. In our tests `S.T` scored better, more so at larger `k`. |
-| Asymmetric (`asymmetric_cosine`, `tversky`, `s_plus`) | Transposing swaps the weights: `asymmetric_cosine(alpha).T` scores as `asymmetric_cosine(1 - alpha)`, `tversky(alpha, beta).T` as `tversky(beta, alpha)`, `s_plus` swaps `tversky_alpha, tversky_beta`, `cosine_row_exponent, cosine_neighbor_exponent` and the popularity row / neighbor settings: both valid, tune the weights in the one you pick. |
+| Asymmetric (`asymmetric_cosine`, `tversky`, `s_plus`) | Transposing swaps the weights: `asymmetric_cosine(alpha).T` scores as `asymmetric_cosine(1 - alpha)`, `tversky(alpha, beta).T` as `tversky(beta, alpha)`, `s_plus` swaps `tversky_alpha, tversky_beta`, `cosine_row_exponent, cosine_neighbor_exponent`, the popularity and the input exponents (with an `input_*_norm='l1'`, `S.T` is no `s_plus` setting, as in the Graph row): both valid, tune the weights in the one you pick. |
 | Graph (`p3alpha`, `rp3beta`) | Prefer `S`: with `alpha = 1`, `S.T` scores candidates like `rp3beta` with `beta = 1` whatever `beta` you pass (only the history weights change). Tune `beta` with `S`. |
 
 ## Recipes

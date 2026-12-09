@@ -87,7 +87,6 @@ fn cached_pool(n: usize, pid: u32) -> Result<Arc<ThreadPool>, Error> {
 /// (the core's `Params` stays free of Python).
 #[derive(FromPyObject)]
 pub(crate) struct ParamsArg {
-    a1: f32,
     tversky_weight: f32,
     cosine_weight: f32,
     popularity_weight: f32,
@@ -101,7 +100,6 @@ pub(crate) struct ParamsArg {
 impl From<ParamsArg> for Params {
     fn from(p: ParamsArg) -> Self {
         Params {
-            a1: p.a1,
             tversky_weight: p.tversky_weight,
             cosine_weight: p.cosine_weight,
             popularity_weight: p.popularity_weight,

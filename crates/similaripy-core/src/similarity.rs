@@ -3,7 +3,8 @@
 //! file in `similarity/`:
 //!
 //! canonical inputs (`prep::canonical`, the caller) -> checks (options, finite)
-//! -> binary -> random walk -> score rules -> norms -> popularity-only as cosine
+//! -> binary -> popularity (raw values) -> input step (l1, exponent) -> score
+//! rules -> norms -> popularity-only as cosine
 //! -> product form + prescale -> list selectors dropped from m2 -> popularity
 //! layout -> block size -> `kernel::compute` -> CSR indptr from the counts.
 //!
@@ -34,14 +35,24 @@ pub enum Popularity<'a> {
     Weights(&'a [f32]),
 }
 
-/// p3alpha / rp3beta: both inputs' rows l1-normalized (transition
-/// probabilities), then raised to `alpha` keeping signs. `popularity`
-/// (rp3beta): m2's popularity = its column sums of |x| before the walk
-/// (replaces `popularity_neighbor`).
-#[derive(Clone, Copy, Debug)]
-pub struct Walk {
-    pub alpha: f32,
-    pub popularity: bool,
+/// One side's input step, after `binary`: `l1` scales that side's rows to sum
+/// 1 in |x| (m1's rows on the row side; m2's rows on the neighbor side, the
+/// random walk's step back), then every value becomes `sign(x) |x|^exponent`
+/// (1 = unchanged). p3alpha = l1 on both sides with exponent alpha. Popularity
+/// 'sum' is taken before this step, from the raw values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Input {
+    pub l1: bool,
+    pub exponent: f32,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            l1: false,
+            exponent: 1.0,
+        }
+    }
 }
 
 /// Columns to exclude (`exclude_neighbors`) or keep (`include_neighbors`): one id list
@@ -75,7 +86,7 @@ pub enum Phase {
 /// The `s_plus` arguments. Defaults: dot product, k = 100, every row.
 pub struct Options<'a> {
     pub k: usize,
-    /// Scoring weights (a1 tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta shrinks threshold).
+    /// Scoring weights (tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta shrinks threshold).
     pub params: Params,
     /// Cosine exponents (x per m1 row, y per m2 column).
     pub cosine_row_exponent: f32,
@@ -87,9 +98,10 @@ pub struct Options<'a> {
     pub additive_shrink: f32,
     pub popularity_row: Popularity<'a>,
     pub popularity_neighbor: Popularity<'a>,
-    /// Every stored value becomes 1 (after the finite check, before the walk).
+    /// Every stored value becomes 1 (after the finite check, before the input step).
     pub binary: bool,
-    pub walk: Option<Walk>,
+    pub input_row: Input,
+    pub input_neighbor: Input,
     /// m1 rows to compute (any order, duplicates ignored); None = all.
     pub rows: Option<&'a [i64]>,
     pub exclude_neighbors: Option<Selector<'a>>,
@@ -111,7 +123,8 @@ impl Default for Options<'_> {
             popularity_row: Popularity::None,
             popularity_neighbor: Popularity::None,
             binary: false,
-            walk: None,
+            input_row: Input::default(),
+            input_neighbor: Input::default(),
             rows: None,
             exclude_neighbors: None,
             include_neighbors: None,
@@ -161,27 +174,7 @@ pub fn similarity<F: Fn() + Sync>(
         m1.data.fill(1.0);
         m2.data.fill(1.0);
     }
-    let mut popularity_neighbor = o.popularity_neighbor;
-    let mut walk_pop = None;
-    if let Some(w) = o.walk {
-        walk_pop = norms::walk(&mut m1, &mut m2, n_cols, w)?;
-        if walk_pop.is_some() {
-            popularity_neighbor = Popularity::Sum; // the pre-walk sums below
-        }
-    }
     let mut params = o.params;
-    // after a walk the values are probabilities, no longer ones
-    let binary = o.binary && o.walk.is_none();
-    checks::rules(
-        &m1,
-        &m2,
-        n_cols,
-        &params,
-        binary,
-        o.popularity_row,
-        popularity_neighbor,
-    )?;
-
     let o_norms = norms::Terms {
         cosine_row_exponent: o.cosine_row_exponent,
         cosine_neighbor_exponent: o.cosine_neighbor_exponent,
@@ -189,9 +182,25 @@ pub fn similarity<F: Fn() + Sync>(
         popularity_neighbor_exponent: o.popularity_neighbor_exponent,
         additive_shrink: o.additive_shrink,
         popularity_row: o.popularity_row,
-        popularity_neighbor,
+        popularity_neighbor: o.popularity_neighbor,
     };
-    let mut nm = norms::norms(&m1, &m2, n_cols, &params, &o_norms, walk_pop);
+    // Popularity counts interactions: the raw values, before the input step
+    // (rp3beta's degree); cosine and tversky see the transformed vectors.
+    let popularity = norms::popularity_terms(&m1, &m2, n_cols, &params, &o_norms);
+    norms::input(&mut m1, o.input_row);
+    norms::input(&mut m2, o.input_neighbor);
+    // after an l1 step the values are probabilities, no longer ones (1^a = 1)
+    let binary = o.binary && !o.input_row.l1 && !o.input_neighbor.l1;
+    checks::rules(
+        &m1,
+        &m2,
+        n_cols,
+        &params,
+        binary,
+        o.popularity_row,
+        o.popularity_neighbor,
+    )?;
+    let mut nm = norms::norms(&m1, &m2, n_cols, &params, &o_norms, popularity);
     norms::popularity_as_cosine(&mut params, &mut nm);
     if scale::product_form(&params) {
         scale::prescale(&mut m1, &mut m2, params.cosine_weight, &nm)?;

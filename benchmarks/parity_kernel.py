@@ -167,7 +167,6 @@ def scoring_cases():
             sim.s_plus,
             {
                 "popularity_weight": 0.5,
-                "alpha": 0.9,
                 "popularity_row_exponent": 0.3,
                 "popularity_neighbor_exponent": 0.4,
                 "popularity_row": "sum",

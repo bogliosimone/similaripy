@@ -11,7 +11,7 @@ fn bad<T>(msg: String) -> Result<T, Error> {
     Err(Error::InvalidInput(msg))
 }
 
-/// Scalars finite and >= 0 (a1, walk alpha > 0, k >= 1), popularity.
+/// Scalars finite and >= 0 (input exponents > 0, k >= 1), popularity.
 pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), Error> {
     let p = &o.params;
     if o.k < 1 {
@@ -41,23 +41,15 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
         }
     }
     for (name, v) in [
-        ("a1 (alpha)", Some(p.a1)),
-        ("alpha", o.walk.map(|w| w.alpha)),
+        ("input_row_exponent", o.input_row.exponent),
+        ("input_neighbor_exponent", o.input_neighbor.exponent),
     ] {
-        if let Some(v) = v
-            && !(v.is_finite() && v > 0.0)
-        {
+        if !(v.is_finite() && v > 0.0) {
             return bad(format!("{name} must be finite and > 0, got {v}"));
         }
     }
     pop("popularity_row", o.popularity_row, n_rows)?;
-    // rp3beta's walk popularity replaces popularity_neighbor
-    let popularity_neighbor = if o.walk.is_some_and(|w| w.popularity) {
-        Popularity::None
-    } else {
-        o.popularity_neighbor
-    };
-    pop("popularity_neighbor", popularity_neighbor, n_cols)
+    pop("popularity_neighbor", o.popularity_neighbor, n_cols)
 }
 
 /// Custom weights: `n` of them, finite and >= 0 (a negative one would flip signs).
@@ -85,8 +77,8 @@ pub(crate) fn finite(name: &str, data: &[f32]) -> Result<(), Error> {
     Ok(())
 }
 
-/// The rules on the values the kernel sees (after binary and the walk):
-/// bayesian shrink and a1 != 1 rejected on signed input, the tversky
+/// The rules on the values the kernel sees (after binary and the input step):
+/// bayesian shrink rejected on signed input, the tversky
 /// denominator rule, custom popularity > 0 where used. Binary input is
 /// never signed.
 pub(crate) fn rules(
@@ -106,13 +98,6 @@ pub(crate) fn rules(
             of negative scores"
                 .into(),
         );
-    }
-    if signed && p.a1 != 1.0 {
-        return bad(format!(
-            "a1 (alpha) must be 1 on signed input (values < 0), got {}: \
-             a power of a negative score is NaN or turns it positive",
-            p.a1
-        ));
     }
     // den = tversky_alpha |x|^2 + tversky_beta |y|^2 + c xy (c = 1 - tversky_alpha - tversky_beta), |xy| <= |x| |y|: > 0 on
     // every pair iff c = 0 or 4 tversky_alpha tversky_beta > c^2. The worst pair has xy = |x||y| for
@@ -223,23 +208,13 @@ mod tests {
             ),
             (
                 Options {
-                    params: Params {
-                        a1: 0.0,
-                        ..Params::default()
+                    input_neighbor: super::super::Input {
+                        l1: true,
+                        exponent: 0.0,
                     },
                     ..Default::default()
                 },
-                "a1 (alpha) must be finite and > 0",
-            ),
-            (
-                Options {
-                    walk: Some(super::super::Walk {
-                        alpha: 0.0,
-                        popularity: false,
-                    }),
-                    ..Default::default()
-                },
-                "alpha must be finite and > 0",
+                "input_neighbor_exponent must be finite and > 0",
             ),
             (
                 Options {
@@ -288,17 +263,15 @@ mod tests {
             p
         };
         let bayes = p(|p| p.bayesian_shrink = 1.0);
-        let pow = p(|p| p.a1 = 0.5);
         let tv_low = p(|p| (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.2, 0.2)); // c = 0.6 > 0: signed only
         let tv_zero = p(|p| (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.0, 2.0)); // c = -1, 4 tversky_alpha tversky_beta = 0
         let r = |m: &Csr<f32>, p: &Params, binary| {
             rules(m, m, 2, p, binary, Popularity::None, Popularity::None)
         };
         assert!(err(r(&neg, &bayes, false)).contains("not supported on signed input"));
-        assert!(err(r(&neg, &pow, false)).contains("a1 (alpha) must be 1 on signed input"));
         assert!(err(r(&neg, &tv_low, false)).contains("pairs of signed input"));
         assert!(err(r(&pos, &tv_zero, false)).contains("denominator <= 0 on some pairs:"));
-        for p in [&bayes, &pow, &tv_low] {
+        for p in [&bayes, &tv_low] {
             assert!(r(&pos, p, false).is_ok());
             assert!(r(&neg, p, true).is_ok(), "binary is never signed");
         }

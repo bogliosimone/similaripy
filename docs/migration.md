@@ -20,6 +20,15 @@ can break your code come first; the full lists are at the end.
     | `c1`, `c2` | `cosine_row_exponent`, `cosine_neighbor_exponent` |
     | `pop1`, `pop2` | `popularity_row`, `popularity_neighbor` |
     | `beta1`, `beta2` | `popularity_row_exponent`, `popularity_neighbor_exponent` |
+- `s_plus(alpha=...)`, the power of the raw overlap `(x · y)^alpha`, is
+  removed (`TypeError`): our tests found no consistent gain. With one cosine or
+  one popularity term and no shrink, the same ranking comes from that term's
+  two exponents divided by `alpha` (and `threshold ** (1 / alpha)`); for the
+  same scores too, also pass the weight as `weight ** (1 / alpha)` and raise
+  the output, `S.data **= alpha`. With no term, `S.data **= alpha` alone. For
+  other settings, open an issue.
+  The new `input_row_exponent` / `input_neighbor_exponent` are a different
+  power: of each input value, as in `p3alpha`.
 - Five keywords shared by every similarity are renamed, with the same
   `TypeError` naming the new one:
 
@@ -56,12 +65,13 @@ can break your code come first; the full lists are at the end.
 
 ## What may change in results
 
-- **`s_plus` popularity** defaults to `'sum'` on both sides (0.7.0's `pop1` /
-  `pop2`: `'none'`). No default result changes (the popularity weight and
-  exponents default to 0), but a call that sets `popularity_row_exponent` /
-  `popularity_neighbor_exponent` (0.7.0's `beta1` / `beta2`) without the
-  popularity now applies it: pass `popularity_row='none'` /
-  `popularity_neighbor='none'` for the old scores.
+- **`s_plus` popularity** defaults to `'sum'` on both sides with exponents
+  `1.0` (row) and `0.3` (neighbor) (0.7.0's `pop1` / `pop2`: `'none'`,
+  `beta1` / `beta2`: `0`). No default result changes (`popularity_weight`
+  defaults to 0). A call with `popularity_weight != 0` that leaves the
+  popularity or its exponents at their defaults now gets different scores:
+  pass `popularity_row_exponent=0, popularity_neighbor_exponent=0` for the
+  0.7.0 defaults (`'sum'` or `'none'`, `x^0 = 1`), or the 0.7.0 values you set.
 - **`rp3beta` defaults** are `alpha=0.75, beta=0.3` (0.7.0: `1.0, 1.0`, a
   popularity penalty strong enough to collapse accuracy on real data): pass
   `alpha=1.0, beta=1.0` for the old scores.
@@ -84,7 +94,7 @@ can break your code come first; the full lists are at the end.
   more against it than in 0.7.0: its rankings move more than `bm25`'s.
 - **0.7.0 bugs fixed:** CSR inputs with duplicate entries, unsorted rows with
   blocking, bayesian shrink on `dot_product` / `p3alpha`, `binary=True` in
-  `p3alpha` / `rp3beta`, `s_plus(alpha=...)` without normalization, idf counts
+  `p3alpha` / `rp3beta`, idf counts
   past 2^24 documents (see [Bug fixes](#details)).
 
 ## Signed input
@@ -136,8 +146,6 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
       `dot_product` scores (the walk's normalization was erased); the input is
       now binarized first, then normalized. RP3β's popularity is then the item
       degree.
-    - `s_plus(alpha=...)` was ignored when the three weights were 0; it now always
-      applies.
     - `tfidf` / `bm25` / `bm25plus` document counts no longer stop growing at
       2^24 documents (a float32 counter).
 

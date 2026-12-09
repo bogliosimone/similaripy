@@ -191,8 +191,6 @@ def _signed_m(seed=0):
             {"tversky_weight": 1, "cosine_weight": 0, "tversky_alpha": 0.2, "tversky_beta": 0.2},
             "denominator <= 0 on some pairs of signed input",
         ),
-        ("s_plus", {"alpha": 2}, r"a1 \(alpha\) must be 1 on signed"),
-        ("s_plus", {"alpha": 0.5}, r"a1 \(alpha\) must be 1 on signed"),
         ("tversky", {"alpha": 0.2, "beta": 0.2}, "denominator <= 0 on some pairs of signed input"),
     ],
 )
@@ -364,9 +362,11 @@ _BAD_PARAMS = [
     ("p3alpha", {"alpha": 0}, "alpha must be finite and > 0"),
     ("rp3beta", {"alpha": -1}, "alpha must be finite and > 0"),
     ("rp3beta", {"beta": -0.5}, "rp3beta beta"),
-    ("s_plus", {"alpha": 0}, "alpha"),
-    ("s_plus", {"alpha": -1}, "alpha"),
-    ("s_plus", {"alpha": np.nan}, "alpha"),
+    ("s_plus", {"alpha": 2}, "unexpected keyword argument 'alpha'"),  # 0.x dot power: removed in 1.0
+    ("s_plus", {"input_row_exponent": 0}, "input_row_exponent must be finite and > 0"),
+    ("s_plus", {"input_neighbor_exponent": np.nan}, "input_neighbor_exponent must be finite and > 0"),
+    ("s_plus", {"input_row_norm": "l2"}, "input_row_norm must be 'none' or 'l1'"),
+    ("s_plus", {"input_neighbor_norm": None}, "input_neighbor_norm must be 'none' or 'l1'"),
     ("s_plus", {"cosine_weight": -1}, "cosine_weight"),
     ("s_plus", {"cosine_row_exponent": np.inf}, "cosine_row_exponent"),
     ("s_plus", {"popularity_row_exponent": -1, "popularity_weight": 1}, "popularity_row_exponent"),
@@ -400,6 +400,29 @@ def test_zero_weight_on_empty_columns_accepted():
     kw = {"tversky_weight": 0, "cosine_weight": 0, "popularity_weight": 1, "popularity_neighbor_exponent": 0.5}
     kw |= {"k": 10, "show_progress": False}
     _same(sim.s_plus(m.T, m, popularity_neighbor=counts, **kw), sim.s_plus(m.T, m, popularity_neighbor=ones, **kw))
+
+
+def test_sum_popularity_counts_the_raw_values():
+    # 'sum' popularity is taken before the input step (rp3beta's degree): with
+    # both sides l1-normalized it still equals the raw |x| sums passed as arrays
+    # (close, not equal: the arrays round the sums to float32 before the power).
+    m = _m(60, 60)
+    m.data *= np.linspace(0.5, 3, m.nnz, dtype=np.float32)
+    kw = {
+        "tversky_weight": 0.5,
+        "cosine_weight": 0.5,
+        "popularity_weight": 1,
+        "popularity_row_exponent": 0.5,
+        "input_row_norm": "l1",
+        "input_neighbor_norm": "l1",
+        "input_neighbor_exponent": 0.7,
+        "k": 60,
+        "show_progress": False,
+    }
+    sums = np.abs(m).sum(axis=1)  # matrix2 = m.T: its column sums are m's row sums
+    out = sim.s_plus(m, **kw)
+    ref = sim.s_plus(m, popularity_row=sums, popularity_neighbor=sums, **kw)
+    np.testing.assert_allclose(out.toarray(), ref.toarray(), rtol=1e-5)
 
 
 def test_accepts_numpy_scalars_and_sequences():

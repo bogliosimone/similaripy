@@ -18,7 +18,7 @@ import similaripy as sim   # sim.cosine, sim.rp3beta, ...
 | `tversky(alpha=1.0, beta=1.0)` | Tversky similarity, a generalization of Jaccard and Dice. |
 | `p3alpha(alpha=1.0)` | Graph-based similarity computed as normalized matrix multiplication with `alpha` exponentiation. |
 | `rp3beta(alpha=0.75, beta=0.3)` | P3alpha variant that penalizes popular items with a `beta` exponent. |
-| `s_plus(tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=0.0, popularity_neighbor_exponent=0.0, alpha=1)` | Hybrid similarity model that combines Tversky and Cosine normalizations with RP3Beta-style depopularization, controlled by tunable weights. The `popularity_row` and `popularity_neighbor` parameters define item popularity weights and may be provided as custom arrays of arbitrary values, or initialized with built-in options: `'sum'`: use the sum of `|x|` per item (the interaction count on binary input); `'none'`: 1 for every item (that side's factor is off)  *(default: `'sum'`)* |
+| `s_plus(tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=1.0, popularity_neighbor_exponent=0.3, input_row_norm='none', input_neighbor_norm='none', input_row_exponent=1.0, input_neighbor_exponent=1.0)` | Hybrid similarity model that combines Tversky and Cosine normalizations with RP3Beta-style depopularization, controlled by tunable weights, on inputs that can go through P3α's walk first (`input_*`): every similarity here is an `s_plus` setting ([S-Plus](#s-plus)). The `popularity_row` and `popularity_neighbor` parameters define item popularity weights and may be provided as custom arrays of arbitrary values, or initialized with built-in options: `'sum'`: use the sum of `|x|` per item (the interaction count on binary input); `'none'`: 1 for every item (that side's factor is off)  *(default: `'sum'`)* |
 
 ## Common Parameters
 
@@ -109,29 +109,42 @@ $s_{xy} = \frac{x \cdot y}{\alpha(|x| - x \cdot y) + \beta(|y| - x \cdot y) + x 
 - **Pair rule:** the denominator must stay `> 0` on every pair, so `α + β = 1` or `4αβ > (1 - α - β)²` is needed when `α + β > 1` on weighted (non-binary) input, and also when `α + β < 1` on [signed input](signed-input.md); otherwise `ValueError`. Binary and 0/1 data are exempt; in `s_plus` the rule applies to `tversky_alpha`/`tversky_beta` when `tversky_weight != 0`.
 
 ### P3α
-$s_{xy} =  x^\alpha \cdot  y^\alpha$
+$s_{xy} = \sum_i x_i^\alpha\, y_i^\alpha$
 
 - **`α`**: P3α coefficient `> 0`
-- Normalization row-wise (L1) is applied before exponentiation
+- `x` is the row of `matrix1` and `y_i` row `i` of `matrix2` read at column `y`, each row L1-normalized (sum of `|x|` = 1, the walk's transition probabilities), then each value raised to `α` (keeping its sign): this is not $(x \cdot y)^\alpha$
 
 ### RP3β
-$s_{xy} = \frac{x^\alpha \cdot y^\alpha}{{pop}(y)^\beta}$
+$s_{xy} = \frac{\sum_i x_i^\alpha\, y_i^\alpha}{{pop}(y)^\beta}$
 
 - **`α`**: P3α coefficient `> 0`
 - **`β`**: Popularity penalization coefficient `>= 0`
 - **`pop(y)`**: popularity of item y, the column sum of `|x|` in `matrix2` before the row normalization (the number of interactions with `binary=True`)
-- Normalization row-wise (L1) is applied before exponentiation
+- `x`, `y_i` as in P3α: L1-normalized rows, each value raised to `α`
 - Penalization is applied before the top k selection
 - Defaults `α = 0.75`, `β = 0.3`: a starting point that held up on movies, music and fashion data (temporal split, recall and NDCG at 10 and 100). The best `β` depends on the data (higher `α` wants lower `β`) and `β` near 1 can collapse accuracy: tune both
 
 ### S-Plus
 
-$s_{xy} = \frac{(x \cdot y)^\alpha}{l_1 \left(t_1(|x| - x \cdot y) + t_2(|y| - x \cdot y) + x \cdot y\right) + l_2\left(\sum x_i^2\right)^{c_1} \cdot \left(\sum y_i^2\right)^{c_2} + l_3(pop_1(x)^{\beta_1} \cdot pop_2(y)^{\beta_2})}$
+First an input step, per side, after `binary`: `input_row_norm='l1'` scales each row of `matrix1` to sum 1 in `|x|`, and `input_neighbor_norm='l1'` each row of `matrix2` (the walk's step back); then every value becomes $\operatorname{sign}(x)|x|^{e}$ (`input_row_exponent`, `input_neighbor_exponent`; 1 = unchanged). The defaults (`'none'`, 1) leave the input as it is. `x'`, `y'` are the vectors after this step:
 
-- **`l1`**, **`l2`** (`tversky_weight`, `cosine_weight`): Tversky, Cosine normalization strength `>= 0`
-- **`l3`** (`popularity_weight`): Popularity penalization strength `>= 0`
-- **`t1`**, **`t2`** (`tversky_alpha`, `tversky_beta`): Tversky coefficients `>= 0` (the [Tversky](#tversky) pair rule applies when `tversky_weight != 0`)
-- **`c1`**, **`c2`** (`cosine_row_exponent`, `cosine_neighbor_exponent`): Cosine weighting exponents `>= 0`
-- **`α`** (`alpha`): Power of the raw overlap `x · y`, `> 0` (different from P3α)
-- **`β1`**, **`β2`** (`popularity_row_exponent`, `popularity_neighbor_exponent`): Popularity penalization coefficient for the item x/y `>= 0`
-- **`pop(x)`**, **`pop(y)`** (`popularity_row`, `popularity_neighbor`): Popularity value for the item x/y
+$s_{xy} = \frac{x' \cdot y'}{w_t \left(\alpha_t(|x'| - x' \cdot y') + \beta_t(|y'| - x' \cdot y') + x' \cdot y'\right) + w_c |x'|^{c_r} |y'|^{c_n} + w_p\, pop(x)^{p_r}\, pop(y)^{p_n}}$
+
+- **`w_t`**, **`w_c`**, **`w_p`** (`tversky_weight`, `cosine_weight`, `popularity_weight`): strength of each term `>= 0`
+- **`α_t`**, **`β_t`** (`tversky_alpha`, `tversky_beta`): Tversky coefficients `>= 0` (the [Tversky](#tversky) pair rule applies when `tversky_weight != 0`)
+- **`c_r`**, **`c_n`** (`cosine_row_exponent`, `cosine_neighbor_exponent`): Cosine weighting exponents `>= 0`
+- **`p_r`**, **`p_n`** (`popularity_row_exponent`, `popularity_neighbor_exponent`): popularity exponents `>= 0`, default 1.0 and 0.3
+- **`pop(x)`**, **`pop(y)`** (`popularity_row`, `popularity_neighbor`): popularity of the row / neighbor: `'sum'` (default; the sum of `|x|` over the row of `matrix1` / the column of `matrix2`, taken **before** the input step, so the L1 norm does not erase it), `'none'` (1), or a custom array
+
+Every similarity above is an `s_plus` setting, with the same results (the tests pin each line). Only the knobs that differ from the `s_plus` defaults are listed; the shared options (`k`, `shrink`, `binary`, `rows`, ...) pass through:
+
+| similarity | `s_plus(...)` |
+|---|---|
+| `dot_product` | `tversky_weight=0, cosine_weight=0` |
+| `cosine` | `tversky_weight=0, cosine_weight=1` |
+| `asymmetric_cosine(alpha=a)` | `tversky_weight=0, cosine_weight=1, cosine_row_exponent=a, cosine_neighbor_exponent=1-a` |
+| `tversky(alpha=a, beta=b)` | `tversky_weight=1, cosine_weight=0, tversky_alpha=a, tversky_beta=b` |
+| `jaccard` | `tversky_weight=1, cosine_weight=0` |
+| `dice` | `tversky_weight=1, cosine_weight=0, tversky_alpha=0.5, tversky_beta=0.5` |
+| `p3alpha(alpha=a)` | `tversky_weight=0, cosine_weight=0, input_row_norm='l1', input_neighbor_norm='l1', input_row_exponent=a, input_neighbor_exponent=a` |
+| `rp3beta(alpha=a, beta=b)` | `p3alpha`'s + `popularity_weight=1, popularity_row_exponent=0, popularity_neighbor_exponent=b` |

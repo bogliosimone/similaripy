@@ -78,7 +78,6 @@ class Params(NamedTuple):
     """The scoring weights (`s_plus` arguments of the same names), read by
     attribute by `_core.similarity`."""
 
-    a1: float
     tversky_weight: float
     cosine_weight: float
     popularity_weight: float
@@ -99,7 +98,7 @@ def _check_args(
     include_neighbors: list | np.ndarray | SparseInput | None,
     format: str,
     weights: dict,
-    a1: float,
+    inputs: dict,
     num_threads: int,
     block_size: int | Literal["auto"] | None,
 ) -> None:
@@ -109,6 +108,7 @@ def _check_args(
     ranges, popularity, finite data, signed input, tversky) are the core's.
 
     `weights`: name -> value of every scalar that must be finite and >= 0.
+    `inputs`: name -> (norm, exponent) of each side's input step.
 
     Raises:
         TypeError: If matrix1 or matrix2 are not sparse matrices.
@@ -163,10 +163,14 @@ def _check_args(
     # cosine and popularity terms are then >= 0 on any finite input, and tversky's
     # denominator is kept > 0 by its rule in the core (with the rules for
     # signed input). Negative weights would flip signs or make NaN (a negative
-    # base to a fractional power); alpha <= 0 would flatten or invert the ranking.
+    # base to a fractional power); an input exponent <= 0 would flatten (every
+    # value 1) or invert the ranking.
     for name, value in weights.items():
         _check_scalar(name, value)
-    _check_scalar("a1 (alpha)", a1, strict=True)
+    for side, (norm, exponent) in inputs.items():
+        if not (isinstance(norm, str) and norm in ("none", "l1")):
+            raise ValueError(f"input_{side}_norm must be 'none' or 'l1', got {norm!r}")
+        _check_scalar(f"input_{side}_exponent", exponent, strict=True)
 
     if not (
         block_size is None
@@ -276,7 +280,10 @@ def s_plus(
     popularity_neighbor: str | np.ndarray = "none",
     popularity_row_exponent: float = 0,
     popularity_neighbor_exponent: float = 0,
-    a1: float = 1,
+    input_row_norm: str = "none",
+    input_neighbor_norm: str = "none",
+    input_row_exponent: float = 1,
+    input_neighbor_exponent: float = 1,
     tversky_weight: float = 0,
     cosine_weight: float = 0,
     popularity_weight: float = 0,
@@ -297,7 +304,6 @@ def s_plus(
     format: str = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
-    walk: tuple[float, bool] | None = None,
 ) -> sp.csr_array | sp.coo_array:
     """
     Compute top-K similarity between rows of two sparse matrices using the S_Plus algorithm.
@@ -314,8 +320,13 @@ def s_plus(
         popularity_neighbor: Popularity for matrix2: 'none', 'sum', or custom array.
         popularity_row_exponent: Power for popularity on matrix1.
         popularity_neighbor_exponent: Power for popularity on matrix2.
-        a1: Power applied to dot product values (with or without normalization); must be > 0,
-            and 1 on signed input.
+        input_row_norm: 'l1' scales each row of matrix1 to sum 1 in |x| (after
+            `binary`, before the exponent); 'none' keeps the values.
+        input_neighbor_norm: The same on each row of matrix2 (p3alpha / rp3beta's
+            step back).
+        input_row_exponent: Every value of matrix1 becomes sign(x) |x|^e (> 0; 1 =
+            unchanged), after the norm. 'sum' popularity uses the values before both.
+        input_neighbor_exponent: The same on matrix2.
         tversky_weight: Weight for Tversky similarity term.
         cosine_weight: Weight for Cosine similarity term.
         popularity_weight: Weight for Popularity term.
@@ -343,10 +354,6 @@ def s_plus(
             threads; may change in future versions (results are the same at any size).
             None = disabled (no blocking).
             int > 0 = explicit size in number of float32 entries.
-        walk: Private (p3alpha, rp3beta): (alpha, popularity). Both inputs'
-            rows l1-normalized (after `binary`), then raised to alpha keeping
-            signs; `popularity` replaces m2's popularity by its column
-            sums of |x| before the walk.
 
     Returns:
         A sparse matrix of shape (n_rows, n_cols) in the specified format,
@@ -356,7 +363,7 @@ def s_plus(
     Raises:
         ValueError: invalid shapes or parameters (see `_check_args`),
             a block_size other than 'auto', None or an int > 0, input values
-            not finite in float32, a1 != 1 or bayesian_shrink on signed input
+            not finite in float32, bayesian_shrink on signed input
             (values < 0, not binary), or tversky_weight != 0 with tversky_alpha, tversky_beta whose tversky
             term can be <= 0 on weighted input, values out of float32 range
             for a score computed from pre-scaled inputs (the core's
@@ -389,7 +396,10 @@ def s_plus(
             "bayesian_shrink": bayesian_shrink,
             "additive_shrink": additive_shrink,
         },
-        a1=a1,
+        inputs={
+            "row": (input_row_norm, input_row_exponent),
+            "neighbor": (input_neighbor_norm, input_neighbor_exponent),
+        },
         num_threads=num_threads,
         block_size=block_size,
     )
@@ -404,7 +414,6 @@ def s_plus(
             m2=_sparse(matrix2),
             k=k,
             params=Params(
-                a1,
                 tversky_weight,
                 cosine_weight,
                 popularity_weight,
@@ -422,7 +431,8 @@ def s_plus(
             popularity_row=_pop(popularity_row),
             popularity_neighbor=_pop(popularity_neighbor),
             binary=binary,
-            walk=walk,
+            input_row=(input_row_norm == "l1", input_row_exponent),
+            input_neighbor=(input_neighbor_norm == "l1", input_neighbor_exponent),
             rows=rows,
             exclude_neighbors=_selector("exclude_neighbors", exclude_neighbors),
             include_neighbors=_selector("include_neighbors", include_neighbors),
