@@ -56,7 +56,7 @@ from similaripy.preprocessing import time_decay, rank_decay                     
 | Function | Description |
 |----------|-------------|
 | `time_decay(timestamps, *, reference, scale, shape='exponential', exponent=None, users=None)` | One weight per event from its age in time: `reference - timestamp`. |
-| `rank_decay(users=None, *, scale, timestamps=None, shape='exponential', exponent=None)` | One weight per event from its recency rank in its user's history: 0 = the latest. |
+| `rank_decay(*, users=None, scale, timestamps=None, shape='exponential', exponent=None)` | One weight per event from its recency rank: its position in its user's history counted back from the latest (0 = the latest), not a ranked-list position. |
 
 - Weighting and normalization order: the decays weight single events, before the URM (repeats are summed, so old repeats fade); the [normalizations](normalization.md) need the whole matrix, so they come after.
 
@@ -67,18 +67,18 @@ from similaripy.preprocessing import time_decay, rank_decay                     
 | Parameter | Description |
 |-----------|-------------|
 | `timestamps` | One per event: numbers, or datetimes (read as seconds). |
-| `reference` | Where age 0 is: a time (e.g. the training cutoff; online, `now` or the history's latest event) or `'user'` (each user's latest event). Required. |
+| `reference` | Where age 0 is: a time (e.g. the training cutoff; online, `now` or the history's latest event) or `'user_latest'` (each user's latest event). Required. |
 | `scale` | In the timestamps' units, or a duration (e.g. `np.timedelta64(30, "D")`); `np.inf` = no decay. Required. |
 | `shape` | The decay curve (see [Shapes](#shapes)). *(default: `'exponential'`)* |
 | `exponent` | The power-law `p`, for `shape='power'` only. *(default: `1`)* |
-| `users` | One id per event, for `reference='user'` only. |
+| `users` | One id per event, for `reference='user_latest'` only. |
 
 **`rank_decay`**
 
 | Parameter | Description |
 |-----------|-------------|
 | `users` | One id per event. *(default: `None` = one history, with `timestamps`)* |
-| `scale` | In events; `np.inf` = no decay. Required. |
+| `scale` | In events: the half-life (`exponential`, `power`), the cut-off (`linear`) or the window (`step`); `np.inf` = no decay. Required. |
 | `timestamps` | Orders each user's events. *(default: `None` = input order, oldest first)* |
 | `shape` | The decay curve (see [Shapes](#shapes)). *(default: `'exponential'`)* |
 | `exponent` | The power-law `p`, for `shape='power'` only. *(default: `1`)* |
