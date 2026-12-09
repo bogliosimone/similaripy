@@ -66,8 +66,8 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `weights` | One finite weight per history id. In batch: one entry per user (an entry may be `None`). *(default: `None` = all 1.0)* |
 | `k` | Number of items wanted; fewer when fewer items score > 0. *(default: `10`)* |
 | `exclude_history` | Never recommend a history item. *(default: `True`)* |
-| `include` | Only these items can be recommended. In batch: one list for every user. *(default: `None` = all)* |
-| `exclude` | Never recommend these items. In batch: one list for every user (to exclude items for one user, add them to that user's history with weight 0, with `exclude_history=True`). *(default: `None`)* |
+| `include_ids` | Only these items can be recommended. In batch: one list for every user. *(default: `None` = all)* |
+| `exclude_ids` | Never recommend these items. In batch: one list for every user (to exclude items for one user, add them to that user's history with weight 0, with `exclude_history=True`). *(default: `None`)* |
 | `views` | Names of views (`model.set_view(...)`), at most 8: an item must be allowed by every one too (AND). In batch: for every user, as the views are when the call starts. See [Availability](#availability). *(default: `None`)* |
 | `sorted` | Best first. `False` skips the final sort: the order is then unspecified and can differ between calls. Pass `False` in a retrieval step whose items another stage re-ranks: more requests per second, more so at large `k`. *(default: `True`)* |
 | `num_threads` | Batch only. `0` = all cores (one shared pool), `n` = `n` threads. *(default: `0`)* |
@@ -93,9 +93,9 @@ In a batch call the data is per history and the options are shared: element
 
 | Per history (one entry per user) | Shared (one value for the whole call) |
 |---|---|
-| `histories`, `weights`, the `ids` to score | `k`, `exclude_history`, `include`, `exclude`, `views`, `sorted` |
+| `histories`, `weights`, the `ids` to score | `k`, `exclude_history`, `include_ids`, `exclude_ids`, `views`, `sorted` |
 
-The shared `include` / `exclude` are built into one mask once per call. One bad
+The shared `include_ids` / `exclude_ids` are built into one mask once per call. One bad
 history fails the whole call. Users who need different options are separate
 calls; to exclude items for one user only, see [Recipes](#recipes).
 
@@ -146,7 +146,7 @@ feat = np.where(np.isin(candidates, model.ids), feat, np.nan)
 ```
 
 Availability at the model level holds: items outside `candidate_ids` or
-outside a view in `views` score 0.0. There is no per-call `include` / `exclude`.
+outside a view in `views` score 0.0. There is no per-call `include_ids` / `exclude_ids`.
 Compute the training features with the same views you serve. Cost: about a
 `recommend` call without the top-k (the accumulation over the history
 dominates).
@@ -159,9 +159,9 @@ Three ways to restrict the items, by how long they last, combined with **AND**:
 |-------|-----|------|---------|
 | Permanent: the model | `SparseKNN(S, candidate_ids=ids)`, right in either orientation of S | rebuild to change | items that are never recommended in this model version (e.g. inactive items in a huge catalogue) |
 | Named and changeable: a view | `model.set_view(name, ids, kind="include")`, then `views=[name]` per call | one bit per item, kept in the model | rules shared by many requests that change during the day (region, stock, package) |
-| One request | `model.recommend(h, include=ids, exclude=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
+| One request | `model.recommend(h, include_ids=ids, exclude_ids=ids)` | proportional to the ids; in `recommend_batch`, one bit per item, built once per call | per user or per request rules (e.g. items shown to the user many times) |
 
-`include` = only these items can be recommended, `exclude` = never these.
+`include_ids` = only these items can be recommended, `exclude_ids` = never these.
 
 Example:
 
@@ -179,14 +179,14 @@ model.set_view("out-of-stock", out_of_stock, kind="exclude")
 
 # Call, per user: the user's views (AND), plus e.g. items shown many times and never clicked (impressions)
 views = [f"country-{country}", f"package-{package}", "out-of-stock"]
-ids, scores = model.recommend(history, k=20, views=views, exclude=ignored_impressions)
+ids, scores = model.recommend(history, k=20, views=views, exclude_ids=ignored_impressions)
 
 # Availability changes: one step, seen by the next call
 model.update_view("out-of-stock", add=[item_7], remove=[item_9])
 ```
 
 - `views=` combines views per call (at most 8), by name.
-  Two masks in all (two views, or one view and `include`) cost what one view
+  Two masks in all (two views, or one view and `include_ids`) cost what one view
   costs; three or more cost +15..+50% per request. For a combination served
   often, set it as one view.
 - `set_view` replaces a view whole, `update_view` adds and removes a few items.

@@ -93,12 +93,12 @@ def test_matches_dense_reference(signed, external, n):
         exclude = np.r_[rng.choice(ext, size=n // 5, replace=False), unknown] if trial % 4 == 0 else None
         k = int(rng.integers(0, n + 3))
         for exclude_history in (True, False):
-            opts = {"k": k, "exclude_history": exclude_history, "exclude": exclude}
-            got = rec.recommend(hist, weights=weights, include=include, **opts)
+            opts = {"k": k, "exclude_history": exclude_history, "exclude_ids": exclude}
+            got = rec.recommend(hist, weights=weights, include_ids=include, **opts)
             want = _reference(S, ext, hist, weights, k, exclude_history, include, exclude)
             np.testing.assert_array_equal(got[0], want[0])
             np.testing.assert_allclose(got[1], want[1], rtol=1e-6)
-            unsorted = rec.recommend(hist, weights=weights, include=include, sorted=False, **opts)
+            unsorted = rec.recommend(hist, weights=weights, include_ids=include, sorted=False, **opts)
             assert sorted(zip(unsorted[0], unsorted[1].view(np.int32))) == sorted(zip(got[0], got[1].view(np.int32)))
             if include is not None:  # trimmed S == a view == the per-call include (small integers under the head: bits)
                 trimmed = SparseKNN(S, ids=ext if external else None, candidate_ids=include)
@@ -107,8 +107,8 @@ def test_matches_dense_reference(signed, external, n):
                 assert _same(rec.recommend(hist, weights=weights, views=["inc"], **opts), got)
             if exclude is not None:  # an exclude view == the per-call exclude
                 rec.set_view("exc", exclude, kind="exclude")
-                opts["exclude"] = None
-                assert _same(rec.recommend(hist, weights=weights, include=include, views=["exc"], **opts), got)
+                opts["exclude_ids"] = None
+                assert _same(rec.recommend(hist, weights=weights, include_ids=include, views=["exc"], **opts), got)
 
 
 def test_default_path_and_dtypes():
@@ -155,8 +155,8 @@ def test_unknown_ids_are_ignored():
     # 100 has no similarities (dropped internally), 7 is no item: both ignored, never an error
     rec = SparseKNN(_S(20, False, seed=2), ids=np.arange(100, 120))
     # (in a history, an exclude and a view: test_matches_dense_reference)
-    assert _same(rec.recommend([105], include=[7, 100], k=3), rec.recommend([105], include=[], k=3))
-    assert rec.recommend([105], include=[], k=3)[0].size == 0
+    assert _same(rec.recommend([105], include_ids=[7, 100], k=3), rec.recommend([105], include_ids=[], k=3))
+    assert rec.recommend([105], include_ids=[], k=3)[0].size == 0
 
 
 def test_float_bits_independent_of_order_and_duplicates():
@@ -193,11 +193,11 @@ def test_batch_matches_single_bits(block):
     for opts in (
         {},
         {"weights": weights},
-        {"include": include, "exclude": exclude, "weights": weights},
-        {"exclude": exclude},
-        {"include": []},
-        {"include": few, "k": 50},  # k above what the include allows
-        {"include": include, "sorted": False, "exclude_history": False},
+        {"include_ids": include, "exclude_ids": exclude, "weights": weights},
+        {"exclude_ids": exclude},
+        {"include_ids": []},
+        {"include_ids": few, "k": 50},  # k above what the include allows
+        {"include_ids": include, "sorted": False, "exclude_history": False},
     ):
         opts = {"k": 10, **opts}
         got_ids, got_scores = rec.recommend_batch(hists, num_threads=2, **opts)
@@ -208,8 +208,8 @@ def test_batch_matches_single_bits(block):
             assert (_same if opts.get("sorted", True) else _same_set)((got_ids[u], got_scores[u]), want)
             if len(opts) == 1:  # blocking never changes bits
                 assert _same(one_block.recommend(hists[u], k=10), want)
-            if "include" in opts:
-                assert np.isin(got_ids[u], opts["include"]).all()
+            if "include_ids" in opts:
+                assert np.isin(got_ids[u], opts["include_ids"]).all()
 
 
 def test_batch_from_a_user_item_matrix():
@@ -243,7 +243,7 @@ def test_views_by_name_and_per_call():
     a, b = list(range(0, 60, 2)), list(range(0, 60, 3))
     rec.set_view("a", a, kind="include")
     # a view AND the per-call include, minus the per-call exclude
-    assert top(views=["a"], include=b, exclude=[12]) == [i for i in full if i % 6 == 0 and i != 12]
+    assert top(views=["a"], include_ids=b, exclude_ids=[12]) == [i for i in full if i % 6 == 0 and i != 12]
     # an exclude view: every item but its own
     rec.set_view("b", b, kind="exclude")
     assert top(views=["b"]) == [i for i in full if i % 3]
@@ -284,8 +284,8 @@ def test_views_per_call():
         (["country", "package", "stock"], ["c-p-s"]),  # 3: one test per mask
     ):
         for h in hists:
-            got = rec.recommend(h, k=60, include=range(30), views=views)
-            want = rec.recommend(h, k=60, include=range(30), views=same)
+            got = rec.recommend(h, k=60, include_ids=range(30), views=views)
+            want = rec.recommend(h, k=60, include_ids=range(30), views=same)
             assert _same(got, want)
         ids, scores = rec.recommend_batch(hists, k=60, views=views)
         for u, h in enumerate(hists):
@@ -561,7 +561,7 @@ def test_rejects_bad_input():
     with pytest.raises(TypeError, match="integer ids"):
         rec.recommend([1.9])
     with pytest.raises(TypeError, match="integer ids"):
-        rec.recommend([1], include=[1.5])
+        rec.recommend([1], include_ids=[1.5])
     with pytest.raises(ValueError, match="finite"):
         rec.recommend([5, 6], weights=[1.0, np.nan])
     for call in (rec.recommend, lambda h, **kw: rec.score(h, [1], **kw)):  # single: no user index
@@ -575,13 +575,13 @@ def test_rejects_bad_input():
     # include / exclude: one list for every user, never per user
     for rule in ([[1], [2]], [None, [1]], ([1], np.array([2])), np.array([[1], [2]])):
         with pytest.raises(TypeError, match="one list of item ids for every history"):
-            rec.recommend_batch([[5], [6]], include=rule)
+            rec.recommend_batch([[5], [6]], include_ids=rule)
     with pytest.raises(TypeError, match="weight 0"):
-        rec.recommend_batch([[5], [6]], exclude=[[1]])
+        rec.recommend_batch([[5], [6]], exclude_ids=[[1]])
     # one flat list, whatever its elements: numpy scalars, 0-d arrays, a tuple, a range
-    want = rec.recommend_batch([[5], [6]], include=[1, 7])
+    want = rec.recommend_batch([[5], [6]], include_ids=[1, 7])
     for rule in ([np.int64(1), np.int64(7)], [np.array(1), np.array(7)], (1, 7)):
-        assert all(map(_same, zip(*rec.recommend_batch([[5], [6]], include=rule)), zip(*want)))
+        assert all(map(_same, zip(*rec.recommend_batch([[5], [6]], include_ids=rule)), zip(*want)))
     with pytest.raises(ValueError, match=r"len\(weights\) != len\(history\) for user 1"):
         rec.recommend_batch([[5, 6], [6]], weights=[[1.0, 2.0], [1.0, 2.0]])
     with pytest.raises(ValueError, match="finite"):
@@ -683,7 +683,7 @@ def test_caller_arrays_unchanged():
     before = [S.data.copy(), S.indices.copy(), S.indptr.copy()] + [h.copy() for h in hists]
     rec = SparseKNN(S)
     rec.recommend_batch(hists, weights=[np.ones(3), None])
-    rec.recommend(hists[0], include=hists[1])
+    rec.recommend(hists[0], include_ids=hists[1])
     after = [S.data, S.indices, S.indptr] + hists
     assert all(np.array_equal(x, y) for x, y in zip(before, after))
 
@@ -730,12 +730,12 @@ def test_concurrent_calls_identical(tmp_path, mapped):
     rec = SparseKNN(sp.random_array((500, 500), density=0.05, rng=rng, format="csr"))
     hists = [rng.choice(500, size=20) for _ in range(64)]
     incs = [None if i % 2 else rng.choice(500, size=200) for i in range(64)]
-    want = [rec.recommend(h, k=10, include=i) for h, i in zip(hists, incs)]
+    want = [rec.recommend(h, k=10, include_ids=i) for h, i in zip(hists, incs)]
     if mapped:
         rec.save_model(tmp_path / "m")
         rec = SparseKNN.load_model(tmp_path / "m")
     with ThreadPoolExecutor(8) as ex:
-        got = list(ex.map(lambda hi: rec.recommend(hi[0], k=10, include=hi[1]), list(zip(hists, incs)) * 4))
+        got = list(ex.map(lambda hi: rec.recommend(hi[0], k=10, include_ids=hi[1]), list(zip(hists, incs)) * 4))
     for g, w in zip(got, want * 4):
         assert _same(g, w)
 
@@ -766,10 +766,10 @@ def test_zero_as_a_real_external_id():
 
 def test_reuse_after_an_error():
     rec = SparseKNN(_S(30, False, seed=10))
-    want = rec.recommend([5, 6], k=5, include=list(range(30)))
+    want = rec.recommend([5, 6], k=5, include_ids=list(range(30)))
     with pytest.raises(ValueError, match="finite"):
-        rec.recommend([5, 6], weights=[1.0, np.nan], k=5, include=[3])
-    assert _same(rec.recommend([5, 6], k=5, include=list(range(30))), want)
+        rec.recommend([5, 6], weights=[1.0, np.nan], k=5, include_ids=[3])
+    assert _same(rec.recommend([5, 6], k=5, include_ids=list(range(30))), want)
 
 
 def test_boundary_types():

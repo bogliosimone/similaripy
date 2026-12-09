@@ -87,9 +87,9 @@ SIGNATURES = {
     "preprocessing.urm_to_histories": "(URM, *, item_ids=None)",
     "SparseKNN.__init__": "(self, S, *, ids=None, candidate_ids=None, layout='auto', block_size='auto', num_threads=0)",
     "SparseKNN.load_model": "(path, *, mmap=True, block_size='auto')",
-    "SparseKNN.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
+    "SparseKNN.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include_ids=None, exclude_ids=None, "
     "views=None, sorted=True)",
-    "SparseKNN.recommend_batch": "(self, histories, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
+    "SparseKNN.recommend_batch": "(self, histories, *, weights=None, k=10, exclude_history=True, include_ids=None, exclude_ids=None, "
     "views=None, "
     "sorted=True, num_threads=0)",
     "SparseKNN.save_model": "(self, path)",
@@ -109,9 +109,9 @@ SIGNATURES = {
     "Client.health": "(self)",
     "Client.list_views": "(self, *, request_id=None)",
     "Client.ready": "(self)",
-    "Client.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
+    "Client.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include_ids=None, exclude_ids=None, "
     "views=None, sorted=True, request_id=None, return_info=False)",
-    "Client.recommend_batch": "(self, histories, *, weights=None, k=10, exclude_history=True, include=None, exclude=None, "
+    "Client.recommend_batch": "(self, histories, *, weights=None, k=10, exclude_history=True, include_ids=None, exclude_ids=None, "
     "views=None, sorted=True, request_id=None, return_info=False)",
     "Client.score": "(self, history, ids, *, weights=None, views=None, request_id=None, return_info=False)",
     "Client.score_batch": "(self, histories, ids, *, weights=None, views=None, request_id=None, return_info=False)",
