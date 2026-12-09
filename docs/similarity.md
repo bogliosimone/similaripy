@@ -28,16 +28,16 @@ All similarity functions in Similaripy share the following parameters (everythin
 |------------------|-------------|
 | `matrix1`        | Input sparse matrix for which to calculate the similarity. |
 | `matrix2`        | Optional second matrix. If `None`, uses `matrix1.T`. *(default: `None`)* |
-| `k`              | Number of top-k items per row. *(default: `100`)* |
+| `k`              | Neighbors per row: the top-k scores kept in each output row. *(default: `100`)* |
 | `shrink`         | Shrinkage strength `h` (`>= 0`), see [Shrinkage Types](#shrinkage-types). *(default: `0`)* |
 | `threshold`      | Minimum similarity value to retain (`>= 0`): scores `>= threshold` are kept, lower ones are dropped; a score of exactly `0` is always dropped. *(default: `0`)* |
 | `shrink_type`    | Shrinkage type: `stabilized`, `bayesian`, or `additive`.  *(default: `stabilized`)* |
 | `binary`         | If `True`, binarizes the input matrix. *(default: `False`)* |
-| `target_rows`    | List or array of row indices to compute. If `None`, computes for all rows. *(default: `None`)* |
-| `target_cols`    | Subset of columns to consider **before** applying top-k. Can be an array (applied to all rows) or a sparse matrix (row-specific). `None` = all columns; an empty selector raises `ValueError`. *(default: `None`)* |
-| `filter_cols`    | Subset of columns to filter **before** applying top-k. Can be an array (applied to all rows) or a sparse matrix (row-specific). *(default: `None`)* |
-| `verbose`        | If `True`, shows a progress bar on `sys.stderr`: one redrawn line in a terminal or Jupyter, one line per phase and per 10% of the rows elsewhere (files, CI logs); the last line splits the time into prep, compute and build. *(default: `False`)* |
-| `format_output`  | Output format: `'csr'` or `'coo'`. *(default: `'csr'`)* |
+| `rows`    | Row numbers of `matrix1` to compute; the output keeps its shape and the other rows are empty. If `None`, computes all rows. *(default: `None`)* |
+| `include_neighbors`    | The only columns that may be neighbors, applied **before** top-k (positions, not ids). Can be an array (applied to all rows) or a sparse matrix (row-specific). Both given: the columns in `include_neighbors` and not in `exclude_neighbors`. `None` = all columns; an empty selector raises `ValueError`. *(default: `None`)* |
+| `exclude_neighbors`    | Columns that are never neighbors, applied **before** top-k (positions, not ids), so each row still gets up to `k` from the rest. Can be an array (applied to all rows) or a sparse matrix (row-specific, e.g. the URM to drop seen items). The diagonal is a neighbor like any other: exclude it here to drop it. *(default: `None`)* |
+| `show_progress`        | If `True`, shows a progress bar on `sys.stderr`: one redrawn line in a terminal or Jupyter, one line per phase and per 10% of the rows elsewhere (files, CI logs); the last line splits the time into prep, compute and build. *(default: `False`)* |
+| `format`  | Output format: `'csr'` or `'coo'`. *(default: `'csr'`)* |
 | `num_threads`    | Number of threads to use. `0` = all cores, on one shared thread pool (concurrent calls queue on it; `RAYON_NUM_THREADS` caps it). *(default: `0`)* |
 | `block_size`     | Block size for column-blocked accumulation. `'auto'` (recommended: the library's choice, from the output width, the L2 cache and the threads; may change in future versions), `None` = disabled, or an int > 0. Results are the same at any size. Set an int where the estimate misses: flat column work such as `dot_product(URM, S)` for recommendations (`262144`), or a container that reports the host's L2 or core count. *(default: `'auto'`)* |
 
@@ -75,7 +75,7 @@ $s_{xy} = \frac{x \cdot y}{\sqrt{\sum_i x_i^2 + h} \cdot \sqrt{\sum_i y_i^2 + h}
 
 ## Notes
 
-- **Output**: a new CSR matrix (`format_output='coo'` for COO), at most `k` entries per row; the inputs never change.
+- **Output**: a new CSR matrix (`format='coo'` for COO), at most `k` entries per row; the inputs never change.
 - **Precision**: inputs and scores are float32, so inputs must be finite (NaN or inf raises a `ValueError`) and scores stay within about `1e-4` relative of float64.
 - **Negative values**: accepted, with a few rules per function: see [Signed Input](signed-input.md#similarities).
 

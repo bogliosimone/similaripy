@@ -206,7 +206,7 @@ class SparseKNN:
             is computed on the trimmed S, so the candidates sit together in
             memory. Histories still use every item. None = all. For items
             that are never available, if S is recomputed anyway and served as
-            S, `target_cols` is better: it keeps k available neighbours per
+            S, `include_neighbors` is better: it keeps k available neighbours per
             item, where `candidate_ids` drops them after the top-k (see
             "Orientation of S" in the Serving guide).
         layout: how items are laid out in memory: speed only, results

@@ -256,8 +256,8 @@ fn check(c: &Case) -> Result<(), TestCaseError> {
             bayesian_shrink,
             threshold: c.threshold,
         },
-        filter: pattern(&filter, n),
-        target_cols: pattern(&target, n),
+        exclude_neighbors: pattern(&filter, n),
+        include_neighbors: pattern(&target, n),
         col_map: None,
     };
     let k = c.k;
@@ -370,8 +370,8 @@ fn rejects_each_invalid_input() {
         targets: &[0, 1],
         norms: Norms::default(),
         params: Params::default(),
-        filter: None,
-        target_cols: None,
+        exclude_neighbors: None,
+        include_neighbors: None,
         col_map: None,
     };
     let err = |inp: Inputs, k: usize| compute(&inp, k, 0, &|| {}).err().unwrap().to_string();
@@ -453,7 +453,7 @@ fn rejects_each_invalid_input() {
         ),
         (
             Inputs {
-                filter: Some(short_sel),
+                exclude_neighbors: Some(short_sel),
                 ..base
             },
             2,
@@ -461,7 +461,7 @@ fn rejects_each_invalid_input() {
         ),
         (
             Inputs {
-                filter: Some(wide_sel),
+                exclude_neighbors: Some(wide_sel),
                 ..base
             },
             2,
@@ -494,8 +494,8 @@ fn rejects_unsorted_m2_only_when_blocked() {
         targets: &[0],
         norms: Norms::default(),
         params: Params::default(),
-        filter: None,
-        target_cols: None,
+        exclude_neighbors: None,
+        include_neighbors: None,
         col_map: None,
     };
     let e = compute(&inp, 3, 1, &|| {}).err().unwrap().to_string();
@@ -535,8 +535,8 @@ fn top_scores(
         targets: &targets,
         norms: Norms::default(),
         params: Params::default(),
-        filter: None,
-        target_cols: None,
+        exclude_neighbors: None,
+        include_neighbors: None,
         col_map,
     };
     let out = compute(&inp, k, block, &|| {}).unwrap();
@@ -1053,9 +1053,9 @@ mod driver {
             popularity_neighbor: pop_of(&c.cfg.pop.1),
             binary: c.binary,
             walk: c.cfg.walk,
-            target_rows: c.targets.as_deref(),
-            filter_cols: selector(&c.filter),
-            target_cols: selector(&c.target),
+            rows: c.targets.as_deref(),
+            exclude_neighbors: selector(&c.filter),
+            include_neighbors: selector(&c.target),
             block_size: c.block,
             column_order: c.order,
         };
@@ -1066,7 +1066,7 @@ mod driver {
         };
         if selects_nothing {
             let e = res.err().map(|e| e.to_string()).unwrap_or_default();
-            prop_assert!(e.contains("target_cols is empty"), "{e:?}");
+            prop_assert!(e.contains("include_neighbors is empty"), "{e:?}");
             return Ok(());
         }
         let out = res.map_err(|e| TestCaseError::fail(format!("{}: {e}", c.cfg.name)))?;
@@ -1204,7 +1204,7 @@ mod driver {
         let phases = std::sync::Mutex::new(vec![]);
         let rows = std::sync::atomic::AtomicUsize::new(0);
         let o = Options {
-            target_rows: Some(&[1, 1]),
+            rows: Some(&[1, 1]),
             ..Options::default()
         };
         let out = similarity(
@@ -1266,18 +1266,18 @@ mod driver {
             err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("a1 (alpha) must be 1 on signed")
         );
         let o = Options {
-            target_rows: Some(&[1]),
+            rows: Some(&[1]),
             ..Options::default()
         };
         assert!(
             err(signed(), csr(&[&[1.0], &[1.0]]), 1, o)
-                .contains("target_rows ids must be in [0, 1)")
+                .contains("rows must be positions in [0, 1)")
         );
         let o = Options {
-            target_cols: Some(Selector::Ids(&[])),
+            include_neighbors: Some(Selector::Ids(&[])),
             ..Options::default()
         };
-        assert!(err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("target_cols is empty"));
+        assert!(err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("include_neighbors is empty"));
         // m1 column 1 has no m2 row
         let e = err(signed(), csr(&[&[1.0]]), 1, Options::default());
         assert!(e.contains("m1"), "{e}");
@@ -1317,8 +1317,8 @@ proptest! {
                 targets: &targets,
                 norms,
                 params,
-                filter: None,
-                target_cols: None,
+                exclude_neighbors: None,
+                include_neighbors: None,
                 col_map: None,
             };
             let out = compute(&inp, n, block, &|| {}).unwrap();

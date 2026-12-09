@@ -59,8 +59,8 @@ def test_preprocessing_has_one_path():
 
 # Every public signature, without annotations (their text varies with the Python
 # and numpy versions). A change here is an API change: update the dict on purpose.
-_SIM = "verbose=False, format_output='csr', num_threads=0, block_size='auto'"
-_SIM = f"k=100, shrink=0.0, shrink_type='stabilized', threshold=0.0, binary=False, target_rows=None, target_cols=None, filter_cols=None, {_SIM}"
+_SIM = "show_progress=False, format='csr', num_threads=0, block_size='auto'"
+_SIM = f"k=100, shrink=0.0, shrink_type='stabilized', threshold=0.0, binary=False, rows=None, include_neighbors=None, exclude_neighbors=None, {_SIM}"
 _E = repr(math.e)
 SIGNATURES = {
     "similarity.asymmetric_cosine": f"(matrix1, matrix2=None, *, alpha=0.5, {_SIM})",
@@ -150,8 +150,16 @@ def test_public_signatures():
 
 
 # 0.x keywords renamed in 1.0: no alias, a TypeError naming the new keyword (one migration.md line each).
-_RENAMED = {
-    "s_plus": {
+_SHARED = {
+    "target_rows": "rows",
+    "target_cols": "include_neighbors",
+    "filter_cols": "exclude_neighbors",
+    "verbose": "show_progress",
+    "format_output": "format",
+}
+_RENAMED = {name: _SHARED for name in similarity.__all__} | {
+    "s_plus": _SHARED
+    | {
         "l1": "tversky_weight",
         "l2": "cosine_weight",
         "l3": "popularity_weight",

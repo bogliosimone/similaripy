@@ -1,4 +1,4 @@
-//! Progress bar for `verbose=True`, written to Python's `sys.stderr`.
+//! Progress bar for `show_progress=True`, written to Python's `sys.stderr`.
 //!
 //! The workers only count rows: each adds to its own cache-line slot
 //! (`tick`), no clock, no lock, no I/O. One drawing thread per bar wakes every

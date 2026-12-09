@@ -20,12 +20,22 @@ can break your code come first; the full lists are at the end.
     | `c1`, `c2` | `cosine_row_exponent`, `cosine_neighbor_exponent` |
     | `pop1`, `pop2` | `popularity_row`, `popularity_neighbor` |
     | `beta1`, `beta2` | `popularity_row_exponent`, `popularity_neighbor_exponent` |
+- Five keywords shared by every similarity are renamed, with the same
+  `TypeError` naming the new one:
+
+    | 0.7.0 | 1.0 |
+    |---|---|
+    | `target_rows` | `rows` |
+    | `target_cols` | `include_neighbors` |
+    | `filter_cols` | `exclude_neighbors` |
+    | `verbose` | `show_progress` |
+    | `format_output` | `format` |
 - The normalizations are only in `similaripy.normalization` (0.7.0 also had
   them at the top level): `sim.bm25(X)` raises `AttributeError`; write
   `sim.normalization.bm25(X)`, as the 0.7.0 README did.
-- `format_output` defaults to `'csr'` (0.7.0: `'coo'`): pass
-  `format_output='coo'` for the old format.
-- `verbose` defaults to `False`: pass `verbose=True` for the progress bar. It
+- `format` (0.7.0 `format_output`) defaults to `'csr'` (0.7.0: `'coo'`): pass
+  `format='coo'` for the old format.
+- `show_progress` (0.7.0 `verbose`) defaults to `False`: pass `show_progress=True` for the progress bar. It
   writes to `sys.stderr` (0.7.0: the process's stderr) in a new format, and
   prints plain lines when stderr is neither a terminal nor Jupyter.
 - The normalizations no longer take `inplace` (`TypeError`): use the return
@@ -35,7 +45,7 @@ can break your code come first; the full lists are at the end.
   `.astype(np.float64)`.
 - `block_size=0` (0.7.0's auto) raises `ValueError`; the default is `'auto'`.
 - Invalid parameters raise `ValueError` instead of a silent result: negative
-  weights or `threshold`, out-of-range ids, an empty `target_cols`, a shrink
+  weights or `threshold`, out-of-range ids, an empty `include_neighbors`, a shrink
   that would do nothing (see [Validation](#details)).
 - Install: numpy `>= 1.23.5`, scipy `>= 1.15`; building from source needs
   Rust instead of a C compiler with OpenMP ([Build from source](installation.md#build-from-source));
@@ -88,11 +98,11 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
     - Negative weights (e.g. `tversky_weight`, `cosine_row_exponent`, `beta`), shrinks or `threshold`;
       `alpha <= 0`; custom popularity arrays that are not finite and `>= 0`
       (`> 0` on rows/columns with entries).
-    - Out-of-range ids in `target_rows`, and in `target_cols` / `filter_cols`
+    - Out-of-range ids in `rows`, and in `include_neighbors` / `exclude_neighbors`
       lists (0.7.0 ignored them).
-    - An empty `target_cols` (list, array or sparse matrix with no entries,
+    - An empty `include_neighbors` (list, array or sparse matrix with no entries,
       or whose entries all sum to 0), which used to score every column: pass
-      `None` for all columns. An empty `filter_cols` is still accepted (it
+      `None` for all columns. An empty `exclude_neighbors` is still accepted (it
       excludes nothing).
     - A shrink that would do nothing: `additive` without a cosine term,
       `stabilized` on `dot_product` / `p3alpha` (it only rescaled the scores);
@@ -146,7 +156,7 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
     - Inputs and outputs past 2^31 - 1 entries are allowed: the CSR then has
       int64 `indptr` and `indices` (scipy keeps one index dtype); int32 up to
       that, as before.
-    - Duplicate `target_rows` are computed once.
+    - Duplicate `rows` are computed once.
     - The normalizations return a `csr_array` also for `spmatrix` input (use
       `@` for products), with float32 values and int32 indices up to
       2^31 - 1 entries, int64 past it, as the similarities. `axis=0` works on

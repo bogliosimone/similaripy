@@ -10,9 +10,9 @@ lack `SparseKNN(item_order=)`, builds before W1 `SparseKNN.load(block_size=)`
 spell `exclude_history` as `exclude_seen`, builds before lane A's A3 take per-user include /
 exclude lists in the core batch call (5 arguments, shared lists after: 2), builds before A5 spell
 `layout`, `candidate_ids`, `save_model` / `load_model` as `item_order`, `candidate_items`,
-`save` / `load`, builds before N2 PR 1 spell the s_plus keywords `l1`, `t1`, `pop1`, `beta1`, ... (0.7.0's).
-0.7.0's other similarity keywords match v1 by name; it defaults to verbose=True and
-format_output='coo' (the harness always passes both) and spells the library's block size 0
+`save` / `load`, builds before N2 PR 1 spell the s_plus keywords `l1`, `t1`, `pop1`, `beta1`, ... (0.7.0's), builds
+before N2 PR 2 the shared ones `target_rows`, `target_cols`, `filter_cols`, `verbose`, `format_output`
+(0.7.0's). 0.7.0 defaults to verbose=True and format_output='coo' (the harness always passes both) and spells the library's block size 0
 (v1: 'auto'), so 'auto' is left out of the call.
 """
 
@@ -105,12 +105,21 @@ _S_PLUS_OLD = {
     "popularity_row_exponent": "beta1",
     "popularity_neighbor_exponent": "beta2",
 }
-_S_PLUS_NEW = "tversky_weight" in inspect.signature(sim.s_plus).parameters
+_SHARED_OLD = {
+    "rows": "target_rows",
+    "include_neighbors": "target_cols",
+    "exclude_neighbors": "filter_cols",
+    "show_progress": "verbose",
+    "format": "format_output",
+}
+_OLD = ({} if "tversky_weight" in inspect.signature(sim.s_plus).parameters else _S_PLUS_OLD) | (
+    {} if "show_progress" in inspect.signature(sim.cosine).parameters else _SHARED_OLD
+)
 
 
-def s_plus_kwargs(kwargs):
-    """s_plus keywords in this build's spelling (new names in, the short 0.x ones for a build before the rename)."""
-    return dict(kwargs) if _S_PLUS_NEW else {_S_PLUS_OLD.get(k, k): v for k, v in kwargs.items()}
+def similarity_kwargs(kwargs):
+    """Similarity keywords in this build's spelling: the 1.0 names in, the 0.x ones for a build before N2 PR 1 / 2."""
+    return {_OLD.get(k, k): v for k, v in kwargs.items()}
 
 
 def block_size_kwargs(block_size):

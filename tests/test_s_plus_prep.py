@@ -17,12 +17,12 @@ def _same(a, b):
     np.testing.assert_allclose(a.toarray(), b.toarray(), rtol=1e-6)
 
 
-@pytest.mark.parametrize("selector", ["filter_cols", "target_cols"])
+@pytest.mark.parametrize("selector", ["exclude_neighbors", "include_neighbors"])
 def test_int64_indices_with_array_selector(selector):
     m = _m()
     m64 = m.copy()
     m64.indices, m64.indptr = m64.indices.astype(np.int64), m64.indptr.astype(np.int64)
-    kw = {selector: [1, 2, 7], "k": 10, "verbose": False}
+    kw = {selector: [1, 2, 7], "k": 10, "show_progress": False}
     _same(sim.cosine(m64, **kw), sim.cosine(m, **kw))
 
 
@@ -40,8 +40,8 @@ def test_unsorted_m2_blocked_identity_permutation():
         m2u.indices[s:e] = m2u.indices[s:e][::-1].copy()
     m2u.has_sorted_indices = False
     m1 = _m(30, 50, seed=1)
-    ref = sim.dot_product(m1, m2, k=40, block_size=None, verbose=False)
-    out = sim.dot_product(m1, m2u, k=40, block_size=8, verbose=False)
+    ref = sim.dot_product(m1, m2, k=40, block_size=None, show_progress=False)
+    out = sim.dot_product(m1, m2u, k=40, block_size=8, show_progress=False)
     _same(out, ref)
 
 
@@ -52,7 +52,7 @@ def test_inputs_not_mutated():
         (np.array([1, 0, 1], np.float32), np.array([5, 3, 1]), np.array([0, 3] + [3] * 59)), shape=(60, 60)
     )
     m_before, f_before = (m.data.copy(), m.indices.copy()), (f.data.copy(), f.indices.copy())
-    sim.cosine(m, k=5, binary=True, filter_cols=f, target_cols=f.copy(), block_size=8, verbose=False)
+    sim.cosine(m, k=5, binary=True, exclude_neighbors=f, include_neighbors=f.copy(), block_size=8, show_progress=False)
     for arr, before in zip((m.data, m.indices, f.data, f.indices), (*m_before, *f_before)):
         np.testing.assert_array_equal(arr, before)
 
@@ -90,12 +90,12 @@ def test_inputs_not_mutated_any_format(name, fmt):
     m = _input_formats()[fmt]
     before = [a.copy() for a in _arrays(m)]
     f = getattr(sim, name)
-    ref = f(m, m.T.tocsr(), k=5, verbose=False)
+    ref = f(m, m.T.tocsr(), k=5, show_progress=False)
     for kw in ({}, {"block_size": 8}):
-        f(m, k=5, verbose=False, **kw)
-        out = f(m, m, k=5, verbose=False, **kw)  # matrix2 = the caller's own (square) matrix
-        _same(out, f(m, m.copy(), k=5, verbose=False, **kw))
-    _same(f(m, k=5, verbose=False), ref)
+        f(m, k=5, show_progress=False, **kw)
+        out = f(m, m, k=5, show_progress=False, **kw)  # matrix2 = the caller's own (square) matrix
+        _same(out, f(m, m.copy(), k=5, show_progress=False, **kw))
+    _same(f(m, k=5, show_progress=False), ref)
     for a, b in zip(_arrays(m), before):
         assert a.dtype == b.dtype and a.tobytes() == b.tobytes()
 
@@ -106,18 +106,18 @@ def test_binary_ignores_explicit_zeros():
     m.data[::7] = 0
     clean.data[::7] = 0
     clean.eliminate_zeros()
-    kw = {"k": 10, "binary": True, "verbose": False}
+    kw = {"k": 10, "binary": True, "show_progress": False}
     _same(sim.jaccard(m, **kw), sim.jaccard(clean, **kw))
 
 
-@pytest.mark.parametrize("format_output", ["csr", "coo"])
+@pytest.mark.parametrize("format", ["csr", "coo"])
 @pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
-def test_output_dtypes(format_output, index_dtype):
+def test_output_dtypes(format, index_dtype):
     m = _m()
     m.indices, m.indptr = m.indices.astype(index_dtype), m.indptr.astype(index_dtype)
-    out = sim.cosine(m, k=10, verbose=False, format_output=format_output, filter_cols=[1, 2])
-    assert out.format == format_output and out.data.dtype == np.float32
-    idx = (out.indices,) if format_output == "csr" else out.coords
+    out = sim.cosine(m, k=10, show_progress=False, format=format, exclude_neighbors=[1, 2])
+    assert out.format == format and out.data.dtype == np.float32
+    idx = (out.indices,) if format == "csr" else out.coords
     assert all(i.dtype == np.int32 for i in idx)
 
 
@@ -126,7 +126,7 @@ def test_trailing_empty_rows():
     m[-3:, :] = 0
     m = m.tocsr()
     m.eliminate_zeros()
-    out = sim.cosine(m, k=5, verbose=False)
+    out = sim.cosine(m, k=5, show_progress=False)
     assert out.shape == (60, 60) and out.tocsr()[-3:].nnz == 0
 
 
@@ -150,7 +150,7 @@ def test_tie_rule_independent_of_blocking(order, block_size, monkeypatch):
     b = sim.normalization.binarize(m)
     xy = (b.T @ b).toarray()
     pop = np.diff(b.tocsc().indptr) if order == "popularity" else np.zeros(m.shape[1])
-    out = sim.dot_product(m.T, k=k, binary=True, block_size=block_size, verbose=False).tocsr()
+    out = sim.dot_product(m.T, k=k, binary=True, block_size=block_size, show_progress=False).tocsr()
     for row in range(xy.shape[0]):
         cols = np.flatnonzero(xy[row])
         best = cols[np.lexsort((cols, -pop[cols], -xy[row, cols]))][:k]
@@ -169,10 +169,10 @@ def test_rejects_non_finite_values(bad, side, binary):
     bad_m.data[3] = bad
     m1, m2 = (bad_m, m.T) if side == "matrix1" else (m, bad_m.T)
     with pytest.raises(ValueError, match=f"{side} values must be finite"):
-        sim.dot_product(m1, m2, k=5, binary=binary, verbose=False)
+        sim.dot_product(m1, m2, k=5, binary=binary, show_progress=False)
     if bad != 1e39:  # the l1 normalization divides 1e39 back into range
         with pytest.raises(ValueError, match="values must be finite"):
-            sim.p3alpha(bad_m, k=5, verbose=False)  # checked after the wrapper's normalization
+            sim.p3alpha(bad_m, k=5, show_progress=False)  # checked after the wrapper's normalization
 
 
 def _signed_m(seed=0):
@@ -199,11 +199,11 @@ def _signed_m(seed=0):
 def test_signed_rejections(name, kwargs, match):
     f = getattr(sim, name)
     with pytest.raises(ValueError, match=match):
-        f(_signed_m(), k=5, verbose=False, **kwargs)
+        f(_signed_m(), k=5, show_progress=False, **kwargs)
     # binary input is never signed: the same parameters run, as on the binarized matrix
     m = _signed_m()
     ones = sp.csr_array((np.ones(m.nnz, dtype=np.float32), m.indices, m.indptr), shape=m.shape)
-    _same(f(m, k=5, binary=True, verbose=False, **kwargs), f(ones, k=5, verbose=False, **kwargs))
+    _same(f(m, k=5, binary=True, show_progress=False, **kwargs), f(ones, k=5, show_progress=False, **kwargs))
 
 
 @pytest.mark.parametrize(
@@ -230,7 +230,7 @@ def test_signed_rejections(name, kwargs, match):
 )
 def test_tversky_denominator_rule(alpha, beta, data, ok):
     m = _signed_m() if data == "signed" else _m(60, 40)
-    kw = {"alpha": alpha, "beta": beta, "k": 5, "binary": data == "binary", "verbose": False}
+    kw = {"alpha": alpha, "beta": beta, "k": 5, "binary": data == "binary", "show_progress": False}
     if ok:
         sim.tversky(m, **kw)
         sim.s_plus(
@@ -241,7 +241,7 @@ def test_tversky_denominator_rule(alpha, beta, data, ok):
             tversky_beta=beta,
             k=5,
             binary=data == "binary",
-            verbose=False,
+            show_progress=False,
         )
     else:
         with pytest.raises(ValueError, match="tversky alpha, beta = "):
@@ -254,8 +254,8 @@ def test_tversky_rule_exempts_one_valued_data():
     m.data[:] = 1
     for alpha, beta in ((2, 0), (3, 0.05)):
         _same(
-            sim.tversky(m, alpha=alpha, beta=beta, k=5, verbose=False),
-            sim.tversky(m, alpha=alpha, beta=beta, k=5, binary=True, verbose=False),
+            sim.tversky(m, alpha=alpha, beta=beta, k=5, show_progress=False),
+            sim.tversky(m, alpha=alpha, beta=beta, k=5, binary=True, show_progress=False),
         )
 
 
@@ -266,7 +266,7 @@ def test_weighted_tversky_rule_closes_negative_denominator():
     x, y, xy = 1.0, 200.0, 10.0
     assert 3 * (x - xy) + 0.05 * (y - xy) + xy < 0
     with pytest.raises(ValueError, match="denominator <= 0"):
-        sim.tversky(m, alpha=3, beta=0.05, verbose=False)
+        sim.tversky(m, alpha=3, beta=0.05, show_progress=False)
 
 
 def test_signed_popularity_sum_uses_abs():
@@ -281,7 +281,7 @@ def test_signed_popularity_sum_uses_abs():
         "popularity_row_exponent": 0.5,
         "popularity_neighbor_exponent": 0.5,
         "k": 60,
-        "verbose": False,
+        "show_progress": False,
     }
     a = abs(m)
     xy, xy_abs = (m @ m.T).toarray(), (a @ a.T).toarray()
@@ -303,14 +303,14 @@ def _cancelling_selector(fmt):
 
 
 @pytest.mark.parametrize("fmt", ["csr", "coo"])
-@pytest.mark.parametrize("selector", ["filter_cols", "target_cols"])
+@pytest.mark.parametrize("selector", ["exclude_neighbors", "include_neighbors"])
 def test_selector_matrix_uses_summed_values(fmt, selector):
     # An entry is selected iff its summed value is non-zero, in every format
     m = _m(60, 40)
     sel = _cancelling_selector(fmt)
     before = sel.copy()
     clean = sp.csr_array((np.ones(2, dtype=np.float32), ([0, 1], [7, 3])), shape=(60, 60))
-    kw = {"k": 60, "verbose": False}
+    kw = {"k": 60, "show_progress": False}
     _same(sim.cosine(m, **{selector: sel}, **kw), sim.cosine(m, **{selector: clean}, **kw))
     np.testing.assert_array_equal(sel.data, before.data)  # caller's matrix untouched
 
@@ -323,10 +323,10 @@ def test_selector_matrix_all_cancelled(fmt):
     keep = (sel.row == 0) & (sel.col == 5)
     sel = sp.coo_array((sel.data[keep], (sel.row[keep], sel.col[keep])), shape=sel.shape)
     sel = sel if fmt == "coo" else sp.csr_array((sel.data, sel.col, [0, 2] + [2] * 59), shape=sel.shape)
-    kw = {"k": 10, "verbose": False}
-    _same(sim.cosine(m, filter_cols=sel, **kw), sim.cosine(m, **kw))
-    with pytest.raises(ValueError, match="target_cols is empty"):  # would score nothing, as an empty one
-        sim.cosine(m, target_cols=sel, **kw)
+    kw = {"k": 10, "show_progress": False}
+    _same(sim.cosine(m, exclude_neighbors=sel, **kw), sim.cosine(m, **kw))
+    with pytest.raises(ValueError, match="include_neighbors is empty"):  # would score nothing, as an empty one
+        sim.cosine(m, include_neighbors=sel, **kw)
 
 
 _BAD_PARAMS = [
@@ -339,10 +339,10 @@ _BAD_PARAMS = [
     ("dot_product", {"block_size": "big"}, "block_size"),
     ("dot_product", {"threshold": -0.1}, "threshold"),
     ("dot_product", {"threshold": np.nan}, "threshold"),
-    ("dot_product", {"target_rows": [0, 60]}, "target_rows ids"),
-    ("dot_product", {"target_rows": [0.0, 1.5]}, "integer ids"),
-    ("dot_product", {"filter_cols": [3, 60]}, "filter_cols ids"),
-    ("dot_product", {"target_cols": [-1]}, "target_cols ids"),
+    ("dot_product", {"rows": [0, 60]}, "rows must be positions"),
+    ("dot_product", {"rows": [0.0, 1.5]}, "integer ids"),
+    ("dot_product", {"exclude_neighbors": [3, 60]}, "exclude_neighbors must be positions"),
+    ("dot_product", {"include_neighbors": [-1]}, "include_neighbors must be positions"),
     ("cosine", {"shrink": -1}, "shrink must be"),
     ("cosine", {"shrink_type": "other"}, "shrink_type"),
     ("dot_product", {"shrink": 5, "shrink_type": "stabilized"}, "only rescales"),
@@ -354,9 +354,9 @@ _BAD_PARAMS = [
     ("dice", {"shrink": 5, "shrink_type": "additive"}, "cosine term"),
     ("p3alpha", {"shrink": 5, "shrink_type": "additive"}, "cosine term"),
     ("dot_product", {"k": True}, "k must be"),
-    ("dot_product", {"format_output": "dense"}, "format_output"),
-    ("dot_product", {"filter_cols": {3}}, "filter_cols must be"),
-    ("dot_product", {"target_cols": sp.csr_array(np.eye(5, dtype=np.float32))}, "target_cols shape"),
+    ("dot_product", {"format": "dense"}, "format"),
+    ("dot_product", {"exclude_neighbors": {3}}, "exclude_neighbors must be"),
+    ("dot_product", {"include_neighbors": sp.csr_array(np.eye(5, dtype=np.float32))}, "include_neighbors shape"),
     ("dot_product", {"matrix2": np.ones((60, 60))}, "matrix2 must be a sparse"),
     ("dot_product", {"matrix2": _m(40, 60)}, "Incompatible matrix shapes"),
     ("asymmetric_cosine", {"alpha": 1.5}, "alpha must be in"),
@@ -381,12 +381,12 @@ _BAD_PARAMS = [
 @pytest.mark.parametrize("name, kwargs, match", _BAD_PARAMS)
 def test_rejects_bad_parameters(name, kwargs, match):
     with pytest.raises((ValueError, TypeError), match=match):
-        getattr(sim, name)(_m(60, 60), verbose=False, **kwargs)
+        getattr(sim, name)(_m(60, 60), show_progress=False, **kwargs)
 
 
 def test_rejects_dense_matrix1():
     with pytest.raises(TypeError, match="matrix1 must be a sparse"):
-        sim.dot_product(np.ones((5, 5)), _m(5, 5), verbose=False)
+        sim.dot_product(np.ones((5, 5)), _m(5, 5), show_progress=False)
 
 
 def test_zero_weight_on_empty_columns_accepted():
@@ -398,21 +398,21 @@ def test_zero_weight_on_empty_columns_accepted():
     assert counts[7] == 0
     ones = np.where(counts == 0, 1.0, counts)
     kw = {"tversky_weight": 0, "cosine_weight": 0, "popularity_weight": 1, "popularity_neighbor_exponent": 0.5}
-    kw |= {"k": 10, "verbose": False}
+    kw |= {"k": 10, "show_progress": False}
     _same(sim.s_plus(m.T, m, popularity_neighbor=counts, **kw), sim.s_plus(m.T, m, popularity_neighbor=ones, **kw))
 
 
 def test_accepts_numpy_scalars_and_sequences():
     # Validation must not reject numpy types or tuples the old code took.
     m = _m(60, 60)
-    ref = sim.s_plus(m, popularity_weight=1, popularity_row=list(np.arange(1, 61)), k=np.int64(5), verbose=False)
+    ref = sim.s_plus(m, popularity_weight=1, popularity_row=list(np.arange(1, 61)), k=np.int64(5), show_progress=False)
     out = sim.s_plus(
         m,
         popularity_weight=1,
         popularity_row=tuple(np.arange(1, 61)),
         k=5,
-        verbose=np.True_,
-        target_rows=np.arange(60, dtype=np.int64),
+        show_progress=np.True_,
+        rows=np.arange(60, dtype=np.int64),
         num_threads=np.int32(0),
     )
     _same(out, ref)
@@ -436,11 +436,11 @@ def test_coo_output_fed_back():
     # Feeding an output back (chained calls) must equal feeding its CSR form
     # (canonical already: the core skips its pass, prep.rs `canonical_hint_skips_the_pass`).
     m = sp.random_array((200, 60), density=0.01, format="csr", dtype=np.float32, rng=0)
-    s = sim.cosine(m.T, k=20, format_output="coo", verbose=False)  # rows shorter than k
+    s = sim.cosine(m.T, k=20, format="coo", show_progress=False)  # rows shorter than k
     assert s.has_canonical_format
-    ref = sim.dot_product(m, s.tocsr(), k=10, verbose=False)
-    _same(sim.dot_product(m, s, k=10, verbose=False), ref)
-    _same(sim.dot_product(m, s.tocsr(), k=10, verbose=False), ref)
+    ref = sim.dot_product(m, s.tocsr(), k=10, show_progress=False)
+    _same(sim.dot_product(m, s, k=10, show_progress=False), ref)
+    _same(sim.dot_product(m, s.tocsr(), k=10, show_progress=False), ref)
 
 
 def test_canonical_coo_with_zeros():
@@ -452,7 +452,7 @@ def test_canonical_coo_with_zeros():
     assert coo.has_canonical_format and (coo.data == 0).any()
     clean = coo.tocsr()
     clean.eliminate_zeros()
-    kw = {"k": 10, "binary": True, "verbose": False}
+    kw = {"k": 10, "binary": True, "show_progress": False}
     _same(sim.cosine(coo, **kw), sim.cosine(clean, **kw))
 
 
@@ -464,7 +464,7 @@ def test_float64_underflow_dropped(fmt):
     m = sp.csr_array(d) if fmt == "csr" else sp.coo_array(d)
     if fmt == "coo_unsorted":
         m = sp.coo_array((m.data[::-1], (m.row[::-1], m.col[::-1])), shape=m.shape)
-    out = sim.dot_product(m, binary=True, verbose=False)
+    out = sim.dot_product(m, binary=True, show_progress=False)
     np.testing.assert_array_equal(out.toarray(), [[1, 1], [1, 2]])
 
 
@@ -487,13 +487,13 @@ def test_output_exact_and_canonical(order, block_size, monkeypatch):
     m = sp.random_array((300, 60), density=0.03, format="csr", dtype=np.float32, rng=2)
     m = sp.csr_array(m.multiply((np.arange(60) != 5).astype(np.float32)))  # column 5 empty:
     m.eliminate_zeros()  # output row 5 empty
-    kw = {"k": 15, "verbose": False}
-    out = sim.cosine(m.T, block_size=block_size, format_output="csr", **kw)
+    kw = {"k": 15, "show_progress": False}
+    out = sim.cosine(m.T, block_size=block_size, format="csr", **kw)
     _assert_canonical(out)
     assert out.indptr[6] == out.indptr[5]
-    ref = sim.cosine(m.T, block_size=None, format_output="csr", **kw)
+    ref = sim.cosine(m.T, block_size=None, format="csr", **kw)
     assert_same_csr(out, ref)
-    coo = sim.cosine(m.T, block_size=block_size, format_output="coo", **kw)
+    coo = sim.cosine(m.T, block_size=block_size, format="coo", **kw)
     assert coo.has_canonical_format
     want = out.tocoo()
     for a in ("row", "col", "data"):
@@ -501,12 +501,12 @@ def test_output_exact_and_canonical(order, block_size, monkeypatch):
 
 
 @pytest.mark.parametrize("fmt", ["csr", "coo"])
-def test_duplicate_and_unsorted_target_rows(fmt):
+def test_duplicate_and_unsorted_rows(fmt):
     # Regression: a repeated target gave a row with every entry twice (scipy then summed them).
     m = _m(60, 40)
-    kw = {"k": 5, "format_output": fmt, "verbose": False}
-    out = sim.cosine(m, target_rows=[30, 3, 1, 3, 30], **kw)
-    ref = sim.cosine(m, target_rows=[1, 3, 30], **kw)
+    kw = {"k": 5, "format": fmt, "show_progress": False}
+    out = sim.cosine(m, rows=[30, 3, 1, 3, 30], **kw)
+    ref = sim.cosine(m, rows=[1, 3, 30], **kw)
     assert out.nnz == ref.nnz == 15
     _same(out, ref)
     _assert_canonical(out.tocsr())
@@ -518,17 +518,17 @@ def test_underflowed_product_dropped(fmt):
     # hit and came back twice, once as an explicit 0.0, in an output flagged canonical.
     m1 = sp.csr_array(np.array([[1e-30, 1.0]], dtype=np.float32))
     m2 = sp.csr_array(np.array([[1e-30, 0, 0], [1.0, 0, 0]], dtype=np.float32))
-    out = sim.s_plus(m1, m2, k=5, format_output=fmt, verbose=False).tocsr()
+    out = sim.s_plus(m1, m2, k=5, format=fmt, show_progress=False).tocsr()
     np.testing.assert_array_equal(out.indices, [0])
     np.testing.assert_array_equal(out.data, [1.0])
     _assert_canonical(out)
     # an underflow alone leaves the row empty
-    assert sim.dot_product(sp.csr_array(np.array([[1e-30], [1e-30]], dtype=np.float32)), verbose=False).nnz == 0
+    assert sim.dot_product(sp.csr_array(np.array([[1e-30], [1e-30]], dtype=np.float32)), show_progress=False).nnz == 0
 
 
 def test_k_larger_than_columns():
     m = _m(60, 40)
-    _same(sim.cosine(m, k=1000, verbose=False), sim.cosine(m, k=60, verbose=False))  # 60 output cols
+    _same(sim.cosine(m, k=1000, show_progress=False), sim.cosine(m, k=60, show_progress=False))  # 60 output cols
 
 
 _SIMILARITIES = [
@@ -575,7 +575,7 @@ def test_similarity_canonicalizes_input(name, binary, fmt, block_size):
     if fmt == "coo":
         dup = dup.tocoo()
     f = getattr(sim, name)
-    kw = {"k": 10, "binary": binary, "block_size": block_size, "verbose": False}
+    kw = {"k": 10, "binary": binary, "block_size": block_size, "show_progress": False}
     _same(f(dup.T, **kw), f(clean.T, **kw))
     m2 = dup.T.asformat(fmt)  # a non-canonical matrix2 (CSR: duplicates, unsorted)
     _same(f(_m(60, 40), m2, **kw), f(_m(60, 40), clean.T, **kw))
@@ -608,7 +608,7 @@ def test_product_form_out_of_range_raises(name, scale, kw):
     # float32 norms (as the kernel paths): out of range raises instead of empty rows
     m = _m(60, 40, seed=4)
     with pytest.raises(ValueError, match="out of float32 range"):
-        getattr(sim, name)(m * np.float32(scale), k=10, verbose=False, **kw)
+        getattr(sim, name)(m * np.float32(scale), k=10, show_progress=False, **kw)
 
 
 @pytest.mark.parametrize("name, scale", [("cosine", 1e19), ("cosine", 1e-30), ("asymmetric_cosine", 1e-25)])
@@ -616,8 +616,8 @@ def test_product_form_float64_sums_in_range(name, scale):
     # sums of squares past float32's range (1e38 / 1e-60) fit the float64 sums:
     # the norms (their roots) do, so the scores are the unscaled ones
     m = _m(60, 40, seed=4)
-    ref = getattr(sim, name)(m, k=10, verbose=False)
-    out = getattr(sim, name)(m * np.float32(scale), k=10, verbose=False)
+    ref = getattr(sim, name)(m, k=10, show_progress=False)
+    out = getattr(sim, name)(m * np.float32(scale), k=10, show_progress=False)
     np.testing.assert_allclose(out.toarray(), ref.toarray(), atol=1e-6)
 
 
@@ -625,12 +625,12 @@ def test_csr_arrays_longer_than_indptr():
     # scipy allows indices/data past indptr[-1]; they're not entries (regression:
     # the canonical route kept them once it stopped going through scipy's constructor)
     m = _m()
-    ref = sim.cosine(m, k=10, verbose=False)
+    ref = sim.cosine(m, k=10, show_progress=False)
     for tail in (np.zeros(5, np.float32), np.ones(5, np.float32)):
         long = m.copy()
         long.indices, long.data = np.r_[m.indices, np.zeros(5, m.indices.dtype)], np.r_[m.data, tail]
         assert long.has_canonical_format
-        _same(sim.cosine(long, k=10, verbose=False), ref)
+        _same(sim.cosine(long, k=10, show_progress=False), ref)
         _same(sim.normalization.bm25(long), sim.normalization.bm25(m))
 
 
@@ -641,7 +641,7 @@ def test_canonical_csr_indptr_int64(fmt):
 
     m = _m(20, 30).asformat(fmt)
     assert _canonical_csr(m, 0).indptr.dtype == np.int64
-    assert sim.cosine(m, k=5, verbose=False).indptr.dtype == np.int32
+    assert sim.cosine(m, k=5, show_progress=False).indptr.dtype == np.int32
 
 
 @pytest.mark.parametrize("case", ["blocked", "rp3beta", "selectors", "matrix_target", "coo_duplicates"])
@@ -656,13 +656,19 @@ def test_int64_indptr_path_same_values(case, monkeypatch):
     coo = m.tocoo()
     dup = sp.coo_array((np.r_[coo.data, coo.data], (np.r_[coo.row, coo.row], np.r_[coo.col, coo.col])), shape=m.shape)
     run = {
-        "blocked": lambda: sim.cosine(m, k=10, block_size=8, verbose=False),
-        "rp3beta": lambda: sim.rp3beta(m, k=10, alpha=0.8, beta=0.5, verbose=False),
+        "blocked": lambda: sim.cosine(m, k=10, block_size=8, show_progress=False),
+        "rp3beta": lambda: sim.rp3beta(m, k=10, alpha=0.8, beta=0.5, show_progress=False),
         "selectors": lambda: sim.cosine(
-            m, k=10, filter_cols=sp.eye_array(60, format="csr"), target_cols=list(range(0, 60, 2)), verbose=False
+            m,
+            k=10,
+            exclude_neighbors=sp.eye_array(60, format="csr"),
+            include_neighbors=list(range(0, 60, 2)),
+            show_progress=False,
         ),
-        "matrix_target": lambda: sim.cosine(m, k=10, target_cols=sp.eye_array(60, k=1, format="csr"), verbose=False),
-        "coo_duplicates": lambda: sim.dot_product(dup, dup.T, k=10, verbose=False),
+        "matrix_target": lambda: sim.cosine(
+            m, k=10, include_neighbors=sp.eye_array(60, k=1, format="csr"), show_progress=False
+        ),
+        "coo_duplicates": lambda: sim.dot_product(dup, dup.T, k=10, show_progress=False),
     }[case]
     ref = run()
     monkeypatch.setattr(_s_plus, "_MAX_INT32_NNZ", 0)
@@ -694,20 +700,20 @@ def test_core_bindings_keyword_only(name):
         sp.lil_array((20, 20)),
     ],
 )
-def test_empty_target_cols_raises(target):
+def test_empty_include_neighbors_raises(target):
     # An empty target would score nothing (0.7.0 scored every column): None = all columns
     m = _m(20, 30, seed=3)
-    with pytest.raises(ValueError, match="target_cols is empty"):
-        sim.cosine(m, m.T, k=5, target_cols=target, verbose=False)
+    with pytest.raises(ValueError, match="include_neighbors is empty"):
+        sim.cosine(m, m.T, k=5, include_neighbors=target, show_progress=False)
 
 
-def test_empty_filter_and_partly_empty_target_rows_accepted():
+def test_empty_exclude_and_partly_empty_rows_accepted():
     m = _m(20, 30, seed=3)
-    ref = sim.cosine(m, m.T, k=5, verbose=False)
-    _same(sim.cosine(m, m.T, k=5, filter_cols=[], verbose=False), ref)  # excludes nothing
+    ref = sim.cosine(m, m.T, k=5, show_progress=False)
+    _same(sim.cosine(m, m.T, k=5, exclude_neighbors=[], show_progress=False), ref)  # excludes nothing
     # a row with no target columns comes back empty, the others as usual
     target = sp.csr_array(np.vstack([np.zeros((1, 20)), np.ones((19, 20))]).astype(np.float32))
-    out = sim.cosine(m, m.T, k=5, target_cols=target, verbose=False)
+    out = sim.cosine(m, m.T, k=5, include_neighbors=target, show_progress=False)
     assert out[[0]].nnz == 0
     np.testing.assert_array_equal(out.toarray()[1:], ref.toarray()[1:])
 
@@ -806,7 +812,7 @@ def test_canonical_csr_float64_overflow_and_underflow():
         c = _canonical_csr(form, 0)
         assert c.indptr.tolist() == [0, 1, 2] and c.data.tolist() == [np.inf, 1.0]
     with pytest.raises(ValueError, match="must be finite"):
-        sim.cosine(m.tocsr(), k=5, verbose=False)
+        sim.cosine(m.tocsr(), k=5, show_progress=False)
 
 
 @pytest.mark.parametrize("shape", [(0, 0), (0, 4), (4, 0), (5, 3)])

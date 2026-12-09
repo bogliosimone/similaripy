@@ -27,8 +27,8 @@ def test_binarize(signed):
     import similaripy as sim
 
     np.testing.assert_allclose(
-        sim.jaccard(B, k=10, verbose=False).toarray(),
-        sim.jaccard(X, k=10, binary=True, verbose=False).toarray(),
+        sim.jaccard(B, k=10, show_progress=False).toarray(),
+        sim.jaccard(X, k=10, binary=True, show_progress=False).toarray(),
         rtol=1e-6,
     )
 

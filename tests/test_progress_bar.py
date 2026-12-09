@@ -19,7 +19,7 @@ def _m():
 
 def test_log_mode(capsys):
     # not a terminal (captured): one line per phase, the final line last
-    sim.cosine(_m(), k=10, verbose=True, format_output="csr")
+    sim.cosine(_m(), k=10, show_progress=True, format="csr")
     out, err = capsys.readouterr()
     assert out == "" and "\r" not in err
     lines = err.splitlines(keepends=True)
@@ -30,7 +30,7 @@ def test_log_mode(capsys):
 
 def test_live_mode(capsys, monkeypatch):
     monkeypatch.setattr(_s_plus, "_live_bar", lambda: True)
-    sim.cosine(_m(), k=10, verbose=True, format_output="csr")
+    sim.cosine(_m(), k=10, show_progress=True, format="csr")
     err = capsys.readouterr().err
     # \r redraws of one line, padded over a longer previous one; one newline at the end
     assert err.count("\n") == 1 and err.endswith("\n")
@@ -42,7 +42,7 @@ def test_live_fits_narrow_terminal(capsys, monkeypatch, columns):
     # live lines stay within columns - 1 (no wrap); the bar shrinks, gone when no room
     monkeypatch.setattr(_s_plus, "_live_bar", lambda: True)
     monkeypatch.setattr(_s_plus, "_columns", lambda: columns)
-    sim.cosine(_m(), k=10, verbose=True, format_output="csr")
+    sim.cosine(_m(), k=10, show_progress=True, format="csr")
     *live, final = capsys.readouterr().err.split("\r")
     assert all(len(x) <= columns - 1 for x in live), live
     if columns == 80:
@@ -59,20 +59,20 @@ def test_live_when_jupyter(monkeypatch):
     assert _s_plus._live_bar()
 
 
-@pytest.mark.parametrize("kw", [{}, {"verbose": False}])  # quiet by default
+@pytest.mark.parametrize("kw", [{}, {"show_progress": False}])  # quiet by default
 def test_silent(capsys, kw):
     sim.cosine(_m(), k=10, **kw)
     assert capsys.readouterr() == ("", "")
 
 
 def test_rows_are_unique_targets(capsys):
-    sim.cosine(_m(), k=10, verbose=True, target_rows=[3, 1, 3, 2])
+    sim.cosine(_m(), k=10, show_progress=True, rows=[3, 1, 3, 2])
     assert re.search(r"Done 100%\|█{25}\| 3/3 rows", capsys.readouterr().err)
 
 
 def test_done_counts_every_row(capsys):
     # m2 without columns: k = 0, the kernel skips every row; Done still reads 100%
-    sim.dot_product(_m(), sp.csr_array((200, 0), dtype=np.float32), k=10, verbose=True)
+    sim.dot_product(_m(), sp.csr_array((200, 0), dtype=np.float32), k=10, show_progress=True)
     assert re.search(r"Done 100%\|█{25}\| 300/300 rows", capsys.readouterr().err)
 
 
@@ -81,7 +81,7 @@ def test_failed_on_prep_error(capsys):
     m = sp.random_array((60, 40), density=0.2, format="csr", rng=0)
     m.data[0] = np.nan
     with pytest.raises(ValueError, match="must be finite"):
-        sim.cosine(m, k=5, verbose=True)
+        sim.cosine(m, k=5, show_progress=True)
     lines = capsys.readouterr().err.splitlines()
     assert lines[0].startswith("Preprocessing [")
     assert re.fullmatch(r"Failed \[\d\d:\d\d = prep \d+\.\ds\]", lines[-1]), lines[-1]
@@ -91,7 +91,7 @@ def test_concurrent_bars(capsys, monkeypatch):
     # one live bar owns the line, the other prints log lines; both finish
     monkeypatch.setattr(_s_plus, "_live_bar", lambda: True)
     m = _m()
-    ts = [threading.Thread(target=sim.cosine, args=(m,), kwargs={"k": 10, "verbose": True}) for _ in range(4)]
+    ts = [threading.Thread(target=sim.cosine, args=(m,), kwargs={"k": 10, "show_progress": True}) for _ in range(4)]
     for t in ts:
         t.start()
     for t in ts:
@@ -103,7 +103,7 @@ def test_concurrent_bars(capsys, monkeypatch):
 
 def test_no_stderr(monkeypatch):
     monkeypatch.setattr(sys, "stderr", None)
-    out = sim.cosine(_m(), k=10, verbose=True)
+    out = sim.cosine(_m(), k=10, show_progress=True)
     assert out.nnz > 0
 
 

@@ -95,7 +95,7 @@ def untimed(total, **extras):
 def timed(func, *args, **kwargs):
     """Time one call: ({total, kernel, output, prep} seconds, output). Phases are None without a phase timer."""
     start = time.perf_counter()
-    out = func(*args, **kwargs)
+    out = func(*args, **compat.similarity_kwargs(kwargs))
     total = time.perf_counter() - start
     phases = compat.phase_times()
     if phases is None:
@@ -127,7 +127,7 @@ def make_cases(opts, URM):
 
 def call_options(opts):
     """What every call of a run gets: threads, output format, no progress bar."""
-    return {"num_threads": opts["threads"], "format_output": opts["format_output"], "verbose": False}
+    return {"num_threads": opts["threads"], "format": opts["format"], "show_progress": False}
 
 
 def similarity_options(opts):
@@ -158,18 +158,20 @@ def similarity_cases(URM, names, options):
 
 def recommend_cases(URM, opts):
     """The recommendation step as one library batch call: dot_product(URM, S) with and without
-    filter_cols=URM ("exclude seen items"). S = cosine(URM.T, k=model_k), built once, untimed.
+    exclude_neighbors=URM ("exclude seen items"). S = cosine(URM.T, k=model_k), built once, untimed.
     With --rss the children load the parent's S: building it there would free its temporaries right
     before the measured call, which then reuses them uncounted (see report.peak_memory)."""
     if opts.get("model_path"):
         S = sp.load_npz(opts["model_path"])
     else:
-        S = sim.cosine(URM.T, k=opts["model_k"], verbose=False, format_output=opts["format_output"])
+        S = sim.cosine(
+            URM.T, **compat.similarity_kwargs({"k": opts["model_k"], "show_progress": False, "format": opts["format"]})
+        )
         if opts.get("rss"):
             opts["model_path"] = _save_tmp(S)
     base = {"k": opts["k"], **call_options(opts)}
     cases = []
-    for name, kwargs in (("recommend", base), ("recommend_filter_seen", {**base, "filter_cols": URM})):
+    for name, kwargs in (("recommend", base), ("recommend_filter_seen", {**base, "exclude_neighbors": URM})):
 
         def run(kwargs=kwargs):
             t, out = timed(sim.dot_product, URM, S, **kwargs)
@@ -202,9 +204,9 @@ def small_definitions(n):
         "cosine_binary": (sim.cosine, {"binary": True}),
         "cosine_noblock": (sim.cosine, {"block_size": None}),
         "cosine_block2048": (sim.cosine, {"block_size": 2048}),
-        "cosine_filter_array": (sim.cosine, {"filter_cols": np.sort(rng.choice(n, n // 10, replace=False))}),
-        "cosine_filter_matrix": (sim.cosine, {"filter_cols": _random_col_matrix(n, n, 50, seed=1)}),
-        "cosine_target_matrix": (sim.cosine, {"target_cols": _random_col_matrix(n, n, 500, seed=2)}),
+        "cosine_filter_array": (sim.cosine, {"exclude_neighbors": np.sort(rng.choice(n, n // 10, replace=False))}),
+        "cosine_filter_matrix": (sim.cosine, {"exclude_neighbors": _random_col_matrix(n, n, 50, seed=1)}),
+        "cosine_target_matrix": (sim.cosine, {"include_neighbors": _random_col_matrix(n, n, 500, seed=2)}),
     }
 
 
@@ -246,6 +248,7 @@ def _median(values):
 def _concurrency_run(X, kwargs, reps, concurrent):
     """Two cosine calls (num_threads=2 each), on two threads or one after the other: median wall time.
     Run on a free-threaded build (3.14t) for a meaningful number; phases aren't per call under concurrency."""
+    kwargs = compat.similarity_kwargs(kwargs)
 
     def run():
         times = []
@@ -386,12 +389,14 @@ def _serve_model(URM, opts):
     key is an error. Returns (S, None or {path, built_by})."""
     model = sim.cosine if opts["model"] == "cosine" else sim.rp3beta
     if not opts.get("model_cache"):
-        return model(URM.T, k=opts["model_k"], verbose=False, format_output="csr"), None
+        return model(
+            URM.T, **compat.similarity_kwargs({"k": opts["model_k"], "show_progress": False, "format": "csr"})
+        ), None
     path = loaders.CACHE / "models" / f"{opts['dataset_key']}-{opts['model']}-k{opts['model_k']}.npz"
     meta_path = path.with_suffix(".json")
     urm = {"shape": list(URM.shape), "nnz": int(URM.nnz), "checksum": _urm_checksum(URM)}
     if not path.exists():
-        S = model(URM.T, k=opts["model_k"], verbose=False, format_output="csr")
+        S = model(URM.T, **compat.similarity_kwargs({"k": opts["model_k"], "show_progress": False, "format": "csr"}))
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp.npz")
         sp.save_npz(tmp, S, compressed=False)
@@ -524,7 +529,12 @@ def _crosslib_run(lib, name, X, call, k, threads, check):
         if check:
             if not result:
                 func, fixed = SIMILARITIES[name]
-                ref = func(X.T, k=k, num_threads=threads, verbose=False, format_output="csr", **fixed)
+                ref = func(
+                    X.T,
+                    **compat.similarity_kwargs(
+                        {"k": k, "num_threads": threads, "show_progress": False, "format": "csr", **fixed}
+                    ),
+                )
                 result.update(check_output(lib, ref, out, k))
             m["check"] = dict(result)
         return m

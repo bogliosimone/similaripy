@@ -236,8 +236,8 @@ argument depends on the orientation served:
 
 | Served | Pass to the similarity | Effect |
 |---|---|---|
-| `SparseKNN(S.T, ...)` (candidates = rows of S) | `target_rows=live_rows` | The same recommendations as `candidate_ids`, less compute. |
-| `SparseKNN(S, ...)` (candidates = columns of S) | `target_cols=live_cols` | Each item keeps `k` neighbours that can all be recommended; `candidate_ids` would leave fewer. |
+| `SparseKNN(S.T, ...)` (candidates = rows of S) | `rows=live_rows` | The same recommendations as `candidate_ids`, less compute. |
+| `SparseKNN(S, ...)` (candidates = columns of S) | `include_neighbors=live_cols` | Each item keeps `k` neighbours that can all be recommended; `candidate_ids` would leave fewer. |
 
 `live_rows` / `live_cols` are column numbers of the URM, e.g.
 `np.flatnonzero(np.isin(item_ids, live_ids))`. The wrong one of the two raises

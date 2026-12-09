@@ -3,7 +3,7 @@ Benchmark one similaripy build: one workload on one dataset, a JSON report.
 
 Workloads:
   similarity  item-item similarity on URM.T (every similarity + fixed-parameter variants)
-  recommend   dot_product(URM, S) with and without filter_cols=URM, S a cosine model
+  recommend   dot_product(URM, S) with and without exclude_neighbors=URM, S a cosine model
   small       millisecond calls on the synthetic matrix (smoke set, or --cases all)
   serve       similaripy.serving.SparseKNN: request latency, batch block size, model build
   crosslib    another library's item-item similarity (libraries.py), one library per process
@@ -79,7 +79,7 @@ def parser():
     )
     common.add_argument("--warmup", type=int, default=1, help="untimed rounds first (default: 1)")
     common.add_argument("--threads", type=int, default=0, help="num_threads of every call, 0 = all (default: 0)")
-    common.add_argument("--format-output", default="csr", choices=["csr", "coo"], help="passed to every call")
+    common.add_argument("--format", default="csr", choices=["csr", "coo"], help="passed to every call")
     common.add_argument(
         "--tag", type=tag_name, default=None, help="report name prefix (default: the build's git or version)"
     )
@@ -103,7 +103,7 @@ def parser():
     s.add_argument("--block-size", type=block_size, default="auto", help="auto, none or an int > 0")
     s.add_argument("--column-order", default=None, choices=["popularity", "original"], help="private switch")
 
-    r = sub.add_parser("recommend", parents=[common, rss], help="dot_product(URM, S) ± filter_cols=URM")
+    r = sub.add_parser("recommend", parents=[common, rss], help="dot_product(URM, S) ± exclude_neighbors=URM")
     r.add_argument("--model-k", type=int, default=100, help="neighbours per item in S (default: 100)")
     r.add_argument("--k", type=int, default=100, help="recommendations per user (default: 100)")
 

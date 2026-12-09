@@ -273,7 +273,7 @@ impl<'a> SelSlices<'a> {
 #[pyfunction]
 #[pyo3(signature = (
     *, m1, m2, k, params, cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, additive_shrink, popularity_row, popularity_neighbor, binary, walk,
-    target_rows, filter_cols, target_cols, block_size, column_order, num_threads, progress
+    rows, exclude_neighbors, include_neighbors, block_size, column_order, num_threads, progress
 ))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn similarity<'py>(
@@ -291,9 +291,9 @@ pub(crate) fn similarity<'py>(
     popularity_neighbor: Bound<'py, PyAny>,
     binary: bool,
     walk: Option<(f32, bool)>,
-    target_rows: Option<Ro<'py, i64>>,
-    filter_cols: Option<Bound<'py, PyAny>>,
-    target_cols: Option<Bound<'py, PyAny>>,
+    rows: Option<Ro<'py, i64>>,
+    exclude_neighbors: Option<Bound<'py, PyAny>>,
+    include_neighbors: Option<Bound<'py, PyAny>>,
     block_size: Bound<'py, PyAny>,
     column_order: &str,
     num_threads: usize,
@@ -320,12 +320,15 @@ pub(crate) fn similarity<'py>(
         PopularityArg::new(&popularity_row)?,
         PopularityArg::new(&popularity_neighbor)?,
     );
-    let (filter, target) = (SelArg::new(filter_cols)?, SelArg::new(target_cols)?);
+    let (filter, target) = (
+        SelArg::new(exclude_neighbors)?,
+        SelArg::new(include_neighbors)?,
+    );
     let (filter, target) = (
         filter.as_ref().map(SelArg::slices).transpose()?,
         target.as_ref().map(SelArg::slices).transpose()?,
     );
-    let target_rows = target_rows.as_ref().map(|t| t.as_slice()).transpose()?;
+    let rows = rows.as_ref().map(|t| t.as_slice()).transpose()?;
     let o = Options {
         k,
         params: params.into(),
@@ -338,9 +341,9 @@ pub(crate) fn similarity<'py>(
         popularity_neighbor: popularity_neighbor.pop()?,
         binary,
         walk: walk.map(|(alpha, popularity)| Walk { alpha, popularity }),
-        target_rows,
-        filter_cols: None,
-        target_cols: None,
+        rows,
+        exclude_neighbors: None,
+        include_neighbors: None,
         block_size: serve::block_size(&block_size)?,
         column_order,
     };
@@ -350,8 +353,8 @@ pub(crate) fn similarity<'py>(
             with_pool(num_threads, || {
                 let (a, b) = (s1.copy()?, s2.copy()?);
                 let o = Options {
-                    filter_cols: filter.as_ref().map(SelSlices::selector).transpose()?,
-                    target_cols: target.as_ref().map(SelSlices::selector).transpose()?,
+                    exclude_neighbors: filter.as_ref().map(SelSlices::selector).transpose()?,
+                    include_neighbors: target.as_ref().map(SelSlices::selector).transpose()?,
                     ..o
                 };
                 // Separate instantiations: without a bar the kernel has no per-row branch.

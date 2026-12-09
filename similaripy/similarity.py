@@ -48,7 +48,16 @@ def _renamed(old_to_new: dict[str, str]) -> Callable[[Callable[_P, _R]], Callabl
     return wrap
 
 
-_S_PLUS_RENAMED = {
+# The shared keywords of the 9 similarities (N2 PR 2).
+_RENAMED = {
+    "target_rows": "rows",
+    "target_cols": "include_neighbors",
+    "filter_cols": "exclude_neighbors",
+    "verbose": "show_progress",
+    "format_output": "format",
+}
+
+_S_PLUS_RENAMED = _RENAMED | {
     "l1": "tversky_weight",
     "l2": "cosine_weight",
     "l3": "popularity_weight",
@@ -63,6 +72,7 @@ _S_PLUS_RENAMED = {
 }
 
 
+@_renamed(_RENAMED)
 def dot_product(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -72,11 +82,11 @@ def dot_product(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -88,18 +98,29 @@ def dot_product(
             negative ones allowed (signed input: only positive scores are kept;
             shrink_type='bayesian' raises).
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
-        k: Number of top-k items per row.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -107,13 +128,14 @@ def dot_product(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -128,16 +150,17 @@ def dot_product(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )
 
 
+@_renamed(_RENAMED)
 def cosine(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -147,11 +170,11 @@ def cosine(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -163,18 +186,29 @@ def cosine(
             negative ones allowed (signed input: only positive scores are kept;
             shrink_type='bayesian' raises).
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -182,13 +216,14 @@ def cosine(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -206,16 +241,17 @@ def cosine(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )
 
 
+@_renamed(_RENAMED)
 def asymmetric_cosine(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -226,11 +262,11 @@ def asymmetric_cosine(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -244,18 +280,29 @@ def asymmetric_cosine(
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         alpha: Controls asymmetry in cosine weighting, in [0, 1]:
             `alpha=1` weighs only matrix1; `alpha=0.5` is symmetric.
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -263,13 +310,14 @@ def asymmetric_cosine(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -289,16 +337,17 @@ def asymmetric_cosine(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )
 
 
+@_renamed(_RENAMED)
 def tversky(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -310,11 +359,11 @@ def tversky(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -330,18 +379,29 @@ def tversky(
         beta: Tversky weight for elements unique to matrix2 (>= 0). `alpha + beta = 1` is
             always safe; on weighted or signed input other values may raise ValueError
             (the pair rule in the Similarities guide).
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -349,13 +409,14 @@ def tversky(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -373,16 +434,17 @@ def tversky(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )
 
 
+@_renamed(_RENAMED)
 def jaccard(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -392,11 +454,11 @@ def jaccard(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -409,18 +471,29 @@ def jaccard(
             negative ones allowed (signed input: only positive scores are kept;
             shrink_type='bayesian' raises).
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -428,13 +501,14 @@ def jaccard(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -452,16 +526,17 @@ def jaccard(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )
 
 
+@_renamed(_RENAMED)
 def dice(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -471,11 +546,11 @@ def dice(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -487,18 +562,29 @@ def dice(
             negative ones allowed (signed input: only positive scores are kept;
             shrink_type='bayesian' raises).
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -506,13 +592,14 @@ def dice(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -530,16 +617,17 @@ def dice(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )
 
 
+@_renamed(_RENAMED)
 def p3alpha(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -550,11 +638,11 @@ def p3alpha(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -570,18 +658,29 @@ def p3alpha(
             positive scores are kept; shrink_type='bayesian' raises).
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         alpha: Exponent for transition probabilities to control popularity effect (> 0).
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -589,13 +688,14 @@ def p3alpha(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     _check_scalar("alpha", alpha, strict=True)  # 0 makes every probability 1, < 0 inverts them
@@ -610,11 +710,11 @@ def p3alpha(
         bayesian_shrink=bayesian_shrink,
         additive_shrink=additive_shrink,
         threshold=threshold,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
         binary=binary,
@@ -622,6 +722,7 @@ def p3alpha(
     )
 
 
+@_renamed(_RENAMED)
 def rp3beta(
     matrix1: sparray | spmatrix,
     matrix2: sparray | spmatrix | None = None,
@@ -633,11 +734,11 @@ def rp3beta(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -654,18 +755,29 @@ def rp3beta(
             The defaults (alpha 0.75, beta 0.3) are a starting point that held up on
             movies, music and fashion data; the best beta depends on the data
             (higher alpha wants lower beta): tune both.
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -673,13 +785,14 @@ def rp3beta(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, or `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type.
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     _check_scalar("alpha", alpha, strict=True)  # 0 makes every probability 1, < 0 inverts them
@@ -696,11 +809,11 @@ def rp3beta(
         bayesian_shrink=bayesian_shrink,
         additive_shrink=additive_shrink,
         threshold=threshold,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
         binary=binary,
@@ -730,11 +843,11 @@ def s_plus(
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
     threshold: float = 0.0,
     binary: bool = False,
-    target_rows: list[int] | np.ndarray | None = None,
-    target_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    filter_cols: list[int] | np.ndarray | sparray | spmatrix | None = None,
-    verbose: bool = False,
-    format_output: Literal["csr", "coo"] = "csr",
+    rows: list[int] | np.ndarray | None = None,
+    include_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    exclude_neighbors: list[int] | np.ndarray | sparray | spmatrix | None = None,
+    show_progress: bool = False,
+    format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
 ) -> csr_array | coo_array:
@@ -773,18 +886,29 @@ def s_plus(
         alpha: Power applied to the raw similarity value before normalizations (also without
             them); must be > 0, and 1 on signed input (a power of a negative score is NaN or
             positive).
-        k: Number of top-k items per row to keep.
+        k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
             A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
-        target_rows: List or array of row indices to compute (duplicates ignored). If None, computes all.
-        target_cols: Columns to include before top-k. Can be a list or sparse mask matrix;
-            None = all columns, an empty one raises ValueError.
-        filter_cols: Columns to exclude before top-k. Can be a list or sparse mask matrix.
-        verbose: Whether to show a progress bar.
-        format_output: Output format, either 'csr' (default) or 'coo'.
+        rows: Row numbers of matrix1 to compute (positions, duplicates ignored); the
+            output keeps its shape (n_rows, n_cols) and the other rows are empty.
+            None = every row.
+        include_neighbors: The only columns of the output that may be neighbors
+            (positions in [0, n_cols), not ids), applied before top-k: a list or array
+            (the same columns for every row) or a sparse matrix of the output's shape
+            (a per-row mask: its non-zero entries). None = every column; an empty one
+            raises ValueError. With exclude_neighbors too: the columns in
+            include_neighbors and not in exclude_neighbors.
+        exclude_neighbors: Columns of the output that are never neighbors (positions,
+            not ids), applied before top-k, so each row still gets up to k neighbors
+            from the rest: a list or array (every row) or a sparse matrix of the
+            output's shape (per row; e.g. the URM to drop seen items). The diagonal
+            (a row's own column, with matrix2=None) is a neighbor like any other:
+            exclude it here to drop it.
+        show_progress: Show a progress bar on sys.stderr.
+        format: Output format, either 'csr' (default) or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
@@ -792,14 +916,14 @@ def s_plus(
             None = disabled, int > 0 = explicit size in float32 entries.
 
     Returns:
-        Top-k similarities, shape (n_rows, n_cols), in `format_output` (CSR or COO).
+        Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
 
     Raises:
-        TypeError: on a non-sparse input, `target_rows` / `target_cols` /
-            `filter_cols` of a wrong type, or a 0.x keyword renamed in 1.0
-            (`l1`, `pop1`, `beta1`, ...: the error names the new one).
+        TypeError: on a non-sparse input, `rows` / `include_neighbors` /
+            `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
+            (`target_rows`, `l1`, `pop1`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `target_cols`, or a
+            invalid parameter value, an empty `include_neighbors`, or a
             `shrink_type` that does nothing for this similarity.
     """
     stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
@@ -830,11 +954,11 @@ def s_plus(
         additive_shrink=additive_shrink,
         threshold=threshold,
         binary=binary,
-        target_rows=target_rows,
-        target_cols=target_cols,
-        filter_cols=filter_cols,
-        verbose=verbose,
-        format_output=format_output,
+        rows=rows,
+        include_neighbors=include_neighbors,
+        exclude_neighbors=exclude_neighbors,
+        show_progress=show_progress,
+        format=format,
         num_threads=num_threads,
         block_size=block_size,
     )

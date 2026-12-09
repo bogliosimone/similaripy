@@ -119,7 +119,7 @@ def load_outputs(path, meta):
 def case_kwargs(kwargs, block_size):
     # auto = the library default, left out: 0.7.0 spells it 0, v1 'auto'
     auto = {} if block_size == "auto" else {"block_size": None if block_size == "none" else int(block_size)}
-    return {"k": 100, "verbose": False, "format_output": "csr"} | auto | kwargs
+    return compat.similarity_kwargs({"k": 100, "show_progress": False, "format": "csr"} | auto | kwargs)
 
 
 def check_case(name, ref_arrays, new, kw, exact=False):
@@ -165,16 +165,14 @@ def scoring_cases():
         (
             "splus",
             sim.s_plus,
-            compat.s_plus_kwargs(
-                {
-                    "popularity_weight": 0.5,
-                    "alpha": 0.9,
-                    "popularity_row_exponent": 0.3,
-                    "popularity_neighbor_exponent": 0.4,
-                    "popularity_row": "sum",
-                    "popularity_neighbor": "sum",
-                }
-            ),
+            {
+                "popularity_weight": 0.5,
+                "alpha": 0.9,
+                "popularity_row_exponent": 0.3,
+                "popularity_neighbor_exponent": 0.4,
+                "popularity_row": "sum",
+                "popularity_neighbor": "sum",
+            },
         ),
     ]
 
