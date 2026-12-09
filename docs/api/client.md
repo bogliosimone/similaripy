@@ -1,7 +1,7 @@
-`similaripy.server` (experimental: it may change with a migration note, like the server itself)
+`similaripy.client` (experimental: it may change with a migration note, like the server itself)
 
 ??? info "Client"
-    ::: similaripy.server.Client
+    ::: similaripy.client.Client
         options:
           group_by_category: false
           members:
@@ -19,4 +19,4 @@
             - close
 
 ??? info "ServerError"
-    ::: similaripy.server.ServerError
+    ::: similaripy.client.ServerError

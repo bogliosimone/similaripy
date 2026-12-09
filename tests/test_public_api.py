@@ -9,7 +9,7 @@ import sys
 import pytest
 
 import similaripy as sim
-from similaripy import normalization, preprocessing, server, serving, similarity
+from similaripy import client, normalization, preprocessing, serving, similarity
 
 
 def test_top_level_similarities_are_the_module_ones():
@@ -36,11 +36,11 @@ def test_serving_has_one_path():
     assert sim.serving.SparseKNN is serving.SparseKNN
 
 
-def test_server_has_one_path(tmp_path):
-    """Experimental (rule 15): `similaripy.server` only, not imported by `import similaripy`."""
-    assert server.__all__ == ["Client", "ServerError"]
+def test_client_has_one_path(tmp_path):
+    """Experimental (rule 15): `similaripy.client` only, not imported by `import similaripy`."""
+    assert client.__all__ == ["Client", "ServerError"]
     assert not hasattr(sim, "Client")
-    code = "import sys, similaripy; print('similaripy.server' in sys.modules)"
+    code = "import sys, similaripy; print('similaripy.client' in sys.modules)"
     # cwd=tmp_path: the installed package, not the source tree (which has no _core)
     out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
@@ -139,7 +139,7 @@ def test_public_signatures():
         for n in vars(K)
         if (n == "__init__" or not n.startswith("_")) and callable(getattr(K, n))
     }
-    for C in (server.Client, server.ServerError):
+    for C in (client.Client, client.ServerError):
         found |= {
             f"{C.__name__}.{n}": getattr(C, n)
             for n in vars(C)

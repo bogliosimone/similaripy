@@ -37,7 +37,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# similaripy.server.Client(transport="grpc"): the proto is loaded at run time from similaripy/_proto/
+# similaripy.client.Client(transport="grpc"): the proto is loaded at run time from similaripy/_proto/
 # (no generated code); checked on protobuf 4.25 and 7, the ends client.yml runs. < 8: untested majors.
 grpc = ["grpcio>=1.62", "protobuf>=4.25,<8"]
 

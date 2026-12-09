@@ -240,7 +240,7 @@ fn same_bits_as_python_recommend(policy: HistoryPolicy) {
             let (k, exclude_history) = (1 + rng.below(50), case % 3 != 0);
             let body = serde_json::json!({
                 "history": ids, "weights": weights, "k": k, "exclude_history": exclude_history,
-                "include": include, "exclude": exclude,
+                "include_ids": include, "exclude_ids": exclude,
             });
             let (status, text) = post(addr, &body.to_string()).await;
             assert_eq!(status, StatusCode::OK, "{text}");
@@ -265,8 +265,8 @@ fn same_bits_as_python_recommend(policy: HistoryPolicy) {
                     weights: weights.as_deref().map(|w| &w[kept.clone()]),
                     k,
                     exclude_history,
-                    include: include.as_deref(),
-                    exclude: excluded.as_deref(),
+                    include_ids: include.as_deref(),
+                    exclude_ids: excluded.as_deref(),
                     ..Default::default()
                 },
             );
@@ -582,7 +582,7 @@ async fn ask_json(addr: SocketAddr, body: &str) -> (Vec<i64>, Vec<u32>) {
 }
 
 /// A batch's answers are the single calls', bit for bit, over JSON and gRPC:
-/// the options shared (k, include / exclude, views, sorted or not), per
+/// the options shared (k, include_ids / exclude_ids, views, sorted or not), per
 /// query its history (one cut past max_history, one empty, unknown ids)
 /// and weights; the score batch the same. 0 queries, the batch cap, a bad
 /// query named by its index.
@@ -620,12 +620,12 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
         r#""k": 50"#.into(),
         // Items the "even" view allows (an exclude it already drops is a no-op)
         format!(
-            r#""k": 7, "views": ["even"], "exclude": {:?}"#,
+            r#""k": 7, "views": ["even"], "exclude_ids": {:?}"#,
             [4, 6, 8, 14, 16, 50, 52].map(item)
         ),
-        format!(r#""k": 50, "include": {include:?}, "sorted": false"#),
+        format!(r#""k": 50, "include_ids": {include:?}, "sorted": false"#),
         r#""exclude_history": false, "views": ["even", "head"]"#.into(),
-        r#""include": []"#.into(),
+        r#""include_ids": []"#.into(),
     ];
     let query = |(h, w): &(Vec<i64>, Option<Vec<f64>>)| match w {
         Some(w) => format!(r#""history": {h:?}, "weights": {w:?}"#),
@@ -653,7 +653,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
             for (u, q) in histories.iter().enumerate() {
                 let single = with(query(q), opts);
                 let s = json("/v1/recommend", single.clone()).await;
-                let a = &b["queries"][u];
+                let a = &b["results"][u];
                 for key in ["ids", "scores", "history"] {
                     assert_eq!(a[key], s[key], "{opts} query {u} {key}");
                 }
@@ -668,8 +668,8 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
                 });
                 gb.k = p.k;
                 gb.exclude_history = p.exclude_history;
-                gb.include = p.include.clone();
-                gb.exclude = p.exclude.clone();
+                gb.include_ids = p.include_ids.clone();
+                gb.exclude_ids = p.exclude_ids.clone();
                 gb.sorted = p.sorted;
                 gb.views = p.views.clone();
             }
@@ -681,15 +681,15 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
                     weights: q.weights.clone(),
                     k: gb.k,
                     exclude_history: gb.exclude_history,
-                    include: gb.include.clone(),
-                    exclude: gb.exclude.clone(),
+                    include_ids: gb.include_ids.clone(),
+                    exclude_ids: gb.exclude_ids.clone(),
                     sorted: gb.sorted,
                     views: gb.views.clone(),
                 })
                 .collect();
             let r = g.recommend_batch(gb).await.unwrap().into_inner();
-            assert_eq!(r.queries.len(), histories.len());
-            for (u, (a, q)) in r.queries.iter().zip(singles).enumerate() {
+            assert_eq!(r.results.len(), histories.len());
+            for (u, (a, q)) in r.results.iter().zip(singles).enumerate() {
                 let bits = a.scores.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
                 assert_eq!(
                     (a.ids.clone(), bits),
@@ -697,7 +697,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
                     "{opts} grpc {u}"
                 );
                 // JSON's answer, the same bits.
-                let ids: Vec<i64> = serde_json::from_value(b["queries"][u]["ids"].clone()).unwrap();
+                let ids: Vec<i64> = serde_json::from_value(b["results"][u]["ids"].clone()).unwrap();
                 assert_eq!(a.ids, ids);
             }
         }
@@ -715,7 +715,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
                 let single = with(format!("{}, \"ids\": {ids:?}", query(q)), views);
                 let s = json("/v1/score", single).await;
                 for key in ["scores", "history"] {
-                    assert_eq!(b["queries"][u][key], s[key], "{views} score {u} {key}");
+                    assert_eq!(b["results"][u][key], s[key], "{views} score {u} {key}");
                 }
                 assert_eq!(b["views"], s["views"]);
             }
@@ -732,7 +732,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
                 views: views.clone(),
             };
             let r = g.score_batch(gq).await.unwrap().into_inner();
-            for (u, a) in r.queries.iter().enumerate() {
+            for (u, a) in r.results.iter().enumerate() {
                 let (h, w) = &histories[u];
                 let one = ScoreRequest {
                     history: h.clone(),
@@ -749,16 +749,16 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
 
         // No queries: no answers, the context.
         let b = json("/v1/recommend_batch", r#"{"queries": []}"#.into()).await;
-        assert_eq!(b["queries"], serde_json::json!([]));
+        assert_eq!(b["results"], serde_json::json!([]));
         assert_eq!(b["k"], 10);
         let b = json("/v1/score_batch", r#"{"queries": []}"#.into()).await;
-        assert_eq!(b["queries"], serde_json::json!([]));
+        assert_eq!(b["results"], serde_json::json!([]));
         let r = g
             .recommend_batch(similaripy_server::pb::RecommendBatchRequest::default())
             .await
             .unwrap()
             .into_inner();
-        assert!(r.queries.is_empty());
+        assert!(r.results.is_empty());
 
         // Over limits.max_batch = 5: refused, both formats.
         let six = format!(
@@ -827,7 +827,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
 fn grpc_answers_equal_json() {
     // Random requests both ways on one port: sorted / unsorted, weighted,
     // empty histories, k past the candidates, histories past max_history
-    // (cut ids still excluded), include / exclude.
+    // (cut ids still excluded), include_ids / exclude_ids.
     let addr = start(config(2), false);
     let mut rng = Rng(11);
     block_on(async {
@@ -848,7 +848,7 @@ fn grpc_answers_equal_json() {
             let k = 1 + rng.below(50);
             let body = serde_json::json!({
                 "history": ids, "weights": weights, "k": k,
-                "exclude_history": case % 3 != 0, "include": include, "exclude": exclude,
+                "exclude_history": case % 3 != 0, "include_ids": include, "exclude_ids": exclude,
                 "sorted": case % 4 != 3,
             })
             .to_string();
@@ -888,13 +888,13 @@ fn grpc_presence_rules() {
         assert_eq!(ask(&mut c, unweighted).await, defaults);
         // include absent = every item; an empty IdList = no item.
         let none = RecommendRequest {
-            include: Some(IdList { ids: vec![] }),
+            include_ids: Some(IdList { ids: vec![] }),
             ..only_ids.clone()
         };
         assert_eq!(ask(&mut c, none).await, (vec![], vec![]));
         let json = ask_json(
             addr,
-            r#"{"history": [1000, 1007, 1014, 1070], "include": []}"#,
+            r#"{"history": [1000, 1007, 1014, 1070], "include_ids": []}"#,
         )
         .await;
         assert_eq!(json, (vec![], vec![]));
@@ -1504,7 +1504,7 @@ fn view_answers_equal_core_view_and_and_with_include_exclude() {
             let views = VIEW_SETS[case % 4];
             let k = 1 + rng.below(50);
             let body = serde_json::json!({
-                "history": ids, "k": k, "include": include, "exclude": exclude, "views": views,
+                "history": ids, "k": k, "include_ids": include, "exclude_ids": exclude, "views": views,
             })
             .to_string();
             let (base, rest) = core_views(&reference, views, &files);
@@ -1514,8 +1514,8 @@ fn view_answers_equal_core_view_and_and_with_include_exclude() {
                 &Request {
                     ids: &ids,
                     k,
-                    include: include.as_deref(),
-                    exclude: exclude.as_deref(),
+                    include_ids: include.as_deref(),
+                    exclude_ids: exclude.as_deref(),
                     views: &rest,
                     ..Default::default()
                 },
@@ -3592,7 +3592,7 @@ fn openapi_spec_matches_the_server() {
         }
         // Answers: every key in the spec and every required one answered.
         let full = r#"{"history": [1000, 1007, 5], "weights": [1, 2, 3], "k": 3,
-            "exclude_history": true, "include": null, "exclude": [1014], "sorted": true,
+            "exclude_history": true, "include_ids": null, "exclude_ids": [1014], "sorted": true,
             "views": ["head", "even"]}"#;
         let answers = [
             (
@@ -3635,7 +3635,7 @@ fn openapi_spec_matches_the_server() {
                     addr,
                     "/v1/recommend_batch",
                     r#"{"queries": [{"history": [1000, 1007], "weights": [1, 2]}, {"history": []}],
-                        "k": 3, "exclude_history": true, "include": null, "exclude": [1014],
+                        "k": 3, "exclude_history": true, "include_ids": null, "exclude_ids": [1014],
                         "sorted": true, "views": ["head", "even"]}"#,
                     &[],
                 )

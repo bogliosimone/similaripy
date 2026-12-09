@@ -449,18 +449,21 @@ impl Model {
     }
 
     /// The same model (S shared, no copy) whose default mask allows the
-    /// `include` ids (None: all) minus the `exclude` ids (None: none). A view
+    /// `include_ids` (None: all) minus the `exclude_ids` (None: none). A view
     /// of a view narrows: its mask is the parent's AND the new rules (to
     /// widen, start from the base model). Unknown ids are ignored.
-    pub fn view(&self, include: Option<&[i64]>, exclude: Option<&[i64]>) -> Self {
-        let allowed = if include.is_none() && exclude.is_none() {
+    pub fn view(&self, include_ids: Option<&[i64]>, exclude_ids: Option<&[i64]>) -> Self {
+        let allowed = if include_ids.is_none() && exclude_ids.is_none() {
             self.allowed.clone()
         } else {
-            let mut bits = match include {
+            let mut bits = match include_ids {
                 Some(ids) => self.bits_of(ids),
                 None => vec![u64::MAX; words(self.n_items())],
             };
-            for (b, x) in bits.iter_mut().zip(self.bits_of(exclude.unwrap_or(&[]))) {
+            for (b, x) in bits
+                .iter_mut()
+                .zip(self.bits_of(exclude_ids.unwrap_or(&[])))
+            {
                 *b &= !x;
             }
             if let Some(parent) = &self.allowed {

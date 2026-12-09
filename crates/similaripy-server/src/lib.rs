@@ -877,8 +877,8 @@ impl App {
         self.check_k(q.k)?;
         // Built before `query` (outside the compute timer, as before score):
         // `query` cuts the same ids (`Limits::history_kept`).
-        let exclude = self.cut_exclude(q, q.ids.len(), q.exclude);
-        let call = recommend_call(q, exclude.as_deref().or(q.exclude));
+        let exclude = self.cut_exclude(q, q.ids.len(), q.exclude_ids);
+        let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
         self.with_call(views, |c| {
             let state = c.state;
             let mut spent = None;
@@ -956,7 +956,7 @@ impl App {
     /// Many histories with `q`'s options (its `ids` / `weights` unused):
     /// the batch size and `k` checked, one picture of the views, then each
     /// query in order on this thread through the single call's path (its
-    /// include / exclude per query, as a single call's: no mask of the
+    /// include_ids / exclude_ids per query, as a single call's: no mask of the
     /// whole catalog; query u's answer = the single call's, bit for bit),
     /// `each` getting its answer. One bad query fails
     /// the call (its message names it). The queries' summed worker time.
@@ -974,14 +974,14 @@ impl App {
         self.with_call(views, |c| {
             let state = c.state;
             let mut spent = None;
-            // ponytail: a large shared include is set per query (O(len) each);
-            // one masked model per batch wins only for a big include x many
+            // ponytail: a large shared include_ids is set per query (O(len) each);
+            // one masked model per batch wins only for a big include_ids x many
             // queries: add it (by size) if that case is measured.
             let mut all = || -> Result<(), Fail> {
                 for (u, &(history, weights)) in queries.iter().enumerate() {
                     let one = Request { ids: history, ..*q };
-                    let exclude = self.cut_exclude(&one, history.len(), q.exclude);
-                    let call = recommend_call(q, exclude.as_deref().or(q.exclude));
+                    let exclude = self.cut_exclude(&one, history.len(), q.exclude_ids);
+                    let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
                     let h = self
                         .query(
                             m,
@@ -1067,8 +1067,8 @@ impl App {
             weights: weights.as_deref(),
             k: q.k.unwrap_or(default_k()),
             exclude_history: q.exclude_history,
-            include: q.include.as_deref(),
-            exclude: q.exclude.as_deref(),
+            include_ids: q.include_ids.as_deref(),
+            exclude_ids: q.exclude_ids.as_deref(),
             sorted: q.sorted.unwrap_or(default_sorted()),
             ..Default::default()
         };
@@ -1142,8 +1142,8 @@ impl App {
         let req = Request {
             k: q.k.unwrap_or(default_k()),
             exclude_history: q.exclude_history,
-            include: q.include.as_deref(),
-            exclude: q.exclude.as_deref(),
+            include_ids: q.include_ids.as_deref(),
+            exclude_ids: q.exclude_ids.as_deref(),
             sorted: q.sorted.unwrap_or(default_sorted()),
             ..Default::default()
         };
@@ -1220,8 +1220,8 @@ impl App {
             weights: (!q.weights.is_empty()).then_some(&q.weights[..]),
             k: q.k.map_or(default_k(), |k| k as usize),
             exclude_history: q.exclude_history.unwrap_or(default_exclude_history()),
-            include: q.include.as_ref().map(|l| &l.ids[..]),
-            exclude: (!q.exclude.is_empty()).then_some(&q.exclude[..]),
+            include_ids: q.include_ids.as_ref().map(|l| &l.ids[..]),
+            exclude_ids: (!q.exclude_ids.is_empty()).then_some(&q.exclude_ids[..]),
             sorted: q.sorted.unwrap_or(default_sorted()),
             ..Default::default()
         };
@@ -1265,8 +1265,8 @@ impl App {
         let req = Request {
             k: q.k.map_or(default_k(), |k| k as usize),
             exclude_history: q.exclude_history.unwrap_or(default_exclude_history()),
-            include: q.include.as_ref().map(|l| &l.ids[..]),
-            exclude: (!q.exclude.is_empty()).then_some(&q.exclude[..]),
+            include_ids: q.include_ids.as_ref().map(|l| &l.ids[..]),
+            exclude_ids: (!q.exclude_ids.is_empty()).then_some(&q.exclude_ids[..]),
             sorted: q.sorted.unwrap_or(default_sorted()),
             ..Default::default()
         };
@@ -1289,7 +1289,7 @@ impl App {
             &queries,
             &q.views,
             |ids, scores, h| {
-                answers.push(pb::RecommendAnswer {
+                answers.push(pb::RecommendResult {
                     ids: ids.to_vec(),
                     scores: scores.to_vec(),
                     history: Some(h.into()),
@@ -1297,7 +1297,7 @@ impl App {
             },
         )?;
         Ok(pb::RecommendBatchResponse {
-            queries: answers,
+            results: answers,
             model: Some(self.model_info()),
             request_id: request_id.to_string(),
             k: req.k as u32, // <= max_k: checked in recommend_batch
@@ -1322,13 +1322,13 @@ impl App {
             .collect();
         let mut answers = Vec::with_capacity(queries.len());
         self.score_batch(m, Proto::Grpc, &queries, &q.views, |scores, h| {
-            answers.push(pb::ScoreAnswer {
+            answers.push(pb::ScoreResult {
                 scores: scores.to_vec(),
                 history: Some(h.into()),
             })
         })?;
         Ok(pb::ScoreBatchResponse {
-            queries: answers,
+            results: answers,
             model: Some(self.model_info()),
             request_id: request_id.to_string(),
             views: q.views.clone(),
@@ -1359,7 +1359,7 @@ impl App {
             let req = Request {
                 ids: &ids,
                 k: self.cfg.limits.max_k.min(WARM_HISTORY),
-                include,
+                include_ids: include,
                 ..Default::default()
             };
             w.recommend(model, &req, &mut out_ids, &mut out_scores)?;
@@ -1395,9 +1395,9 @@ struct Query {
     #[serde(default = "default_exclude_history")]
     exclude_history: bool,
     #[serde(default)]
-    include: Option<Vec<i64>>,
+    include_ids: Option<Vec<i64>>,
     #[serde(default)]
-    exclude: Option<Vec<i64>>,
+    exclude_ids: Option<Vec<i64>>,
     #[serde(default)]
     sorted: Option<bool>,
     /// Named views, ANDed (at most `MAX_VIEWS`); absent or null = none.
@@ -1406,7 +1406,7 @@ struct Query {
 }
 
 /// A `POST /v1/recommend` body as the gRPC request with the same answer
-/// (loadgen, tests): weights rounded to f32 as the server does, `include`
+/// (loadgen, tests): weights rounded to f32 as the server does, `include_ids`
 /// kept apart from an empty list. A JSON `"weights": []` (a 400 in JSON for
 /// a non-empty history) becomes unweighted.
 pub fn proto_from_json(body: &[u8]) -> Result<pb::RecommendRequest, serde_json::Error> {
@@ -1420,8 +1420,8 @@ pub fn proto_from_json(body: &[u8]) -> Result<pb::RecommendRequest, serde_json::
             .collect(),
         k: q.k.map(|k| k.try_into().unwrap_or(u32::MAX)),
         exclude_history: Some(q.exclude_history),
-        include: q.include.map(|ids| pb::IdList { ids }),
-        exclude: q.exclude.unwrap_or_default(),
+        include_ids: q.include_ids.map(|ids| pb::IdList { ids }),
+        exclude_ids: q.exclude_ids.unwrap_or_default(),
         sorted: q.sorted,
         views: q.views.unwrap_or_default(),
         history: q.history,
@@ -1455,9 +1455,9 @@ struct BatchQuery {
     #[serde(default = "default_exclude_history")]
     exclude_history: bool,
     #[serde(default)]
-    include: Option<Vec<i64>>,
+    include_ids: Option<Vec<i64>>,
     #[serde(default)]
-    exclude: Option<Vec<i64>>,
+    exclude_ids: Option<Vec<i64>>,
     #[serde(default)]
     sorted: Option<bool>,
     #[serde(default)]
@@ -1568,7 +1568,7 @@ fn recommend_call<'a>(
         let req = Request {
             ids: c.ids,
             weights: c.weights,
-            exclude,
+            exclude_ids: exclude,
             views,
             ..*q
         };
@@ -1767,7 +1767,7 @@ fn json_bytes(v: Vec<u8>) -> Response {
         .into_response()
 }
 
-/// A batch's JSON answer: `{"queries":[` answer by answer (`answer` writes
+/// A batch's JSON answer: `{"results":[` result by result (`answer` writes
 /// one object's fields), then `tail`'s fields; checked as valid JSON in
 /// debug builds (tests compare it with the single answers).
 struct BatchBody(Vec<u8>, bool);
@@ -1775,7 +1775,7 @@ struct BatchBody(Vec<u8>, bool);
 impl BatchBody {
     fn new() -> Self {
         let mut v = Vec::with_capacity(256);
-        v.extend_from_slice(b"{\"queries\":[");
+        v.extend_from_slice(b"{\"results\":[");
         Self(v, false)
     }
 

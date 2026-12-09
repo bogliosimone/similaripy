@@ -19,8 +19,9 @@ service Recommender {
   rpc Score(ScoreRequest) returns (ScoreResponse);
   // Several histories with shared options (at most `limits.max_batch`, more =
   // INVALID_ARGUMENT, x-error-code batch_over_max); answer u = Recommend's
-  // answer for history u (same bits). An error names its query
-  // (`queries[u]: ...`) and fails the whole call.
+  // answer for history u (same bits): `results[u]` is the result of
+  // `queries[u]`. An error names its query (`queries[u]: ...`) and fails the
+  // whole call.
   rpc RecommendBatch(RecommendBatchRequest) returns (RecommendBatchResponse);
   // As RecommendBatch, for Score.
   rpc ScoreBatch(ScoreBatchRequest) returns (ScoreBatchResponse);
@@ -46,12 +47,12 @@ message RecommendRequest {
   // Default true.
   optional bool exclude_history = 4;
   // Absent = every item; an empty list = no item.
-  IdList include = 5;
-  repeated int64 exclude = 6;
+  IdList include_ids = 5;
+  repeated int64 exclude_ids = 6;
   // Default true: by score, descending.
   optional bool sorted = 7;
-  // Named views (`GET /v1/views`), ANDed with each other and with include /
-  // exclude: an item must be allowed by every one. At most 8 (more =
+  // Named views (`GET /v1/views`), ANDed with each other and with include_ids /
+  // exclude_ids: an item must be allowed by every one. At most 8 (more =
   // INVALID_ARGUMENT, x-error-code too_many_views); an unknown name or a view
   // that failed to load = INVALID_ARGUMENT (unknown_view).
   repeated string views = 9;
@@ -126,27 +127,28 @@ message RecommendQuery {
 }
 
 // RecommendRequest's options, shared by every query (one picture of the
-// views per call). No queries = no answers.
+// views per call). No queries = no results.
 message RecommendBatchRequest {
   repeated RecommendQuery queries = 1;
   optional uint32 k = 2;
   optional bool exclude_history = 3;
-  IdList include = 4;
-  repeated int64 exclude = 5;
+  IdList include_ids = 4;
+  repeated int64 exclude_ids = 5;
   optional bool sorted = 6;
   repeated string views = 7;
 }
 
-// One query's answer: Recommend's lists and history numbers.
-message RecommendAnswer {
+// One query's result: Recommend's lists and history numbers.
+message RecommendResult {
   repeated sfixed64 ids = 1;
   repeated float scores = 2;
   History history = 3;
 }
 
-// One answer per query, in order; the context once.
+// One result per query, in order (`results[i]` is the result of
+// `queries[i]`); the context once.
 message RecommendBatchResponse {
-  repeated RecommendAnswer queries = 1;
+  repeated RecommendResult results = 1;
   ModelInfo model = 2;
   string request_id = 3;
   uint32 k = 4;
@@ -162,19 +164,19 @@ message ScoreQuery {
 }
 
 // As RecommendBatchRequest: the views shared by every query. No queries = no
-// answers.
+// results.
 message ScoreBatchRequest {
   repeated ScoreQuery queries = 1;
   repeated string views = 2;
 }
 
-message ScoreAnswer {
+message ScoreResult {
   repeated float scores = 1;
   History history = 2;
 }
 
 message ScoreBatchResponse {
-  repeated ScoreAnswer queries = 1;
+  repeated ScoreResult results = 1;
   ModelInfo model = 2;
   string request_id = 3;
   repeated string views = 4;

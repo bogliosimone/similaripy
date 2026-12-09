@@ -295,8 +295,8 @@ fn req<'a>(
         weights: c.weights.as_deref(),
         k: c.k,
         exclude_history: c.exclude_history,
-        include,
-        exclude,
+        include_ids: include,
+        exclude_ids: exclude,
         sorted: c.sorted,
         ..Default::default()
     }
@@ -459,8 +459,8 @@ proptest! {
             weights: w2.as_deref(),
             k: c.k,
             exclude_history: c.exclude_history,
-            include: inc.as_deref(),
-            exclude: exc.as_deref(),
+            include_ids: inc.as_deref(),
+            exclude_ids: exc.as_deref(),
             ..Default::default()
         };
         let (o, got_ids, got_scores) = recommend_batch(&m, block_size(block), &b).unwrap();
@@ -531,7 +531,7 @@ proptest! {
         let m = model(&c);
         let ids = ids(&c);
         let mut rec = (vec![], vec![]);
-        let all = Request { k: c.s.len(), exclude_history: false, include: None, exclude: None, ..req(&c, &ids, None, None) };
+        let all = Request { k: c.s.len(), exclude_history: false, include_ids: None, exclude_ids: None, ..req(&c, &ids, None, None) };
         recommend(&m, block, &all, &mut rec.0, &mut rec.1).unwrap();
         let got = score(&m, block, &sreq(&c, &ids, &rec.0)).unwrap();
         prop_assert_eq!(bits(&got), bits(&rec.1));
@@ -618,7 +618,7 @@ proptest! {
         let combined = rules.iter().fold(served.view(None, None), |m, (i, e)| m.view(i.as_deref(), e.as_deref()));
         let ids = ids(&c);
         let include = if call_include { inc.as_deref() } else { None };
-        let r = Request { include, ..req(&c, &ids, None, None) };
+        let r = Request { include_ids: include, ..req(&c, &ids, None, None) };
         let (mut got, mut want) = ((vec![], vec![]), (vec![], vec![]));
         recommend(&served, block, &Request { views: &views, ..r }, &mut got.0, &mut got.1).unwrap();
         recommend(&combined, block, &r, &mut want.0, &mut want.1).unwrap();
@@ -645,7 +645,7 @@ proptest! {
         prop_assert_eq!(bits(&got_b.2), bits(&want_b.2));
         // A shared include / exclude on top of the views == the batch on the
         // combined model narrowed by them (one more mask, any selectivity order).
-        let shared = BatchRequest { include: inc.as_deref(), exclude: exc.as_deref(), ..b(&views) };
+        let shared = BatchRequest { include_ids: inc.as_deref(), exclude_ids: exc.as_deref(), ..b(&views) };
         let narrowed = combined.view(inc.as_deref(), exc.as_deref());
         let (got_b, want_b) = (
             recommend_batch(&served, block_size(block), &shared).unwrap(),
@@ -657,7 +657,7 @@ proptest! {
         // include independent (either mask the more selective): each row ==
         // `recommend` on `served` with the views and the same rules per call.
         let odd: Vec<i64> = (0..c.s.len()).filter(|j| j % 2 == 1).map(|j| ext_of(&c, j)).collect();
-        let shared = BatchRequest { include: Some(&odd), exclude: exc.as_deref(), sorted: true, ..b(&views) };
+        let shared = BatchRequest { include_ids: Some(&odd), exclude_ids: exc.as_deref(), sorted: true, ..b(&views) };
         let got_b = recommend_batch(&served, block_size(block), &shared).unwrap();
         let mut one = (vec![], vec![]);
         let single = Request { views: &views, sorted: true, ..req(&c, &ids, Some(&odd), exc.as_deref()) };
@@ -925,14 +925,14 @@ fn rejects_bad_input() {
         (vec![1], vec![1.0])
     );
     let inc = Request {
-        include: Some(&[1, 2, 99]),
-        exclude: Some(&[2, -1]),
+        include_ids: Some(&[1, 2, 99]),
+        exclude_ids: Some(&[2, -1]),
         ..r(&[0], None)
     };
     assert_eq!(run(&inc).unwrap(), (vec![1], vec![1.0]));
     assert_eq!(
         run(&Request {
-            include: Some(&[]),
+            include_ids: Some(&[]),
             ..r(&[0], None)
         })
         .unwrap(),
@@ -940,7 +940,7 @@ fn rejects_bad_input() {
     );
     assert_eq!(
         run(&Request {
-            exclude: Some(&[1]),
+            exclude_ids: Some(&[1]),
             ..r(&[0], None)
         })
         .unwrap(),

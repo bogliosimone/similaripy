@@ -272,7 +272,7 @@ spec:
           # probes, resources, volumes: as above
 ```
 
-- The views job calls the writer's Service with [`similaripy.server.Client`](client.md)
+- The views job calls the writer's Service with [`similaripy.client.Client`](client.md)
   (`set_view`, `update_view`); the request traffic goes to the readers'.
 - A check every 2 s is one S3 `LIST` per 1000 views per instance: about
   43,000 a day each ([Views on S3](server.md#views-on-s3)).

@@ -117,8 +117,8 @@ fn grpc_batch(r: &[RecommendRequest], i: usize) -> RecommendBatchRequest {
             .collect(),
         k: f.k,
         exclude_history: f.exclude_history,
-        include: f.include.clone(),
-        exclude: f.exclude.clone(),
+        include_ids: f.include_ids.clone(),
+        exclude_ids: f.exclude_ids.clone(),
         sorted: f.sorted,
         views: f.views.clone(),
     }

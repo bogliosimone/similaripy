@@ -51,7 +51,7 @@ curl -s 127.0.0.1:8080/v1/recommend -d '{"history": [10, 20], "k": 3}'
 
 Same answer as `SparseKNN.load_model("models/v3").recommend([10, 20], k=3)`: same
 ids, same `float32` scores, at most `k` items (only those with a positive
-score: here 2). From Python, [`similaripy.server.Client`](client.md) makes the same calls
+score: here 2). From Python, [`similaripy.client.Client`](client.md) makes the same calls
 with the same arguments and results as `SparseKNN`.
 
 ## Install
@@ -167,7 +167,7 @@ and meaning: copy it and edit.
 | `limits.max_k` | `2000` | A larger `k` is rejected. |
 | `limits.max_history` | `0` | History ids a request uses; 0 = no cap (as Python). |
 | `limits.history_policy` | `keep_first` | A longer history: `keep_first` or `keep_last` (the `max_history` ids kept) or `reject` ([History](#history)). |
-| `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include` (about 100k ids per MiB in JSON). |
+| `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include_ids` (about 100k ids per MiB in JSON). |
 | `limits.max_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
 | `limits.max_batch` | `64` | A batch request with more queries is rejected (400 `batch_over_max`); a batch's body is still under `limits.max_body_bytes`. |
 | `limits.max_connections` | `1024` | Open connections (1 to 1000000). At the cap, new ones wait in the OS backlog until one closes (the open ones keep their file descriptors). An idle gRPC channel keeps its slot: size it for your clients' channels plus probes. |
@@ -211,8 +211,8 @@ a deployment):
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
 | `k` | `10` | Items to return (at most `limits.max_k`); `null` = the default. |
 | `exclude_history` | `true` | Never return the history's items. |
-| `include` | every item | Only these items can be returned. |
-| `exclude` | none | Never these items. |
+| `include_ids` | every item | Only these items can be returned. |
+| `exclude_ids` | none | Never these items. |
 | `sorted` | `true` | Best first (`true`) or in no particular order ([Sorted or not](#sorted-or-not)); `null` = the default. |
 | `views` | none (the whole model) | Named views, ANDed ([Views](#views)); at most 8. |
 
@@ -262,8 +262,8 @@ more = 400 `batch_over_max`); the body stays under
 `limits.max_body_bytes`.
 
 `/v1/recommend_batch`: `queries`, a list of `{"history", "weights"}`, and
-`/v1/recommend`'s other fields (`k`, `exclude_history`, `include`,
-`exclude`, `sorted`, `views`) once, shared by every query (one picture of
+`/v1/recommend`'s other fields (`k`, `exclude_history`, `include_ids`,
+`exclude_ids`, `sorted`, `views`) once, shared by every query (one picture of
 the views for the whole call). `/v1/score_batch`: `queries`, a
 list of `{"history", "weights", "ids"}`, and `views` once.
 
@@ -272,8 +272,9 @@ curl -s 127.0.0.1:8080/v1/recommend_batch \
   -d '{"queries": [{"history": [10, 20]}, {"history": [30], "weights": [2.0]}], "k": 3}'
 ```
 
-The answer: `queries`, one answer per query in order (`ids` and `scores`,
-or `scores`, and its `history` counts), then the context once. An error in
+The answer: `results`, one per query in order (`results[i]` is the result of
+`queries[i]`: `ids` and `scores`, or `scores`, and its `history` counts),
+then the context once. An error in
 any query fails the whole call, and its message names the query
 (`queries[1]: len(weights) = 2 != len(history) = 1`). A batch runs on one
 server thread, query after query: to spread one big batch over the cores,
@@ -345,7 +346,7 @@ grpcurl -plaintext -proto recommender.proto -H 'x-request-id: abc-1' \
 Differences from JSON (protobuf's rules):
 
 - Empty `weights` = unweighted (proto3 can't tell an empty list from none).
-- `include` is a message (`IdList`), so an empty list can be sent: absent =
+- `include_ids` is a message (`IdList`), so an empty list can be sent: absent =
   every item, an empty list = no item (as JSON's absent vs `[]`).
 - Unknown fields are ignored, not rejected.
 - Errors are status codes: `INVALID_ARGUMENT` (JSON's 400), `OUT_OF_RANGE`
@@ -452,9 +453,9 @@ A request names views with `"views": ["in_stock"]`. Without any it gets the
 whole model, as `SparseKNN.recommend` does: there is no default view. An
 unknown name is a 400 `unknown_view`; so is a view whose file failed to read
 at start (the message has the error; `GET /v1/views` lists it with its
-`error`). The request's own `include` / `exclude` apply on top (AND): a
+`error`). The request's own `include_ids` / `exclude_ids` apply on top (AND): a
 request can narrow a view, never widen it. Example: view `in_stock` = items
-1-1000, request `"include": [5, 7, 2000]` → candidates 5 and 7 (2000 is not
+1-1000, request `"include_ids": [5, 7, 2000]` → candidates 5 and 7 (2000 is not
 in stock).
 
 `"views": ["no_adult", "eu"]` names more views: an item must be allowed by
@@ -462,7 +463,7 @@ every one of them, so several rules combine per request without a view for
 each combination. At most 8 names (more: 400 `too_many_views`), by design:
 every view past the second adds a test per candidate, so a combination that
 needs more is cheaper written as one view, or sent as the request's
-`include`. The answer echoes them, and `view_queries_total{view}` counts
+`include_ids`. The answer echoes them, and `view_queries_total{view}` counts
 each name a query used.
 
 Ids the model doesn't have are ignored when a view is served, and kept in the

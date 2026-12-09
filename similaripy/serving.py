@@ -470,8 +470,8 @@ class SparseKNN:
             _weights(weights),
             k=k,
             exclude_history=exclude_history,
-            include=_opt_ids("include_ids", include_ids),  # the core's names (include_ids from PR 5)
-            exclude=_opt_ids("exclude_ids", exclude_ids),
+            include_ids=_opt_ids("include_ids", include_ids),
+            exclude_ids=_opt_ids("exclude_ids", exclude_ids),
             views=_views(views),
             sorted=sorted,
         )
