@@ -226,7 +226,7 @@ def urm_to_histories(URM, *, item_ids: ArrayLike | None = None) -> tuple[list[np
             (explicit zeros and values that are 0 in float32 dropped).
         item_ids: your id of each column (the `item_ids` of
             `interactions_to_urm`); None = column indices (for `SparseKNN(S)`
-            without `item_ids`).
+            without `ids`).
 
     Returns:
         histories: one int64 array of item ids per row.
@@ -319,7 +319,7 @@ def time_decay(
         timestamps: one per event: numbers, or datetime64 (read as seconds).
         reference: where age 0 is. A time, the same for every event (a
             number in the timestamps' units, or a datetime for datetime
-            timestamps), or "user": each user's latest event (needs
+            timestamps), or "user_latest": each user's latest event (needs
             `users`).
         scale: in the timestamps' units, or a duration (`np.timedelta64`,
             `datetime.timedelta`, `pd.Timedelta`); `np.inf` = no decay.
@@ -327,7 +327,7 @@ def time_decay(
             tail), "linear" (0 from age = scale) or "step" (a window); see
             the Preprocessing guide for the formulas.
         exponent: the power-law p (> 0), for shape "power" only; None = 1.
-        users: one integer id per event, for `reference="user"` only.
+        users: one integer id per event, for `reference="user_latest"` only.
 
     Returns:
         weights: float32, one per event, in input order; a negative age (an
@@ -337,7 +337,7 @@ def time_decay(
         TypeError: on a datetime reference with numeric timestamps, or the
             other way round.
         ValueError: on non-finite timestamps, a bad shape, scale or
-            exponent, or `users` without `reference="user"` (or the other
+            exponent, or `users` without `reference="user_latest"` (or the other
             way round).
     """
     _check_shape(shape, exponent)
@@ -345,15 +345,15 @@ def time_decay(
     dates = np.asarray(timestamps).dtype.kind == "M"
     t = _timestamps(timestamps, np.size(timestamps))
     if isinstance(reference, str):
-        if reference != "user":
-            raise ValueError(f"reference must be a time or 'user', got {reference!r}")
+        if reference != "user_latest":
+            raise ValueError(f"reference must be a time or 'user_latest', got {reference!r}")
         if users is None:
-            raise ValueError("reference='user' needs users (one id per event)")
+            raise ValueError("reference='user_latest' needs users (one id per event)")
         codes, n_users = _user_codes(users, t.size)
         age = _core.user_ages(users=codes, n_users=n_users, t=t, kind="latest")
     else:
         if users is not None:
-            raise ValueError("users applies to reference='user' only")
+            raise ValueError("users applies to reference='user_latest' only")
         if isinstance(reference, datetime.datetime):  # also pd.Timestamp
             if reference.tzinfo is not None:
                 raise TypeError("reference must be timezone-naive (as the timestamps), e.g. `.tz_convert(None)`")
@@ -367,23 +367,24 @@ def time_decay(
 
 
 def rank_decay(
-    users: ArrayLike | None = None,
     *,
+    users: ArrayLike | None = None,
     scale: float,
     timestamps: ArrayLike | None = None,
     shape: Literal["exponential", "power", "linear", "step"] = "exponential",
     exponent: float | None = None,
 ) -> np.ndarray:
     """
-    The decay weight of each event from its recency rank in its user's
-    history: 0 = the latest, 1 = the one before, ... (events, not distinct
-    items). Multiply the weights into the values of `interactions_to_urm`
+    The decay weight of each event from its recency rank: its position in
+    its user's history counted back from the latest (0 = the latest, 1 = the
+    one before, ...; events, not distinct items), not a position in a ranked
+    list. Multiply the weights into the values of `interactions_to_urm`
     (offline), or pass them as `weights` to `recommend` (online).
 
     Examples:
         ```python
         # offline: each user's 200 latest events
-        w = rank_decay(log.user, scale=200, shape="step")
+        w = rank_decay(users=log.user, scale=200, shape="step")
         URM, user_ids, item_ids = interactions_to_urm(log.user, log.item, w)
 
         # online: one user's live history, so no users; the timestamps order it
@@ -394,7 +395,8 @@ def rank_decay(
     Args:
         users: one integer user id per event; None = all events are one
             history (then `timestamps` is needed).
-        scale: in events; `np.inf` = no decay.
+        scale: in events: the half-life (exponential, power), the cut-off
+            (linear) or the window (step); `np.inf` = no decay.
         timestamps: one per event, to order each user's events (ties: the
             later row is the more recent); None = input order, oldest first.
         shape: as in `time_decay`, with ages in events.

@@ -82,7 +82,7 @@ SIGNATURES = {
     "normalization.tfidf": f"(X, *, axis=1, logbase={_E}, tf_mode='sqrt', idf_mode='smooth')",
     "preprocessing.interactions_to_histories": "(users, items, weights=None)",
     "preprocessing.interactions_to_urm": "(users, items, values=None, *, timestamps=None, duplicates='sum')",
-    "preprocessing.rank_decay": "(users=None, *, scale, timestamps=None, shape='exponential', exponent=None)",
+    "preprocessing.rank_decay": "(*, users=None, scale, timestamps=None, shape='exponential', exponent=None)",
     "preprocessing.time_decay": "(timestamps, *, reference, scale, shape='exponential', exponent=None, users=None)",
     "preprocessing.urm_to_histories": "(URM, *, item_ids=None)",
     "SparseKNN.__init__": "(self, S, *, ids=None, candidate_ids=None, layout='auto', block_size='auto', num_threads=0)",
