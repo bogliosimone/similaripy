@@ -1,4 +1,4 @@
-"""The server's proto compiled for `similaripy.server.Client(transport="grpc")`:
+"""The server's proto compiled for `similaripy.client.Client(transport="grpc")`:
 `recommender.binpb`, a FileDescriptorSet of
 `crates/similaripy-server/proto/similaripy/v1/recommender.proto`, loaded
 into a private descriptor pool (no generated code: nothing in protobuf's

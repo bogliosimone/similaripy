@@ -269,8 +269,8 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                 let by_lists = Request {
                     ids: hist,
                     k: *k,
-                    include: include.as_deref(),
-                    exclude: Some(&exclude),
+                    include_ids: include.as_deref(),
+                    exclude_ids: Some(&exclude),
                     ..Default::default()
                 };
                 recommend(&m, 0, &by_lists, &mut b.0, &mut b.1).unwrap();

@@ -59,7 +59,7 @@ Change a view from your machine and watch both instances follow (the
 dashboard's view panels), with Python's client or curl:
 
 ```python
-from similaripy.server import Client
+from similaripy.client import Client
 
 with Client("http://127.0.0.1:18081") as writer:     # the writer's address
     writer.update_view("in_stock", remove=[50])

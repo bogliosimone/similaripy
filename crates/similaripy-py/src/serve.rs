@@ -324,7 +324,7 @@ impl PyModel {
         self.views.list().iter().map(|r| record(py, r)).collect()
     }
 
-    #[pyo3(signature = (ids, weights, *, k, exclude_history, include, exclude, views=None, sorted))]
+    #[pyo3(signature = (ids, weights, *, k, exclude_history, include_ids, exclude_ids, views=None, sorted))]
     #[allow(clippy::too_many_arguments)]
     fn recommend<'py>(
         &self,
@@ -333,8 +333,8 @@ impl PyModel {
         weights: Option<PyReadonlyArray1<'_, f32>>,
         k: usize,
         exclude_history: bool,
-        include: Ids<'_>,
-        exclude: Ids<'_>,
+        include_ids: Ids<'_>,
+        exclude_ids: Ids<'_>,
         views: Names,
         sorted: bool,
     ) -> PyResult<(Arr<'py, i64>, Arr<'py, f32>)> {
@@ -347,8 +347,8 @@ impl PyModel {
             weights: slice(&weights)?,
             k,
             exclude_history,
-            include: slice(&include)?,
-            exclude: slice(&exclude)?,
+            include_ids: slice(&include_ids)?,
+            exclude_ids: slice(&exclude_ids)?,
             sorted,
             views: &views,
         };
@@ -363,10 +363,10 @@ impl PyModel {
     }
 
     /// One history per user, flat (`offsets` into `ids` / `weights`);
-    /// `include` / `exclude` for every user. Returns (offsets, ids, scores),
+    /// `include_ids` / `exclude_ids` for every user. Returns (offsets, ids, scores),
     /// one list per user.
     #[pyo3(signature = (
-        offsets, ids, weights, include, exclude, *, k, exclude_history, views=None, sorted, num_threads
+        offsets, ids, weights, include_ids, exclude_ids, *, k, exclude_history, views=None, sorted, num_threads
     ))]
     #[allow(clippy::too_many_arguments)]
     fn batch<'py>(
@@ -375,8 +375,8 @@ impl PyModel {
         offsets: PyReadonlyArray1<'_, i64>,
         ids: PyReadonlyArray1<'_, i64>,
         weights: Option<PyReadonlyArray1<'_, f32>>,
-        include: Ids<'_>,
-        exclude: Ids<'_>,
+        include_ids: Ids<'_>,
+        exclude_ids: Ids<'_>,
         k: usize,
         exclude_history: bool,
         views: Names,
@@ -394,8 +394,8 @@ impl PyModel {
             weights: slice(&weights)?,
             k,
             exclude_history,
-            include: slice(&include)?,
-            exclude: slice(&exclude)?,
+            include_ids: slice(&include_ids)?,
+            exclude_ids: slice(&exclude_ids)?,
             sorted,
             views: &views,
         };

@@ -1,7 +1,7 @@
 //! Many histories with the same options (design-1.0 rule 10): per history
 //! its ids and weights (and the items to score); for all of them `k`,
-//! `exclude_history`, `include`, `exclude`, `sorted`, `views`. The shared
-//! `include` / `exclude` become one masked model of the served one, built
+//! `exclude_history`, `include_ids`, `exclude_ids`, `sorted`, `views`. The shared
+//! `include_ids` / `exclude_ids` become one masked model of the served one, built
 //! once per batch; each history then runs the single-request path on it, so
 //! user u's answer equals the single call with the same options, bit for bit
 //! (sorted). In parallel (`recommend_batch`, `score_batch`: rayon over users;
@@ -58,7 +58,7 @@ fn users(histories: Lists, weights: Option<&[f32]>) -> Result<usize, Error> {
 }
 
 /// Many histories, each answered as a `Request` with the same options:
-/// `weights` aligned with `histories.ids`; `include`, `exclude` and `views`
+/// `weights` aligned with `histories.ids`; `include_ids`, `exclude_ids` and `views`
 /// for every user. `Default`: no users, `Request::default()`'s options.
 pub struct BatchRequest<'a> {
     pub histories: Lists<'a>,
@@ -66,9 +66,9 @@ pub struct BatchRequest<'a> {
     pub k: usize,
     pub exclude_history: bool,
     /// Only these items, for every user (None = all).
-    pub include: Option<&'a [i64]>,
+    pub include_ids: Option<&'a [i64]>,
     /// Never these items, for every user.
-    pub exclude: Option<&'a [i64]>,
+    pub exclude_ids: Option<&'a [i64]>,
     pub sorted: bool,
     pub views: &'a [&'a Model],
 }
@@ -84,8 +84,8 @@ impl Default for BatchRequest<'_> {
             weights: None,
             k: r.k,
             exclude_history: r.exclude_history,
-            include: None,
-            exclude: None,
+            include_ids: None,
+            exclude_ids: None,
             sorted: r.sorted,
             views: &[],
         }
@@ -122,8 +122,11 @@ pub fn recommend_batch(
 fn prepare(model: &Model, b: &BatchRequest) -> Result<(usize, Option<Model>), Error> {
     let users = users(b.histories, b.weights)?;
     check_views(model, b.views)?;
-    let shared = b.include.is_some() || b.exclude.is_some();
-    Ok((users, shared.then(|| model.view(b.include, b.exclude))))
+    let shared = b.include_ids.is_some() || b.exclude_ids.is_some();
+    Ok((
+        users,
+        shared.then(|| model.view(b.include_ids, b.exclude_ids)),
+    ))
 }
 
 /// User u's results in internal ids. Sized by the row's one exact-size
@@ -141,8 +144,8 @@ fn row(
         weights: b.weights.map(|w| &w[r]),
         k: b.k,
         exclude_history: b.exclude_history,
-        include: None,
-        exclude: None,
+        include_ids: None,
+        exclude_ids: None,
         sorted: b.sorted,
         views: b.views,
     };

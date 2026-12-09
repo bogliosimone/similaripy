@@ -284,7 +284,7 @@
         },
         "responses": {
           "200": {
-            "description": "One answer per query, then the call's context.",
+            "description": "One result per query (`results[i]` is the result of `queries[i]`), then the call's context.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -409,7 +409,7 @@
         },
         "responses": {
           "200": {
-            "description": "One answer per query, then the call's context.",
+            "description": "One result per query (`results[i]` is the result of `queries[i]`), then the call's context.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -977,7 +977,7 @@
             "default": true,
             "description": "Never return the history's items."
           },
-          "include": {
+          "include_ids": {
             "type": [
               "array",
               "null"
@@ -988,7 +988,7 @@
             },
             "description": "Only these items can be returned; absent or null = every item, `[]` = none."
           },
-          "exclude": {
+          "exclude_ids": {
             "type": [
               "array",
               "null"
@@ -1016,7 +1016,7 @@
               "type": "string"
             },
             "maxItems": 8,
-            "description": "Named views (`GET /v1/views`), ANDed with each other and with `include` and `exclude`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); an unknown name or a view that failed to load = 400 `unknown_view`; absent or null = none."
+            "description": "Named views (`GET /v1/views`), ANDed with each other and with `include_ids` and `exclude_ids`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); an unknown name or a view that failed to load = 400 `unknown_view`; absent or null = none."
           }
         }
       },
@@ -1452,7 +1452,7 @@
             "items": {
               "$ref": "#/components/schemas/RecommendQuery"
             },
-            "description": "At most `limits.max_batch` (more = 400 `batch_over_max`); `[]` = an answer with no queries."
+            "description": "At most `limits.max_batch` (more = 400 `batch_over_max`); `[]` = an answer with no results."
           },
           "k": {
             "type": [
@@ -1468,7 +1468,7 @@
             "default": true,
             "description": "Never return the history's items. Shared by every query."
           },
-          "include": {
+          "include_ids": {
             "type": [
               "array",
               "null"
@@ -1479,7 +1479,7 @@
             },
             "description": "Only these items can be returned; absent or null = every item, `[]` = none. Shared by every query."
           },
-          "exclude": {
+          "exclude_ids": {
             "type": [
               "array",
               "null"
@@ -1507,18 +1507,18 @@
               "type": "string"
             },
             "maxItems": 8,
-            "description": "Named views (`GET /v1/views`), ANDed with each other and with `include` and `exclude`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); an unknown name or a view that failed to load = 400 `unknown_view`; absent or null = none. Shared by every query."
+            "description": "Named views (`GET /v1/views`), ANDed with each other and with `include_ids` and `exclude_ids`: an item must be allowed by every one. At most 8 (more = 400 `too_many_views`); an unknown name or a view that failed to load = 400 `unknown_view`; absent or null = none. Shared by every query."
           }
         }
       },
-      "RecommendAnswer": {
+      "RecommendResult": {
         "type": "object",
         "required": [
           "ids",
           "scores",
           "history"
         ],
-        "description": "Query u's answer: the single `/v1/recommend` answer for history u.",
+        "description": "Query u's result: the single `/v1/recommend` answer for history u.",
         "properties": {
           "ids": {
             "type": "array",
@@ -1544,7 +1544,7 @@
       "RecommendBatchResponse": {
         "type": "object",
         "required": [
-          "queries",
+          "results",
           "model",
           "request_id",
           "k",
@@ -1552,12 +1552,12 @@
           "views"
         ],
         "properties": {
-          "queries": {
+          "results": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/RecommendAnswer"
+              "$ref": "#/components/schemas/RecommendResult"
             },
-            "description": "One per query, in order."
+            "description": "One per query, in order: `results[i]` is the result of `queries[i]`."
           },
           "model": {
             "$ref": "#/components/schemas/ModelInfo"
@@ -1630,7 +1630,7 @@
             "items": {
               "$ref": "#/components/schemas/ScoreQuery"
             },
-            "description": "At most `limits.max_batch` (more = 400 `batch_over_max`); `[]` = an answer with no queries."
+            "description": "At most `limits.max_batch` (more = 400 `batch_over_max`); `[]` = an answer with no results."
           },
           "views": {
             "type": [
@@ -1645,13 +1645,13 @@
           }
         }
       },
-      "ScoreAnswer": {
+      "ScoreResult": {
         "type": "object",
         "required": [
           "scores",
           "history"
         ],
-        "description": "Query u's answer: the single `/v1/score` answer for history u.",
+        "description": "Query u's result: the single `/v1/score` answer for history u.",
         "properties": {
           "scores": {
             "type": "array",
@@ -1669,18 +1669,18 @@
       "ScoreBatchResponse": {
         "type": "object",
         "required": [
-          "queries",
+          "results",
           "model",
           "request_id",
           "views"
         ],
         "properties": {
-          "queries": {
+          "results": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ScoreAnswer"
+              "$ref": "#/components/schemas/ScoreResult"
             },
-            "description": "One per query, in order."
+            "description": "One per query, in order: `results[i]` is the result of `queries[i]`."
           },
           "model": {
             "$ref": "#/components/schemas/ModelInfo"

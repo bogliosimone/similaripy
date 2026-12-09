@@ -1,6 +1,6 @@
 name: Python client vs server
 
-# similaripy.server.Client against the server binary built from the same commit
+# similaripy.client.Client against the server binary built from the same commit
 # (rule 17: client N.x talks to server N.x). Runs on what either side touches, so a
 # server change that breaks the client fails here. The other jobs skip
 # tests/test_client.py's server tests (SIMILARIPY_SERVER_BIN unset).

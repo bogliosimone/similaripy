@@ -1,7 +1,7 @@
 """
 A client of `similaripy-server` (experimental, like the server itself: it may
 change with a migration note). One import path:
-`from similaripy.server import Client`.
+`from similaripy.client import Client`.
 
 `Client` makes the calls of `similaripy.serving.SparseKNN` on a server: the
 same names, arguments, defaults, results and exception types, so the same
@@ -156,7 +156,7 @@ class Client:
 
     Examples:
         ```python
-        from similaripy.server import Client
+        from similaripy.client import Client
 
         with Client("http://127.0.0.1:8080") as client:
             ids, scores = client.recommend([10, 20], k=3)
@@ -319,8 +319,8 @@ class Client:
         body = {
             "history": history.tolist(),
             "k": k,
-            "include": _json_ids("include_ids", include_ids),  # the wire's names (include_ids from PR 5)
-            "exclude": _json_ids("exclude_ids", exclude_ids),
+            "include_ids": _json_ids("include_ids", include_ids),
+            "exclude_ids": _json_ids("exclude_ids", exclude_ids),
             "views": _views(views),
             "exclude_history": _bool(exclude_history),
             "sorted": _bool(sorted),
@@ -431,7 +431,7 @@ class Client:
             ids: one int64 array of item ids per user.
             scores: one float32 array of scores per user.
             info: with `return_info=True` only: `request_id`, `model`, `k`,
-                `sorted`, `views`, and `queries`: one `{"history": ...}`
+                `sorted`, `views`, and `results`: one `{"history": ...}`
                 per user, as `recommend`'s.
 
         Raises:
@@ -449,8 +449,8 @@ class Client:
         body = {
             "queries": queries,
             "k": k,
-            "include": _json_ids("include_ids", _shared_ids("include_ids", include_ids)),
-            "exclude": _json_ids("exclude_ids", _shared_ids("exclude_ids", exclude_ids)),
+            "include_ids": _json_ids("include_ids", _shared_ids("include_ids", include_ids)),
+            "exclude_ids": _json_ids("exclude_ids", _shared_ids("exclude_ids", exclude_ids)),
             "views": _views(views),
             "exclude_history": _bool(exclude_history),
             "sorted": _bool(sorted),
@@ -459,8 +459,8 @@ class Client:
         status, headers, a = self._call("POST", "/v1/recommend_batch", body, request_id)
         try:
             _same_count(a, queries)
-            ids = [np.array(q.pop("ids"), dtype=np.int64) for q in a["queries"]]
-            scores = [np.array(q.pop("scores"), dtype=np.float32) for q in a["queries"]]
+            ids = [np.array(q.pop("ids"), dtype=np.int64) for q in a["results"]]
+            scores = [np.array(q.pop("scores"), dtype=np.float32) for q in a["results"]]
         except (KeyError, TypeError, ValueError, AttributeError):
             raise _not_the_servers(status, headers, a) from None
         return (ids, scores, a) if return_info else (ids, scores)
@@ -510,7 +510,7 @@ class Client:
         status, headers, a = self._call("POST", "/v1/score_batch", body, request_id)
         try:
             _same_count(a, queries)
-            scores = [np.array(q.pop("scores"), dtype=np.float32) for q in a["queries"]]
+            scores = [np.array(q.pop("scores"), dtype=np.float32) for q in a["results"]]
         except (KeyError, TypeError, ValueError, AttributeError):
             raise _not_the_servers(status, headers, a) from None
         return (scores, a) if return_info else scores
@@ -894,12 +894,12 @@ _PROTO = Path(__file__).parent / "_proto" / "recommender.binpb"
 
 
 def _pb_body(body):
-    """A JSON body as the proto's fields: no Nones, `include` an `IdList`
+    """A JSON body as the proto's fields: no Nones, `include_ids` an `IdList`
     (absent = every item, empty = none), `k` in uint32 (the server caps it far
     below)."""
     out = {k: v for k, v in body.items() if v is not None}
-    if "include" in out:
-        out["include"] = {"ids": out["include"]}
+    if "include_ids" in out:
+        out["include_ids"] = {"ids": out["include_ids"]}
     if "k" in out:
         out["k"] = min(out["k"], 2**32 - 1)
     return out
@@ -1029,8 +1029,8 @@ def _finite(w):
 
 
 def _same_count(a, queries):
-    """One answer per query sent (else not the server's answer)."""
-    if not isinstance(a["queries"], list) or len(a["queries"]) != len(queries):
+    """One result per query sent (else not the server's answer)."""
+    if not isinstance(a["results"], list) or len(a["results"]) != len(queries):
         raise ValueError
 
 

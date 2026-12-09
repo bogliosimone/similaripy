@@ -21,10 +21,10 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   one history (a ranker's feature), the same bits as Python's
   `SparseKNN.score`; at most `limits.max_ids` ids (default 10000).
 - `POST /v1/recommend_batch`, `/v1/score_batch` and gRPC `RecommendBatch` /
-  `ScoreBatch`: several histories with shared options, answer u = the single
-  call's answer (same bits); at most `limits.max_batch` queries (default 64,
-  `batch_over_max`); an error names its query (`queries[u]: ...`). A batch
-  runs on one server thread.
+  `ScoreBatch`: several histories (`queries`) with shared options,
+  `results[u]` = the single call's answer for `queries[u]` (same bits); at
+  most `limits.max_batch` queries (default 64, `batch_over_max`); an error
+  names its query (`queries[u]: ...`). A batch runs on one server thread.
 - The view writes on the writer's own address, `views.write_addr` (HTTP/1.1,
   JSON): `PUT`, `PATCH`, `DELETE`, `GET /v1/views/{name}` (Python's
   `set_view`, `update_view`, `delete_view`, `get_view`) and `GET /v1/views`,
@@ -77,7 +77,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   most `views.max_views`, default 1024: more at start is a start error, a
   file past it later is listed with an error and never replaces a served
   view). Named per request (up to 8 in `views`, all ANDed),
-  ANDed with the request's include / exclude; a request without `views`
+  ANDed with the request's `include_ids` / `exclude_ids`; a request without `views`
   uses the whole model (no default view). `GET /v1/views`: each view's
   record (`kind`, `version`, `modified`, `known`, `allowed`) and its last
   read `error` on this instance.

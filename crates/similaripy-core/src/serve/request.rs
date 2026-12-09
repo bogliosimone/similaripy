@@ -42,14 +42,14 @@ pub struct Request<'a> {
     pub exclude_history: bool,
     /// Only these items can be recommended (ANDed with the view's mask);
     /// None = all.
-    pub include: Option<&'a [i64]>,
+    pub include_ids: Option<&'a [i64]>,
     /// Never recommend these items.
-    pub exclude: Option<&'a [i64]>,
+    pub exclude_ids: Option<&'a [i64]>,
     /// Best first; false = the same items in any order (no sort).
     pub sorted: bool,
     /// More views of the served model (`Model::view` of the same base, at
     /// most `MAX_VIEWS`): an item must be allowed by every one, ANDed with the
-    /// served model's mask and `include` (V16). Up to two masks in all cost
+    /// served model's mask and `include_ids` (V16). Up to two masks in all cost
     /// what one view costs; three or more pay a test per mask for each
     /// candidate (+15..+50% per request vs the same AND as one view, Y500M):
     /// for a combination served often, build it once (`view` of a view).
@@ -63,8 +63,8 @@ impl Default for Request<'_> {
             weights: None,
             k: 10,
             exclude_history: true,
-            include: None,
-            exclude: None,
+            include_ids: None,
+            exclude_ids: None,
             sorted: true,
             views: &[],
         }
@@ -352,7 +352,7 @@ impl Scratch {
             self.blocked.extend(self.hist.iter().map(|&(id, _)| id));
         }
         self.blocked.extend(
-            req.exclude
+            req.exclude_ids
                 .unwrap_or(&[])
                 .iter()
                 .filter_map(|&id| m.internal(id)),
@@ -360,7 +360,7 @@ impl Scratch {
         // Taken out while `accumulate_all` borrows the scratch; all zero again
         // (only the set bits cleared) before it goes back.
         let mut include = std::mem::take(&mut self.include);
-        if let Some(ids) = req.include {
+        if let Some(ids) = req.include_ids {
             let n = words(m.n_items());
             if include.len() < n {
                 include.resize(n, 0);
@@ -373,7 +373,7 @@ impl Scratch {
         }
         self.topk.set_k(req.k.min(m.n_active));
         let block = self.block(m, block);
-        let include_bits = req.include.map(|_| &include[..]);
+        let include_bits = req.include_ids.map(|_| &include[..]);
         // Initialized only for a request with views: no stores on the others.
         let mut buf;
         let (allowed, many) = if req.views.iter().all(|v| v.allowed.is_none()) {
@@ -396,7 +396,7 @@ impl Scratch {
         unsafe { self.accumulate_all(m, block, allowed, many, head) };
         #[cfg(test)]
         tests::panic_if_asked();
-        if req.include.is_some() {
+        if req.include_ids.is_some() {
             for &i in &self.included {
                 include[i as usize / 64] = 0;
             }
@@ -1027,7 +1027,7 @@ mod tests {
         let req = |include| Request {
             ids: &[0],
             k: 5,
-            include: Some(include),
+            include_ids: Some(include),
             ..Default::default()
         };
         let run = |w: &mut Worker, r: &Request| {

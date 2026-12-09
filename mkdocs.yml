@@ -74,7 +74,7 @@ nav:
       - similaripy.preprocessing: api/preprocessing.md
       - similaripy.similarity: api/similarity.md
       - similaripy.serving: api/serving.md
-      - similaripy.server: api/server.md
+      - similaripy.client: api/client.md
       - similaripy.normalization: api/normalization.md
   - About:
       - Migration from 0.7.0: migration.md

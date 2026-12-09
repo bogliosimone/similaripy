@@ -1,4 +1,4 @@
-"""`similaripy.server.Client` against the real `similaripy-server` binary
+"""`similaripy.client.Client` against the real `similaripy-server` binary
 (SIMILARIPY_SERVER_BIN: built by CI's client workflow from the same commit,
 `cargo build -p similaripy-server` locally; unset = those tests skip), and its
 argument checks, errors and connection pool (no server needed)."""
@@ -21,8 +21,8 @@ import numpy as np
 import pytest
 import scipy.sparse as sp
 
-from similaripy import server
-from similaripy.server import Client, ServerError
+from similaripy import client as client_module
+from similaripy.client import Client, ServerError
 from similaripy.serving import SparseKNN
 
 MODEL = Path(__file__).parent / "data" / "sparseknn-format1"  # items 10, 20, ..., 70
@@ -226,12 +226,12 @@ def test_batch_return_info(client):
     assert [i.tolist() for i in ids] == [[30, 10], [20, 40]] and len(scores) == 2
     assert info["request_id"] == "b-1" and info["model"]["name"] == "fmt1"
     assert info["k"] == 2 and info["sorted"] is True and info["views"] == []
-    assert info["queries"] == [
+    assert info["results"] == [
         {"history": {"given": 3, "truncated": 0, "unknown": 1}},
         {"history": {"given": 1, "truncated": 0, "unknown": 0}},
     ]
     scores, info = client.score_batch([[20], [99]], [[30], [30, 40]], return_info=True)
-    assert [s.size for s in scores] == [1, 2] and [q["history"]["unknown"] for q in info["queries"]] == [0, 1]
+    assert [s.size for s in scores] == [1, 2] and [q["history"]["unknown"] for q in info["results"]] == [0, 1]
     assert "k" not in info and re.fullmatch(r"\S{1,128}", info["request_id"])
 
 
@@ -397,7 +397,7 @@ def test_health_ready_and_connection_failures(url):
 
 def test_backoff_is_jittered():
     """Equal jitter: 50-100% of 0.1 s * 2**n, so clients that lost the server together spread out."""
-    waits = [server._backoff(2) for _ in range(200)]
+    waits = [client_module._backoff(2) for _ in range(200)]
     assert all(0.2 <= w <= 0.4 for w in waits) and len(set(waits)) > 100
 
 
@@ -521,9 +521,9 @@ def test_answers_that_are_not_the_servers(reply, want):
     assert not isinstance(e.value, ValueError)
 
 
-@pytest.mark.parametrize("body", [b'{"queries": []}', b'{"queries": {"a": 1}}', b'{"queries": [1]}'])
+@pytest.mark.parametrize("body", [b'{"results": []}', b'{"results": {"a": 1}}', b'{"results": [1]}'])
 def test_batch_answers_that_are_not_the_servers(body):
-    """One answer per query sent, or it is not the server's answer (no silent misalignment)."""
+    """One result per query sent, or it is not the server's answer (no silent misalignment)."""
     with pytest.raises(ServerError) as e:
         Client(_serve(_http(200, body), 1)).recommend_batch([[1]])
     assert e.value.code is None and e.value.message == body.decode()
@@ -696,7 +696,7 @@ def test_grpc_beside_a_users_own_stubs_of_another_proto_version(url):
     generated code puts them): the client's private pool doesn't clash with them."""
     from google.protobuf import descriptor_pb2, descriptor_pool
 
-    raw = (Path(server.__file__).parent / "_proto" / "recommender.binpb").read_bytes()
+    raw = (Path(client_module.__file__).parent / "_proto" / "recommender.binpb").read_bytes()
     f = descriptor_pb2.FileDescriptorSet.FromString(raw).file[0]
     f.message_type[0].field.add(name="added_later", number=99, type=9, label=1)
     with contextlib.suppress(TypeError):  # already there (a rerun in this process)

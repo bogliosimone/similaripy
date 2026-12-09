@@ -1,6 +1,6 @@
 # 📡 Calling the server from Python
 
-`similaripy.server.Client` makes the calls of [`SparseKNN`](serving.md) on a
+`similaripy.client.Client` makes the calls of [`SparseKNN`](serving.md) on a
 [`similaripy-server`](server.md): the same names, arguments, defaults, results
 and exception types. The same request to a `SparseKNN` and to a server holding
 the same model and views gives the same ids and scores.
@@ -25,7 +25,7 @@ pip install "similaripy[grpc]"
 
 <!-- no-test: needs a running server -->
 ```python
-from similaripy.server import Client
+from similaripy.client import Client
 
 with Client("http://127.0.0.1:8080") as client:
     ids, scores = client.recommend([10, 20], k=3)
@@ -55,7 +55,7 @@ the store and serves it at once, the other instances within
 <!-- no-test: needs a running server -->
 ```python
 import os
-from similaripy.server import Client
+from similaripy.client import Client
 
 with Client("http://recs-writer.internal:8081", token=os.environ["RECS_TOKEN"]) as writer:
     writer.set_view("market-it", read_market_ids("it"), kind="include")    # yours: large, changes rarely
@@ -157,4 +157,4 @@ twice: retry them yourself.
   keeps the ids as given (a later model may know them), so there it is a
   change: `version` + 1.
 
-API reference: [`similaripy.server`](api/server.md).
+API reference: [`similaripy.client`](api/client.md).

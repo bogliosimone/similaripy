@@ -161,8 +161,8 @@ cargo run --release -p similaripy-server --bin loadgen -- \
 (same function, same limits). loadgen sends the same request files as gRPC calls with `--grpc` (`--check` too);
 `--channels N` shares N HTTP/2 connections among the `--conns` callers (`--channels 1`: every call multiplexed on
 one connection, so on one server thread). What differs from JSON:
-- proto3 presence: empty `weights` = unweighted; `include` is a message (`IdList`) so an absent filter and an empty
-  one (= no item) differ; `exclude` empty = none. Unknown fields are ignored (JSON rejects them).
+- proto3 presence: empty `weights` = unweighted; `include_ids` is a message (`IdList`) so an absent filter and an empty
+  one (= no item) differ; `exclude_ids` empty = none. Unknown fields are ignored (JSON rejects them).
 - ids are `sfixed64` (a copy to encode; varint cost 7 us more at k 2000), scores packed `float`: f32 bits exact.
 - errors: `INVALID_ARGUMENT` for JSON's 400s (same messages), `INTERNAL` for 500s, `OUT_OF_RANGE` over 1 MB. A
   message that doesn't decode is `INTERNAL` (tonic's mapping, not JSON's 400) and isn't in `errors_total`.
@@ -170,7 +170,7 @@ one connection, so on one server thread). What differs from JSON:
 - one HTTP/2 connection = one server thread for life: a client sends from several channels (grpcio: a channel per
   thread or a pool) and a Kubernetes balancer must be HTTP/2-aware.
 
-From Python, `similaripy.server.Client(url, transport="grpc")` (`pip install "similaripy[grpc]"`) sends the request
+From Python, `similaripy.client.Client(url, transport="grpc")` (`pip install "similaripy[grpc]"`) sends the request
 calls over gRPC: see the [client page](../docs/client.md).
 
 Server threads default to the P-cores on macOS (`hw.perflevel0.physicalcpu`), `available_parallelism` on Linux.
