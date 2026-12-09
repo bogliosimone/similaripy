@@ -244,7 +244,7 @@ def test_tversky_denominator_rule(alpha, beta, data, ok):
             verbose=False,
         )
     else:
-        with pytest.raises(ValueError, match=r"t1, t2 \(tversky alpha, beta\)"):
+        with pytest.raises(ValueError, match="tversky alpha, beta = "):
             sim.tversky(m, **kw)
 
 
@@ -269,7 +269,7 @@ def test_weighted_tversky_rule_closes_negative_denominator():
         sim.tversky(m, alpha=3, beta=0.05, verbose=False)
 
 
-def test_signed_depop_sum_uses_abs():
+def test_signed_popularity_sum_uses_abs():
     # popularity 'sum' = sum of |x|: on |m| (same pattern) the denominators are the same
     m = _signed_m()
     kw = {

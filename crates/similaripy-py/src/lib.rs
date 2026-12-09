@@ -88,11 +88,11 @@ fn cached_pool(n: usize, pid: u32) -> Result<Arc<ThreadPool>, Error> {
 #[derive(FromPyObject)]
 pub(crate) struct ParamsArg {
     a1: f32,
-    l1: f32,
-    l2: f32,
-    l3: f32,
-    t1: f32,
-    t2: f32,
+    tversky_weight: f32,
+    cosine_weight: f32,
+    popularity_weight: f32,
+    tversky_alpha: f32,
+    tversky_beta: f32,
     stabilized_shrink: f32,
     bayesian_shrink: f32,
     threshold: f32,
@@ -102,11 +102,11 @@ impl From<ParamsArg> for Params {
     fn from(p: ParamsArg) -> Self {
         Params {
             a1: p.a1,
-            l1: p.l1,
-            l2: p.l2,
-            l3: p.l3,
-            t1: p.t1,
-            t2: p.t2,
+            tversky_weight: p.tversky_weight,
+            cosine_weight: p.cosine_weight,
+            popularity_weight: p.popularity_weight,
+            tversky_alpha: p.tversky_alpha,
+            tversky_beta: p.tversky_beta,
             stabilized_shrink: p.stabilized_shrink,
             bayesian_shrink: p.bayesian_shrink,
             threshold: p.threshold,

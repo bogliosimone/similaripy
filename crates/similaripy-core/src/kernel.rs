@@ -17,8 +17,8 @@ pub struct Norms<'a> {
     pub y_tversky: Option<&'a [f32]>,
     pub x_cosine: Option<&'a [f32]>,
     pub y_cosine: Option<&'a [f32]>,
-    pub x_depop: Option<&'a [f32]>,
-    pub y_depop: Option<&'a [f32]>,
+    pub x_popularity: Option<&'a [f32]>,
+    pub y_popularity: Option<&'a [f32]>,
 }
 
 /// `Norms` resolved once, before the row loop (`Inputs::resolved`): plain
@@ -29,8 +29,8 @@ struct NormSlices<'a> {
     y_tversky: &'a [f32],
     x_cosine: &'a [f32],
     y_cosine: &'a [f32],
-    x_depop: &'a [f32],
-    y_depop: &'a [f32],
+    x_popularity: &'a [f32],
+    y_popularity: &'a [f32],
 }
 
 impl<'a> Norms<'a> {
@@ -41,8 +41,8 @@ impl<'a> Norms<'a> {
             y_tversky: s(self.y_tversky),
             x_cosine: s(self.x_cosine),
             y_cosine: s(self.y_cosine),
-            x_depop: s(self.x_depop),
-            y_depop: s(self.y_depop),
+            x_popularity: s(self.x_popularity),
+            y_popularity: s(self.y_popularity),
         }
     }
 }
@@ -51,11 +51,11 @@ impl<'a> Norms<'a> {
 #[derive(Clone, Copy)]
 pub struct Params {
     pub a1: f32,
-    pub l1: f32,
-    pub l2: f32,
-    pub l3: f32,
-    pub t1: f32,
-    pub t2: f32,
+    pub tversky_weight: f32,
+    pub cosine_weight: f32,
+    pub popularity_weight: f32,
+    pub tversky_alpha: f32,
+    pub tversky_beta: f32,
     pub stabilized_shrink: f32,
     pub bayesian_shrink: f32,
     pub threshold: f32,
@@ -66,11 +66,11 @@ impl Default for Params {
     fn default() -> Self {
         Self {
             a1: 1.0,
-            l1: 0.0,
-            l2: 0.0,
-            l3: 0.0,
-            t1: 1.0,
-            t2: 1.0,
+            tversky_weight: 0.0,
+            cosine_weight: 0.0,
+            popularity_weight: 0.0,
+            tversky_alpha: 1.0,
+            tversky_beta: 1.0,
             stabilized_shrink: 0.0,
             bayesian_shrink: 0.0,
             threshold: 0.0,
@@ -148,8 +148,8 @@ pub fn compute<F: Fn() + Sync>(
     let n_cols = inp.m2.n_cols();
     let blocked = block_size > 0 && n_cols > block_size;
     // The blocked path stops each m2 row at the first column past the block end,
-    // so unsorted rows would give wrong results silently. The Python prep sorts
-    // them; this catches direct callers.
+    // so unsorted rows would give wrong results silently. The prep
+    // (`prep::canonical`) sorts them; this catches direct callers.
     if blocked && !inp.m2.indices_sorted() {
         return Err(Error::InvalidInput(
             "m2: indices not sorted within rows (needed for column blocking)".into(),
@@ -287,9 +287,14 @@ fn validate(inp: &Inputs, k: usize) -> Result<usize, Error> {
         return bad("col_map length != m2 columns");
     }
     for (w, x, y, name) in [
-        (p.l1, n.x_tversky, n.y_tversky, "tversky"),
-        (p.l2, n.x_cosine, n.y_cosine, "cosine"),
-        (p.l3, n.x_depop, n.y_depop, "depop"),
+        (p.tversky_weight, n.x_tversky, n.y_tversky, "tversky"),
+        (p.cosine_weight, n.x_cosine, n.y_cosine, "cosine"),
+        (
+            p.popularity_weight,
+            n.x_popularity,
+            n.y_popularity,
+            "popularity",
+        ),
     ] {
         if w == 0.0 {
             continue;
@@ -319,7 +324,7 @@ fn validate(inp: &Inputs, k: usize) -> Result<usize, Error> {
 struct RowTerms {
     tversky: f32,
     cosine: f32,
-    depop: f32,
+    popularity: f32,
 }
 
 // Scoring modes for `Params::score`, chosen once per drain (`Params::mode`) so
@@ -328,24 +333,27 @@ struct RowTerms {
 
 /// Raw `xy_pow`: no denominator term, no shrink (dot product).
 const DOT: u8 = 0;
-/// `l2` only, stabilized shrink allowed (cosine, asymmetric cosine).
+/// `cosine_weight` only, stabilized shrink allowed (cosine, asymmetric cosine).
 const COSINE: u8 = 1;
 /// Any weights: the general formula, and the reference the others match bit for bit.
 const FULL: u8 = 2;
 
 impl Params {
-    /// `DOT` without any term or shrink, `COSINE` with `l2` and neither `l1`,
-    /// `l3` nor a bayesian shrink, `FULL` otherwise. A bayesian shrink is `FULL`
+    /// `DOT` without any term or shrink, `COSINE` with `cosine_weight` and neither `tversky_weight`,
+    /// `popularity_weight` nor a bayesian shrink, `FULL` otherwise. A bayesian shrink is `FULL`
     /// on purpose: in the small `COSINE` loop LLVM if-converts its test and runs
     /// the second fdiv on every column, even with the shrink at 0;
-    /// in `DOT` it would cost plain dot a branch per column. The Python prep
+    /// in `DOT` it would cost plain dot a branch per column. The driver
     /// sends cosine and rp3beta without shrink here as `DOT` (pre-scaled inputs,
-    /// `_product_form`) and depop-only weights through the cosine slots
-    /// (`_depop_as_cosine`).
+    /// `scale::prescale`) and popularity-only weights through the cosine slots
+    /// (`norms::popularity_as_cosine`).
     fn mode(&self) -> u8 {
         if !self.normalizes() {
             DOT
-        } else if self.l1 == 0.0 && self.l3 == 0.0 && self.bayesian_shrink == 0.0 && self.l2 != 0.0
+        } else if self.tversky_weight == 0.0
+            && self.popularity_weight == 0.0
+            && self.bayesian_shrink == 0.0
+            && self.cosine_weight != 0.0
         {
             COSINE
         } else {
@@ -359,18 +367,18 @@ impl Params {
         // SAFETY: caller contract, checked in `validate`.
         unsafe {
             RowTerms {
-                tversky: if self.l1 != 0.0 {
+                tversky: if self.tversky_weight != 0.0 {
                     *n.x_tversky.get_unchecked(row)
                 } else {
                     0.0
                 },
-                cosine: if self.l2 != 0.0 {
+                cosine: if self.cosine_weight != 0.0 {
                     *n.x_cosine.get_unchecked(row)
                 } else {
                     0.0
                 },
-                depop: if self.l3 != 0.0 {
-                    *n.x_depop.get_unchecked(row)
+                popularity: if self.popularity_weight != 0.0 {
+                    *n.x_popularity.get_unchecked(row)
                 } else {
                     0.0
                 },
@@ -379,9 +387,9 @@ impl Params {
     }
 
     fn normalizes(&self) -> bool {
-        self.l1 != 0.0
-            || self.l2 != 0.0
-            || self.l3 != 0.0
+        self.tversky_weight != 0.0
+            || self.cosine_weight != 0.0
+            || self.popularity_weight != 0.0
             || self.stabilized_shrink != 0.0
             || self.bayesian_shrink != 0.0
     }
@@ -419,12 +427,12 @@ impl Params {
         }
         if MODE == COSINE {
             // SAFETY: caller contract, checked in `validate`.
-            let cs = self.l2 * (x.cosine * unsafe { n.y_cosine.get_unchecked(col) });
+            let cs = self.cosine_weight * (x.cosine * unsafe { n.y_cosine.get_unchecked(col) });
             let den = cs + self.stabilized_shrink;
             if den > 0.0 && xy_pow < bound * den {
                 return f32::NAN;
             }
-            // den == 0 with l2 != 0: 0, as FULL.
+            // den == 0 with cosine_weight != 0: 0, as FULL.
             return if den != 0.0 { xy_pow / den } else { 0.0 };
         }
         if !self.normalizes() {
@@ -433,15 +441,16 @@ impl Params {
         let (mut tv, mut cs, mut dp) = (0.0, 0.0, 0.0);
         // SAFETY: caller contract, checked in `validate`.
         unsafe {
-            if self.l1 != 0.0 {
+            if self.tversky_weight != 0.0 {
                 let y = *n.y_tversky.get_unchecked(col);
-                tv = self.l1 * (self.t1 * (x.tversky - xy) + self.t2 * (y - xy) + xy);
+                tv = self.tversky_weight
+                    * (self.tversky_alpha * (x.tversky - xy) + self.tversky_beta * (y - xy) + xy);
             }
-            if self.l2 != 0.0 {
-                cs = self.l2 * (x.cosine * n.y_cosine.get_unchecked(col));
+            if self.cosine_weight != 0.0 {
+                cs = self.cosine_weight * (x.cosine * n.y_cosine.get_unchecked(col));
             }
-            if self.l3 != 0.0 {
-                dp = self.l3 * (x.depop * n.y_depop.get_unchecked(col));
+            if self.popularity_weight != 0.0 {
+                dp = self.popularity_weight * (x.popularity * n.y_popularity.get_unchecked(col));
             }
         }
         // den != 0 first: the common case. den == 0 means either no denominator
@@ -467,9 +476,9 @@ impl Params {
         }
         let mut val = if den != 0.0 {
             xy_pow / den
-        } else if self.l1 == 0.0
-            && self.l2 == 0.0
-            && self.l3 == 0.0
+        } else if self.tversky_weight == 0.0
+            && self.cosine_weight == 0.0
+            && self.popularity_weight == 0.0
             && self.stabilized_shrink == 0.0
         {
             xy_pow
@@ -1014,14 +1023,14 @@ mod tests {
             let pow = pow && !cfg!(miri);
             let p = Params {
                 a1: if pow { 0.5 } else { 1.0 },
-                l1: w[0], l2: w[1], l3: w[2], t1: t[0], t2: t[1],
+                tversky_weight: w[0], cosine_weight: w[1], popularity_weight: w[2], tversky_alpha: t[0], tversky_beta: t[1],
                 stabilized_shrink: w[3], bayesian_shrink: w[4],
                 threshold: 0.0,
             };
             let v: Vec<[f32; 1]> = norms.iter().map(|&x| [x]).collect();
             let n = NormSlices {
                 x_tversky: &v[0], y_tversky: &v[1], x_cosine: &v[2],
-                y_cosine: &v[3], x_depop: &v[4], y_depop: &v[5],
+                y_cosine: &v[3], x_popularity: &v[4], y_popularity: &v[5],
             };
             let (m, f) = if pow {
                 mode_and_full_bits::<true>(&p, &n, xy)
@@ -1034,10 +1043,10 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 256 }))]
-        // `_depop_as_cosine` (Python prep): depop-only weights moved to the cosine
-        // slots score, in their mode, as FULL with the depop slots.
+        // `norms::popularity_as_cosine` (the driver): popularity-only weights moved to the cosine
+        // slots score, in their mode, as FULL with the popularity slots.
         #[test]
-        fn depop_in_cosine_slot_matches_full_bitwise(
+        fn popularity_in_cosine_slot_matches_full_bitwise(
             w in 0.125f32..2.0,
             shrink in proptest::array::uniform2(prop_oneof![Just(0.0f32), 0.125f32..2.0]),
             pow in any::<bool>(),
@@ -1046,24 +1055,24 @@ mod tests {
             xy in prop_oneof![Just(0.0f32), -5.0f32..5.0],
         ) {
             let pow = pow && !cfg!(miri); // see score_mode_matches_full_bitwise
-            let p = |l2: f32, l3: f32| Params {
+            let p = |cosine_weight: f32, popularity_weight: f32| Params {
                 a1: if pow { 0.5 } else { 1.0 },
-                l2, l3,
+                cosine_weight, popularity_weight,
                 stabilized_shrink: shrink[0], bayesian_shrink: shrink[1],
                 ..Params::default()
             };
             let (e, x, y) = ([0.0f32], [xd], [yd]);
-            let depop = NormSlices {
-                x_tversky: &e, y_tversky: &e, x_cosine: &e, y_cosine: &e, x_depop: &x, y_depop: &y,
+            let popularity = NormSlices {
+                x_tversky: &e, y_tversky: &e, x_cosine: &e, y_cosine: &e, x_popularity: &x, y_popularity: &y,
             };
             let cosine = NormSlices {
-                x_tversky: &e, y_tversky: &e, x_cosine: &x, y_cosine: &y, x_depop: &e, y_depop: &e,
+                x_tversky: &e, y_tversky: &e, x_cosine: &x, y_cosine: &y, x_popularity: &e, y_popularity: &e,
             };
             let (full, swapped) = if pow {
-                (mode_and_full_bits::<true>(&p(0.0, w), &depop, xy).1,
+                (mode_and_full_bits::<true>(&p(0.0, w), &popularity, xy).1,
                  mode_and_full_bits::<true>(&p(w, 0.0), &cosine, xy).0)
             } else {
-                (mode_and_full_bits::<false>(&p(0.0, w), &depop, xy).1,
+                (mode_and_full_bits::<false>(&p(0.0, w), &popularity, xy).1,
                  mode_and_full_bits::<false>(&p(w, 0.0), &cosine, xy).0)
             };
             prop_assert_eq!(swapped, full, "mode {} xy {}", p(w, 0.0).mode(), xy);
@@ -1098,12 +1107,12 @@ mod tests {
             let pow = pow && !cfg!(miri); // see score_mode_matches_full_bitwise
             let p = Params {
                 a1: if pow { 0.5 } else { 1.0 },
-                l1: w[0], l2: w[1], l3: w[2], t1: t[0], t2: t[1],
+                tversky_weight: w[0], cosine_weight: w[1], popularity_weight: w[2], tversky_alpha: t[0], tversky_beta: t[1],
                 stabilized_shrink: w[3], bayesian_shrink: if neg_shrink { -w[4] } else { w[4] },
                 threshold: 0.0,
             };
             let xy = if edge > 0 {
-                let den = p.l2 * (norms[2] * norms[3]) + p.stabilized_shrink;
+                let den = p.cosine_weight * (norms[2] * norms[3]) + p.stabilized_shrink;
                 // 1: a few ulps around the floor itself; 2: around the reject
                 // edge; 3: around the bayesian edge x^2 = floor den (x + s)
                 let m = if edge == 1 { 1.0 } else { (1.0 - 1.0 / 1024.0) * (1.0 + rel / 65536.0) };
@@ -1122,7 +1131,7 @@ mod tests {
             let v: Vec<[f32; 1]> = norms.iter().map(|&x| [x]).collect();
             let n = NormSlices {
                 x_tversky: &v[0], y_tversky: &v[1], x_cosine: &v[2],
-                y_cosine: &v[3], x_depop: &v[4], y_depop: &v[5],
+                y_cosine: &v[3], x_popularity: &v[4], y_popularity: &v[5],
             };
             let bound = k1_bound(floor, p.bayesian_shrink >= 0.0);
             for mode in [p.mode(), FULL] {
@@ -1163,14 +1172,17 @@ mod tests {
 
     #[test]
     fn mode_per_similarity() {
-        let p = |l1: f32, l2: f32, l3: f32, ss: f32, bs: f32| Params {
-            l1,
-            l2,
-            l3,
-            stabilized_shrink: ss,
-            bayesian_shrink: bs,
-            ..Params::default()
-        };
+        let p =
+            |tversky_weight: f32, cosine_weight: f32, popularity_weight: f32, ss: f32, bs: f32| {
+                Params {
+                    tversky_weight,
+                    cosine_weight,
+                    popularity_weight,
+                    stabilized_shrink: ss,
+                    bayesian_shrink: bs,
+                    ..Params::default()
+                }
+            };
         assert_eq!(p(0.0, 0.0, 0.0, 0.0, 0.0).mode(), DOT); // dot product
         assert_eq!(p(0.0, 1.0, 0.0, 0.0, 0.0).mode(), COSINE); // cosine, asymmetric cosine
         assert_eq!(p(0.0, 1.0, 0.0, 2.0, 0.0).mode(), COSINE); // + stabilized shrink

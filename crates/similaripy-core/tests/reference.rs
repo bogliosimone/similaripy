@@ -71,7 +71,7 @@ struct Case {
     m1: Vec<Vec<f32>>,
     m2: Vec<Vec<f32>>,
     norms: [Vec<f32>; 6],
-    params: [f32; 8], // a1 l1 l2 l3 t1 t2 stabilized bayesian
+    params: [f32; 8], // a1 tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta stabilized bayesian
     threshold: f32,
     filter: Option<Vec<Vec<f32>>>,
     target: Option<Vec<Vec<f32>>>,
@@ -147,17 +147,33 @@ fn case() -> impl Strategy<Value = Case> {
 /// its absolute tolerance: the f32 kernel loses about `eps * cond` relative
 /// accuracy when the denominator terms cancel (cond = sum|terms| / |den|).
 fn ref_score(c: &Case, row: usize, col: usize, xy: f64) -> (f64, f64) {
-    let [a1, l1, l2, l3, t1, t2, ss, bs] = c.params.map(f64::from);
+    let [
+        a1,
+        tversky_weight,
+        cosine_weight,
+        popularity_weight,
+        tversky_alpha,
+        tversky_beta,
+        ss,
+        bs,
+    ] = c.params.map(f64::from);
     let n = |i: usize, j: usize| f64::from(c.norms[i][j]);
     let p = xy.powf(a1);
-    if l1 == 0.0 && l2 == 0.0 && l3 == 0.0 && ss == 0.0 && bs == 0.0 {
+    if tversky_weight == 0.0
+        && cosine_weight == 0.0
+        && popularity_weight == 0.0
+        && ss == 0.0
+        && bs == 0.0
+    {
         return (p, ATOL + RTOL * p.abs());
     }
-    let tv = l1 * (t1 * (n(0, row) - xy) + t2 * (n(1, col) - xy) + xy);
-    let cs = l2 * n(2, row) * n(3, col);
-    let dp = l3 * n(4, row) * n(5, col);
+    let tv =
+        tversky_weight * (tversky_alpha * (n(0, row) - xy) + tversky_beta * (n(1, col) - xy) + xy);
+    let cs = cosine_weight * n(2, row) * n(3, col);
+    let dp = popularity_weight * n(4, row) * n(5, col);
     let den = tv + cs + dp + ss;
-    let has_den = l1 != 0.0 || l2 != 0.0 || l3 != 0.0 || ss != 0.0;
+    let has_den =
+        tversky_weight != 0.0 || cosine_weight != 0.0 || popularity_weight != 0.0 || ss != 0.0;
     let mut v = if !has_den {
         p
     } else if den != 0.0 {
@@ -168,7 +184,10 @@ fn ref_score(c: &Case, row: usize, col: usize, xy: f64) -> (f64, f64) {
     if bs != 0.0 {
         v *= p / (p + bs);
     }
-    let terms = l1 * (t1 * (n(0, row) + xy.abs()) + t2 * (n(1, col) + xy.abs()) + xy.abs())
+    let terms = tversky_weight
+        * (tversky_alpha * (n(0, row) + xy.abs())
+            + tversky_beta * (n(1, col) + xy.abs())
+            + xy.abs())
         + cs.abs()
         + dp.abs()
         + ss;
@@ -204,7 +223,16 @@ fn check(c: &Case) -> Result<(), TestCaseError> {
     );
     let targets: Vec<i32> = c.targets.iter().map(|&t| t as i32).collect();
     let r = targets.len();
-    let [a1, l1, l2, l3, t1, t2, stabilized_shrink, bayesian_shrink] = c.params;
+    let [
+        a1,
+        tversky_weight,
+        cosine_weight,
+        popularity_weight,
+        tversky_alpha,
+        tversky_beta,
+        stabilized_shrink,
+        bayesian_shrink,
+    ] = c.params;
     let inp = Inputs {
         m1: CsrView::new("m1", &m1.indptr, &m1.indices, &m1.data, c.m2.len()).unwrap(),
         m2: CsrView::new("m2", &m2.indptr, &m2.indices, &m2.data, n).unwrap(),
@@ -214,16 +242,16 @@ fn check(c: &Case) -> Result<(), TestCaseError> {
             y_tversky: Some(&c.norms[1]),
             x_cosine: Some(&c.norms[2]),
             y_cosine: Some(&c.norms[3]),
-            x_depop: Some(&c.norms[4]),
-            y_depop: Some(&c.norms[5]),
+            x_popularity: Some(&c.norms[4]),
+            y_popularity: Some(&c.norms[5]),
         },
         params: Params {
             a1,
-            l1,
-            l2,
-            l3,
-            t1,
-            t2,
+            tversky_weight,
+            cosine_weight,
+            popularity_weight,
+            tversky_alpha,
+            tversky_beta,
             stabilized_shrink,
             bayesian_shrink,
             threshold: c.threshold,
@@ -384,7 +412,7 @@ fn rejects_each_invalid_input() {
         (
             Inputs {
                 params: Params {
-                    l2: 1.0,
+                    cosine_weight: 1.0,
                     ..Params::default()
                 },
                 ..base
@@ -399,7 +427,7 @@ fn rejects_each_invalid_input() {
                     ..Norms::default()
                 },
                 params: Params {
-                    l2: 1.0,
+                    cosine_weight: 1.0,
                     ..Params::default()
                 },
                 ..base
@@ -415,7 +443,7 @@ fn rejects_each_invalid_input() {
                     ..Norms::default()
                 },
                 params: Params {
-                    l2: 1.0,
+                    cosine_weight: 1.0,
                     ..Params::default()
                 },
                 ..base
@@ -597,7 +625,9 @@ mod driver {
     use similaripy_core::Params;
     use similaripy_core::block::BlockSize;
     use similaripy_core::prep::Csr as Owned;
-    use similaripy_core::similarity::{ColumnOrder, Options, Pop, Selector, Walk, similarity};
+    use similaripy_core::similarity::{
+        ColumnOrder, Options, Popularity, Selector, Walk, similarity,
+    };
 
     const RTOL: f64 = 1e-4;
     const EPS: f64 = f32::EPSILON as f64;
@@ -638,11 +668,11 @@ mod driver {
                 f,
                 "a1 {} l {} {} {} t {} {} shrink s {} b {} thr {}",
                 p.a1,
-                p.l1,
-                p.l2,
-                p.l3,
-                p.t1,
-                p.t2,
+                p.tversky_weight,
+                p.cosine_weight,
+                p.popularity_weight,
+                p.tversky_alpha,
+                p.tversky_beta,
                 p.stabilized_shrink,
                 p.bayesian_shrink,
                 p.threshold
@@ -683,7 +713,13 @@ mod driver {
             (pop(r), pop(n)),
         )
             .prop_map(
-                move |(kind, (l1, l2, l3, ss, bs, add), (a, c1, c2), (pw, thr), pops)| {
+                move |(
+                    kind,
+                    (tversky_weight, cosine_weight, popularity_weight, ss, bs, add),
+                    (a, e1, e2), // an exponent pair (cosine or popularity)
+                    (pw, thr),
+                    pops,
+                )| {
                     let mut p = Params::default();
                     let mut cfg = Config {
                         name: "",
@@ -699,24 +735,24 @@ mod driver {
                         0 => cfg.name = "dot_product",
                         1 => {
                             cfg.name = "cosine";
-                            (p.l2, cfg.additive) = (1.0, add);
+                            (p.cosine_weight, cfg.additive) = (1.0, add);
                         }
                         2 => {
                             cfg.name = "asymmetric_cosine";
-                            p.l2 = 1.0;
+                            p.cosine_weight = 1.0;
                             cfg.c = (a, 1.0 - a);
                         }
                         3 => {
                             cfg.name = "tversky";
-                            (p.l1, p.t1, p.t2) = (1.0, a, 1.0 - a);
+                            (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, a, 1.0 - a);
                         }
                         4 => {
                             cfg.name = "jaccard";
-                            p.l1 = 1.0;
+                            p.tversky_weight = 1.0;
                         }
                         5 => {
                             cfg.name = "dice";
-                            (p.l1, p.t1, p.t2) = (1.0, 0.5, 0.5);
+                            (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.5, 0.5);
                         }
                         6 => {
                             cfg.name = "p3alpha";
@@ -727,8 +763,8 @@ mod driver {
                         }
                         7 => {
                             cfg.name = "rp3beta";
-                            p.l3 = 1.0;
-                            cfg.p = (0.0, c2);
+                            p.popularity_weight = 1.0;
+                            cfg.p = (0.0, e2);
                             cfg.walk = Some(Walk {
                                 alpha: pw,
                                 popularity: true,
@@ -736,11 +772,16 @@ mod driver {
                         }
                         _ => {
                             cfg.name = "s_plus";
-                            (p.l1, p.l2, p.l3, p.stabilized_shrink, p.bayesian_shrink) =
-                                (l1, l2, l3, ss, bs);
+                            (
+                                p.tversky_weight,
+                                p.cosine_weight,
+                                p.popularity_weight,
+                                p.stabilized_shrink,
+                                p.bayesian_shrink,
+                            ) = (tversky_weight, cosine_weight, popularity_weight, ss, bs);
                             p.a1 = pw;
-                            cfg.c = (c1, c2);
-                            cfg.p = (c1, c2);
+                            cfg.c = (e1, e2);
+                            cfg.p = (e1, e2);
                             cfg.additive = add;
                             cfg.pop = pops;
                         }
@@ -818,11 +859,11 @@ mod driver {
         }
     }
 
-    fn pop_of(p: &PopSpec) -> Pop<'_> {
+    fn pop_of(p: &PopSpec) -> Popularity<'_> {
         match p {
-            PopSpec::None => Pop::None,
-            PopSpec::Sum => Pop::Sum,
-            PopSpec::Weights(w) => Pop::Weights(w),
+            PopSpec::None => Popularity::None,
+            PopSpec::Sum => Popularity::Sum,
+            PopSpec::Weights(w) => Popularity::Weights(w),
         }
     }
 
@@ -842,7 +883,7 @@ mod driver {
     }
 
     /// The pipeline in f64 on dense matrices: values after binary + walk, and
-    /// the x / y terms [tversky, cosine, depop].
+    /// the x / y terms [tversky, cosine, popularity].
     type Dense = Vec<Vec<f64>>;
 
     fn prepare(c: &Case) -> (Dense, Dense, [Vec<f64>; 3], [Vec<f64>; 3]) {
@@ -883,8 +924,10 @@ mod driver {
                 }
             }
         }
-        let (c1, c2) = (f64::from(c.cfg.c.0), f64::from(c.cfg.c.1));
-        let (p1, p2) = (f64::from(c.cfg.p.0), f64::from(c.cfg.p.1));
+        let (cosine_row_exponent, cosine_neighbor_exponent) =
+            (f64::from(c.cfg.c.0), f64::from(c.cfg.c.1));
+        let (popularity_row_exponent, popularity_neighbor_exponent) =
+            (f64::from(c.cfg.p.0), f64::from(c.cfg.p.1));
         let add = f64::from(c.cfg.additive);
         let xsq: Vec<f64> = a
             .iter()
@@ -893,32 +936,39 @@ mod driver {
         let ysq: Vec<f64> = (0..n)
             .map(|j| (0..m).map(|u| b[u][j] * b[u][j]).sum())
             .collect();
-        let depop = |p: &PopSpec, sums: Vec<f64>, e: f64| -> Vec<f64> {
+        let popularity = |p: &PopSpec, sums: Vec<f64>, e: f64| -> Vec<f64> {
             match p {
                 PopSpec::None => vec![1.0; sums.len()],
                 PopSpec::Sum => sums.iter().map(|s| s.powf(e)).collect(),
                 PopSpec::Weights(w) => w.iter().map(|&w| f64::from(w).powf(e)).collect(),
             }
         };
-        let xd = depop(
+        let xd = popularity(
             &c.cfg.pop.0,
             a.iter()
                 .map(|row| row.iter().map(|x| x.abs()).sum())
                 .collect(),
-            p1,
+            popularity_row_exponent,
         );
         let yd = match walk_pop {
-            Some(s) => s.iter().map(|s| s.powf(p2)).collect(),
-            None => depop(&c.cfg.pop.1, col_abs(&b), p2),
+            Some(s) => s
+                .iter()
+                .map(|s| s.powf(popularity_neighbor_exponent))
+                .collect(),
+            None => popularity(&c.cfg.pop.1, col_abs(&b), popularity_neighbor_exponent),
         };
         let x = [
             xsq.clone(),
-            xsq.iter().map(|s| (s + add).powf(c1)).collect(),
+            xsq.iter()
+                .map(|s| (s + add).powf(cosine_row_exponent))
+                .collect(),
             xd,
         ];
         let y = [
             ysq.clone(),
-            ysq.iter().map(|s| (s + add).powf(c2)).collect(),
+            ysq.iter()
+                .map(|s| (s + add).powf(cosine_neighbor_exponent))
+                .collect(),
             yd,
         ];
         (a, b, x, y)
@@ -938,22 +988,32 @@ mod driver {
         if xy.abs() <= tol_xy {
             return None;
         }
-        let [a1, l1, l2, l3, t1, t2, ss, bs] = [
+        let [
+            a1,
+            tversky_weight,
+            cosine_weight,
+            popularity_weight,
+            tversky_alpha,
+            tversky_beta,
+            ss,
+            bs,
+        ] = [
             p.a1,
-            p.l1,
-            p.l2,
-            p.l3,
-            p.t1,
-            p.t2,
+            p.tversky_weight,
+            p.cosine_weight,
+            p.popularity_weight,
+            p.tversky_alpha,
+            p.tversky_beta,
             p.stabilized_shrink,
             p.bayesian_shrink,
         ]
         .map(f64::from);
         let pw = xy.powf(a1);
-        let tv = l1 * (t1 * (x[0] - xy) + t2 * (y[0] - xy) + xy);
-        let (cs, dp) = (l2 * x[1] * y[1], l3 * x[2] * y[2]);
+        let tv = tversky_weight * (tversky_alpha * (x[0] - xy) + tversky_beta * (y[0] - xy) + xy);
+        let (cs, dp) = (cosine_weight * x[1] * y[1], popularity_weight * x[2] * y[2]);
         let den = tv + cs + dp + ss;
-        let has_den = l1 != 0.0 || l2 != 0.0 || l3 != 0.0 || ss != 0.0;
+        let has_den =
+            tversky_weight != 0.0 || cosine_weight != 0.0 || popularity_weight != 0.0 || ss != 0.0;
         let mut v = if !has_den {
             pw
         } else if den != 0.0 {
@@ -964,7 +1024,8 @@ mod driver {
         if bs != 0.0 {
             v *= pw / (pw + bs);
         }
-        let terms = l1 * (t1 * (x[0] + xy.abs()) + t2 * (y[0] + xy.abs()) + xy.abs())
+        let terms = tversky_weight
+            * (tversky_alpha * (x[0] + xy.abs()) + tversky_beta * (y[0] + xy.abs()) + xy.abs())
             + cs.abs()
             + dp.abs()
             + ss;
@@ -983,13 +1044,13 @@ mod driver {
         let opts = Options {
             k: c.k,
             params: p,
-            c1: c.cfg.c.0,
-            c2: c.cfg.c.1,
-            p1: c.cfg.p.0,
-            p2: c.cfg.p.1,
+            cosine_row_exponent: c.cfg.c.0,
+            cosine_neighbor_exponent: c.cfg.c.1,
+            popularity_row_exponent: c.cfg.p.0,
+            popularity_neighbor_exponent: c.cfg.p.1,
             additive_shrink: c.cfg.additive,
-            pop1: pop_of(&c.cfg.pop.0),
-            pop2: pop_of(&c.cfg.pop.1),
+            popularity_row: pop_of(&c.cfg.pop.0),
+            popularity_neighbor: pop_of(&c.cfg.pop.1),
             binary: c.binary,
             walk: c.cfg.walk,
             target_rows: c.targets.as_deref(),
@@ -1179,9 +1240,9 @@ mod driver {
                 popularity: false,
             }),
             params: Params {
-                l1: 1.0,
-                t1: 0.0,
-                t2: 2.0,
+                tversky_weight: 1.0,
+                tversky_alpha: 0.0,
+                tversky_beta: 2.0,
                 ..Params::default()
             },
             ..Options::default()
@@ -1225,11 +1286,11 @@ mod driver {
 
 proptest! {
     #![proptest_config(proptest_cases(500))]
-    // Depop-only weights (rp3beta) through the cosine slots (the driver's
-    // `depop_as_cosine`: COSINE mode instead of FULL) give the same bits, with
+    // Popularity-only weights (rp3beta) through the cosine slots (the driver's
+    // `popularity_as_cosine`: COSINE mode instead of FULL) give the same bits, with
     // a shrink, a power and zero weights (empty rows / columns), blocked or not.
     #[test]
-    fn depop_in_cosine_slots_same_bits(
+    fn popularity_in_cosine_slots_same_bits(
         (m1, m2, x, y, block) in (1usize..6, 1usize..8, 2usize..30).prop_flat_map(|(r, m, n)| {
             let w = |len| prop::collection::vec(prop_oneof![Just(0.0f32), 0.01f32..4.0], len);
             (dense(r, m), dense(m, n), w(r), w(n), 0..n)
@@ -1243,12 +1304,12 @@ proptest! {
         let (a, b) = (to_csr(&m1), to_csr(&m2));
         let (m, n) = (m2.len(), y.len());
         let targets: Vec<i32> = (0..m1.len() as i32).collect();
-        let run = |depop: bool| {
+        let run = |popularity: bool| {
             let p = Params { a1, stabilized_shrink: stabilized, bayesian_shrink: bayesian, ..Params::default() };
-            let (params, norms) = if depop {
-                (Params { l3: l, ..p }, Norms { x_depop: Some(&x), y_depop: Some(&y), ..Norms::default() })
+            let (params, norms) = if popularity {
+                (Params { popularity_weight: l, ..p }, Norms { x_popularity: Some(&x), y_popularity: Some(&y), ..Norms::default() })
             } else {
-                (Params { l2: l, ..p }, Norms { x_cosine: Some(&x), y_cosine: Some(&y), ..Norms::default() })
+                (Params { cosine_weight: l, ..p }, Norms { x_cosine: Some(&x), y_cosine: Some(&y), ..Norms::default() })
             };
             let inp = Inputs {
                 m1: CsrView::new("m1", &a.indptr, &a.indices, &a.data, m).unwrap(),

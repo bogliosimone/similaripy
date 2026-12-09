@@ -79,11 +79,11 @@ class Params(NamedTuple):
     attribute by `_core.similarity`."""
 
     a1: float
-    l1: float
-    l2: float
-    l3: float
-    t1: float
-    t2: float
+    tversky_weight: float
+    cosine_weight: float
+    popularity_weight: float
+    tversky_alpha: float
+    tversky_beta: float
     stabilized_shrink: float
     bayesian_shrink: float
     threshold: float
@@ -92,8 +92,8 @@ class Params(NamedTuple):
 def _check_args(
     matrix1: SparseInput,
     matrix2: SparseInput,
-    weight_depop_matrix1: str | np.ndarray,
-    weight_depop_matrix2: str | np.ndarray,
+    popularity_row: str | np.ndarray,
+    popularity_neighbor: str | np.ndarray,
     k: int,
     filter_cols: list | np.ndarray | SparseInput | None,
     target_cols: list | np.ndarray | SparseInput | None,
@@ -106,7 +106,7 @@ def _check_args(
     """
     Check the `s_plus` arguments that don't need the values, before the copy
     (fail fast): types, shapes and scalars. The rules on the values (id
-    ranges, depop weights, finite data, signed input, tversky) are the core's.
+    ranges, popularity, finite data, signed input, tversky) are the core's.
 
     `weights`: name -> value of every scalar that must be finite and >= 0.
 
@@ -130,8 +130,8 @@ def _check_args(
     if not _is_int(k) or k < 1:
         raise ValueError(f"k must be an integer >= 1, got {k!r}")
 
-    _check_depop("popularity_row", weight_depop_matrix1, matrix1.shape[0])
-    _check_depop("popularity_neighbor", weight_depop_matrix2, matrix2.shape[1])
+    _check_popularity("popularity_row", popularity_row, matrix1.shape[0])
+    _check_popularity("popularity_neighbor", popularity_neighbor, matrix2.shape[1])
 
     # Column selectors: a list/array is one set of column ids for every row, a
     # sparse matrix one row of columns per output row (the core's `Csr` has no
@@ -159,7 +159,7 @@ def _check_args(
         raise ValueError(f"format_output must be 'coo' or 'csr', got '{format_output}'")
 
     # Every weight >= 0: the norms (sums of x^2), popularities (sums of |x|) and
-    # cosine and depop terms are then >= 0 on any finite input, and tversky's
+    # cosine and popularity terms are then >= 0 on any finite input, and tversky's
     # denominator is kept > 0 by its rule in the core (with the rules for
     # signed input). Negative weights would flip signs or make NaN (a negative
     # base to a fractional power); alpha <= 0 would flatten or invert the ranking.
@@ -195,7 +195,7 @@ def _ids(name: str, ids) -> np.ndarray:
     return np.ascontiguousarray(ids.ravel(), dtype=np.int64)
 
 
-def _check_depop(name: str, weights, n: int) -> None:
+def _check_popularity(name: str, weights, n: int) -> None:
     """'none', 'sum' or n weights (the core checks the values: finite, >= 0,
     > 0 where used)."""
     if isinstance(weights, str):
@@ -271,18 +271,18 @@ def _selector(name: str, cols) -> np.ndarray | Sparse | None:
 def s_plus(
     matrix1: SparseInput,
     matrix2: SparseInput | None = None,
-    weight_depop_matrix1: str | np.ndarray = "none",
-    weight_depop_matrix2: str | np.ndarray = "none",
-    p1: float = 0,
-    p2: float = 0,
+    popularity_row: str | np.ndarray = "none",
+    popularity_neighbor: str | np.ndarray = "none",
+    popularity_row_exponent: float = 0,
+    popularity_neighbor_exponent: float = 0,
     a1: float = 1,
-    l1: float = 0,
-    l2: float = 0,
-    l3: float = 0,
-    t1: float = 1,
-    t2: float = 1,
-    c1: float = 0.5,
-    c2: float = 0.5,
+    tversky_weight: float = 0,
+    cosine_weight: float = 0,
+    popularity_weight: float = 0,
+    tversky_alpha: float = 1,
+    tversky_beta: float = 1,
+    cosine_row_exponent: float = 0.5,
+    cosine_neighbor_exponent: float = 0.5,
     k: int = 100,
     stabilized_shrink: float = 0,
     bayesian_shrink: float = 0,
@@ -301,7 +301,7 @@ def s_plus(
     """
     Compute top-K similarity between rows of two sparse matrices using the S_Plus algorithm.
 
-    The S_Plus algorithm combines multiple similarity metrics (Tversky, Cosine, Depopularization)
+    The S_Plus algorithm combines multiple similarity metrics (Tversky, Cosine, Popularity)
     with configurable weights and supports various normalization strategies.
 
     Args:
@@ -309,19 +309,19 @@ def s_plus(
             in float32, negative values allowed (signed input: negative and 0.0
             scores are never results; docs/guide.md, "Signed Input").
         matrix2: Optional second matrix. If None, uses matrix1.T (self-similarity).
-        weight_depop_matrix1: Depopularization weights for matrix1: 'none', 'sum', or custom array.
-        weight_depop_matrix2: Depopularization weights for matrix2: 'none', 'sum', or custom array.
-        p1: Power for depopularization weights on matrix1.
-        p2: Power for depopularization weights on matrix2.
+        popularity_row: Popularity for matrix1: 'none', 'sum', or custom array.
+        popularity_neighbor: Popularity for matrix2: 'none', 'sum', or custom array.
+        popularity_row_exponent: Power for popularity on matrix1.
+        popularity_neighbor_exponent: Power for popularity on matrix2.
         a1: Power applied to dot product values (with or without normalization); must be > 0,
             and 1 on signed input.
-        l1: Weight for Tversky similarity term.
-        l2: Weight for Cosine similarity term.
-        l3: Weight for Depopularization term.
-        t1: Tversky parameter for matrix1.
-        t2: Tversky parameter for matrix2.
-        c1: Cosine power exponent for matrix1.
-        c2: Cosine power exponent for matrix2.
+        tversky_weight: Weight for Tversky similarity term.
+        cosine_weight: Weight for Cosine similarity term.
+        popularity_weight: Weight for Popularity term.
+        tversky_alpha: Tversky parameter for matrix1.
+        tversky_beta: Tversky parameter for matrix2.
+        cosine_row_exponent: Cosine power exponent for matrix1.
+        cosine_neighbor_exponent: Cosine power exponent for matrix2.
         k: Number of top similar items to keep per row.
         stabilized_shrink: Stabilized shrinkage parameter.
         bayesian_shrink: Bayesian shrinkage parameter; 0 on signed input.
@@ -344,7 +344,7 @@ def s_plus(
             int > 0 = explicit size in number of float32 entries.
         walk: Private (p3alpha, rp3beta): (alpha, popularity). Both inputs'
             rows l1-normalized (after `binary`), then raised to alpha keeping
-            signs; `popularity` replaces m2's depop weights by its column
+            signs; `popularity` replaces m2's popularity by its column
             sums of |x| before the walk.
 
     Returns:
@@ -356,7 +356,7 @@ def s_plus(
         ValueError: invalid shapes or parameters (see `_check_args`),
             a block_size other than 'auto', None or an int > 0, input values
             not finite in float32, a1 != 1 or bayesian_shrink on signed input
-            (values < 0, not binary), or l1 != 0 with t1, t2 whose tversky
+            (values < 0, not binary), or tversky_weight != 0 with tversky_alpha, tversky_beta whose tversky
             term can be <= 0 on weighted input, values out of float32 range
             for a score computed from pre-scaled inputs (the core's
             `similarity` rules), ids out of range.
@@ -367,22 +367,22 @@ def s_plus(
     _check_args(
         matrix1=matrix1,
         matrix2=matrix2,
-        weight_depop_matrix1=weight_depop_matrix1,
-        weight_depop_matrix2=weight_depop_matrix2,
+        popularity_row=popularity_row,
+        popularity_neighbor=popularity_neighbor,
         k=k,
         filter_cols=filter_cols,
         target_cols=target_cols,
         format_output=format_output,
         weights={
-            "tversky_weight": l1,
-            "cosine_weight": l2,
-            "popularity_weight": l3,
-            "tversky_alpha (tversky alpha)": t1,
-            "tversky_beta (tversky beta)": t2,
-            "cosine_row_exponent": c1,
-            "cosine_neighbor_exponent": c2,
-            "popularity_row_exponent": p1,
-            "popularity_neighbor_exponent (rp3beta beta)": p2,
+            "tversky_weight": tversky_weight,
+            "cosine_weight": cosine_weight,
+            "popularity_weight": popularity_weight,
+            "tversky_alpha (tversky alpha)": tversky_alpha,
+            "tversky_beta (tversky beta)": tversky_beta,
+            "cosine_row_exponent": cosine_row_exponent,
+            "cosine_neighbor_exponent": cosine_neighbor_exponent,
+            "popularity_row_exponent": popularity_row_exponent,
+            "popularity_neighbor_exponent (rp3beta beta)": popularity_neighbor_exponent,
             "threshold": threshold,
             "stabilized_shrink": stabilized_shrink,
             "bayesian_shrink": bayesian_shrink,
@@ -402,14 +402,24 @@ def s_plus(
             m1=_sparse(matrix1),
             m2=_sparse(matrix2),
             k=k,
-            params=Params(a1, l1, l2, l3, t1, t2, stabilized_shrink, bayesian_shrink, threshold),
-            c1=c1,
-            c2=c2,
-            p1=p1,
-            p2=p2,
+            params=Params(
+                a1,
+                tversky_weight,
+                cosine_weight,
+                popularity_weight,
+                tversky_alpha,
+                tversky_beta,
+                stabilized_shrink,
+                bayesian_shrink,
+                threshold,
+            ),
+            cosine_row_exponent=cosine_row_exponent,
+            cosine_neighbor_exponent=cosine_neighbor_exponent,
+            popularity_row_exponent=popularity_row_exponent,
+            popularity_neighbor_exponent=popularity_neighbor_exponent,
             additive_shrink=additive_shrink,
-            pop1=_pop(weight_depop_matrix1),
-            pop2=_pop(weight_depop_matrix2),
+            popularity_row=_pop(popularity_row),
+            popularity_neighbor=_pop(popularity_neighbor),
             binary=binary,
             walk=walk,
             target_rows=target_rows,

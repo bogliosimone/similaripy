@@ -9,17 +9,17 @@ use crate::Error;
 use crate::kernel::Params;
 use crate::prep::{Csr, LEAF_NNZ, par_leaves_one};
 
-/// One cosine term (or depop, after `depop_as_cosine`; an additive shrink sits
+/// One cosine term (or popularity, after `popularity_as_cosine`; an additive shrink sits
 /// inside the norms), no power, no other term or shrink.
 pub(crate) fn product_form(p: &Params) -> bool {
     p.a1 == 1.0
-        && p.l1 == 0.0
-        && (p.l2 != 0.0) != (p.l3 != 0.0)
+        && p.tversky_weight == 0.0
+        && (p.cosine_weight != 0.0) != (p.popularity_weight != 0.0)
         && p.stabilized_shrink == 0.0
         && p.bayesian_shrink == 0.0
 }
 
-/// Scales m1 rows by 1 / (l2 X) and m2 columns by 1 / Y in place (the cosine
+/// Scales m1 rows by 1 / (cosine_weight X) and m2 columns by 1 / Y in place (the cosine
 /// slots); 0 where a norm is 0 (an empty row / column: the kernel scores 0
 /// there too). A scaled value may underflow to 0.0: scored 0, never a result.
 ///
@@ -30,7 +30,7 @@ pub(crate) fn product_form(p: &Params) -> bool {
 pub(crate) fn prescale(
     m1: &mut Csr<f32>,
     m2: &mut Csr<f32>,
-    l2: f32,
+    cosine_weight: f32,
     n: &Owned,
 ) -> Result<(), Error> {
     let (x, y) = (
@@ -38,7 +38,7 @@ pub(crate) fn prescale(
         n.y_cosine.as_deref().unwrap(),
     );
     let inv = |d: f32| if d != 0.0 { 1.0 / d } else { 0.0 };
-    let sx: Vec<f32> = x.iter().map(|&x| inv(l2 * x)).collect();
+    let sx: Vec<f32> = x.iter().map(|&x| inv(cosine_weight * x)).collect();
     let sy: Vec<f32> = y.iter().map(|&y| inv(y)).collect();
     let fine = |s: f32| s.is_finite() && s != 0.0;
     let mut ok = true;
@@ -97,14 +97,14 @@ mod tests {
             f(&mut p);
             product_form(&p)
         };
-        assert!(p(|p| p.l2 = 1.0));
-        assert!(p(|p| p.l3 = 1.0));
+        assert!(p(|p| p.cosine_weight = 1.0));
+        assert!(p(|p| p.popularity_weight = 1.0));
         assert!(!p(|_| ()), "no term: plain dot already");
-        assert!(!p(|p| (p.l2, p.l3) = (1.0, 1.0)));
-        assert!(!p(|p| (p.l2, p.a1) = (1.0, 0.5)));
-        assert!(!p(|p| (p.l2, p.l1) = (1.0, 1.0)));
-        assert!(!p(|p| (p.l2, p.stabilized_shrink) = (1.0, 1.0)));
-        assert!(!p(|p| (p.l2, p.bayesian_shrink) = (1.0, 1.0)));
+        assert!(!p(|p| (p.cosine_weight, p.popularity_weight) = (1.0, 1.0)));
+        assert!(!p(|p| (p.cosine_weight, p.a1) = (1.0, 0.5)));
+        assert!(!p(|p| (p.cosine_weight, p.tversky_weight) = (1.0, 1.0)));
+        assert!(!p(|p| (p.cosine_weight, p.stabilized_shrink) = (1.0, 1.0)));
+        assert!(!p(|p| (p.cosine_weight, p.bayesian_shrink) = (1.0, 1.0)));
     }
 
     #[test]
