@@ -51,7 +51,7 @@ def test_similarity_report(run):
     assert rep["schema_version"] == 1
     assert rep["dataset"]["key"] == "synthetic-10k"
     assert rep["build"]["has_phase_timer"]
-    base = {"k": 100, "num_threads": 0, "format_output": "csr", "verbose": False}
+    base = {"k": 100, "num_threads": 0, "format": "csr", "show_progress": False}
     assert rep["cases"]["cosine"]["params"] == base
     assert rep["cases"]["rp3beta_bayesian"]["params"] == {
         **base,
@@ -107,7 +107,7 @@ def test_similarity_rss(run):
 def test_recommend(run):
     rep = run("recommend", "--model-k", "20", "--k", "10")
     assert set(rep["cases"]) == {"recommend", "recommend_filter_seen"}
-    assert rep["cases"]["recommend_filter_seen"]["params"]["filter_cols"].startswith("<csr_array")
+    assert rep["cases"]["recommend_filter_seen"]["params"]["exclude_neighbors"].startswith("<csr_array")
     assert rep["info"]["s_nnz"] > 0
 
 

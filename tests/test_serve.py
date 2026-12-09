@@ -224,7 +224,7 @@ def test_batch_from_a_user_item_matrix():
     histories = np.split(item_ids[URM.indices], URM.indptr[1:-1])
     weights = np.split(URM.data, URM.indptr[1:-1])
     ids, scores = rec.recommend_batch(histories, weights=weights, k=5)
-    D = sim.dot_product(URM, S, k=5, filter_cols=URM)
+    D = sim.dot_product(URM, S, k=5, exclude_neighbors=URM)
     for u in range(40):
         row = D[[u]]
         assert set(ids[u]) == set(item_ids[row.indices])

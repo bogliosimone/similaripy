@@ -20,12 +20,12 @@ def _matrix():
 
 def _calls(m):
     return {
-        "dot_product": lambda: sim.dot_product(m, k=50, verbose=False, num_threads=2),
-        "cosine": lambda: sim.cosine(m, k=50, verbose=False, num_threads=2),
+        "dot_product": lambda: sim.dot_product(m, k=50, show_progress=False, num_threads=2),
+        "cosine": lambda: sim.cosine(m, k=50, show_progress=False, num_threads=2),
         # default threads: the rayon global pool, shared by all callers
-        "cosine_all_threads": lambda: sim.cosine(m, k=50, verbose=False),
-        "rp3beta": lambda: sim.rp3beta(m, k=50, verbose=False, num_threads=2),
-        "s_plus": lambda: sim.s_plus(m, k=50, verbose=False, num_threads=2),
+        "cosine_all_threads": lambda: sim.cosine(m, k=50, show_progress=False),
+        "rp3beta": lambda: sim.rp3beta(m, k=50, show_progress=False, num_threads=2),
+        "s_plus": lambda: sim.s_plus(m, k=50, show_progress=False, num_threads=2),
         "bm25": lambda: sim.normalization.bm25(m),
         "normalize": lambda: sim.normalization.normalize(m),
         # serving: one shared model, batch on 2 threads and on the global pool
@@ -35,7 +35,7 @@ def _calls(m):
     }
 
 
-_REC = SparseKNN(sim.cosine(_matrix().T, k=50, verbose=False))
+_REC = SparseKNN(sim.cosine(_matrix().T, k=50, show_progress=False))
 
 
 def _histories(m):
@@ -74,7 +74,7 @@ def test_concurrent_calls_match_serial():
 def test_view_writers_and_readers_at_once():
     # rule 5: concurrent changes to one view lose none (compare-and-swap);
     # readers meanwhile see versions that only grow
-    rec = SparseKNN(sim.cosine(_matrix().T, k=50, verbose=False))
+    rec = SparseKNN(sim.cosine(_matrix().T, k=50, show_progress=False))
     known = rec.set_view("all", range(500), kind="include")["known"]  # items the model has
     rec.set_view("v", [], kind="include")
     hist = _histories(_matrix())[:50]
@@ -104,7 +104,7 @@ def test_view_writers_and_readers_at_once():
 def test_a_batch_uses_one_picture_of_the_views():
     # rule 5: a writer flips view "v" between two states; every batch answers
     # all its users from one of them, never a mix
-    rec = SparseKNN(sim.cosine(_matrix().T, k=50, verbose=False))
+    rec = SparseKNN(sim.cosine(_matrix().T, k=50, show_progress=False))
     hist = _histories(_matrix())[:200]
     states = [range(0, 500, 2), range(1, 500, 2)]
     want = []
@@ -152,7 +152,9 @@ def test_similarity_identical_across_threads_and_blocking(name):
     # Same version, same machine: the result never depends on thread count or blocking
     m = _non_canonical_coo()
     f = getattr(sim, name)
-    runs = [_bits(f(m, k=50, verbose=False, num_threads=n, block_size=bs)) for n in (1, 4, 0) for bs in (None, 64)]
+    runs = [
+        _bits(f(m, k=50, show_progress=False, num_threads=n, block_size=bs)) for n in (1, 4, 0) for bs in (None, 64)
+    ]
     assert all(r == runs[0] for r in runs[1:])
 
 

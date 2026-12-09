@@ -24,15 +24,15 @@ def _prep_cases(draw):
             max_size=80,
         )
     )
-    filter_cols = draw(st.none() | st.lists(st.integers(0, n_rows - 1), max_size=5))
-    target_rows = draw(st.none() | st.lists(st.integers(0, n_rows - 1), min_size=1, max_size=5))
+    exclude_neighbors = draw(st.none() | st.lists(st.integers(0, n_rows - 1), max_size=5))
+    rows = draw(st.none() | st.lists(st.integers(0, n_rows - 1), min_size=1, max_size=5))
     return (
         name,
         kw,
         (n_rows, n_cols),
         entries,
-        filter_cols,
-        target_rows,
+        exclude_neighbors,
+        rows,
         draw(st.sampled_from(["coo", "csr"])),
         draw(st.integers(1, 25)),
     )
@@ -44,7 +44,7 @@ def test_random_raw_input_matches_dense_reference(case):
     # The bug class v1 found in 0.7.0's prep: input as given (duplicates summed, explicit
     # zeros and cancelled pairs dropped, rows unsorted), selectors, against the dense float64
     # reference on the summed matrix. Small integers: exact float32 dot products.
-    name, kw, shape, entries, filter_cols, target_rows, fmt, k = case
+    name, kw, shape, entries, exclude_neighbors, rows, fmt, k = case
     r, c, v = (np.array(x, dtype=np.int64) for x in zip(*entries)) if entries else (np.zeros(0, np.int64),) * 3
     m = sp.coo_array((v.astype(np.float32), (r, c)), shape=shape)
     if fmt == "csr":  # raw CSR: rows grouped, columns unsorted, duplicates and zeros kept
@@ -53,9 +53,9 @@ def test_random_raw_input_matches_dense_reference(case):
             (v[order].astype(np.float32), c[order], np.searchsorted(r[order], np.arange(shape[0] + 1))), shape=shape
         )
     scores = _dense_scores(m, name, kw)
-    if filter_cols:
-        scores[:, filter_cols] = 0
-    if target_rows is not None:
-        scores[np.setdiff1d(np.arange(shape[0]), target_rows)] = 0
-    out = getattr(sim, name)(m, k=k, filter_cols=filter_cols, target_rows=target_rows, **kw)
+    if exclude_neighbors:
+        scores[:, exclude_neighbors] = 0
+    if rows is not None:
+        scores[np.setdiff1d(np.arange(shape[0]), rows)] = 0
+    out = getattr(sim, name)(m, k=k, exclude_neighbors=exclude_neighbors, rows=rows, **kw)
     _check_scores(_drop_cancellation_noise(out, scores), scores, k)

@@ -27,9 +27,9 @@ packages, country, package = {"basic": item_ids[::2]}, "it", "basic"
 out_of_stock, ignored_impressions = item_ids[50:55], item_ids[60:62]
 item_7, item_9, item_id = item_ids[7], item_ids[9], item_ids[0]
 also_seen, popular_ids = item_ids[20:25], item_ids
-S_cosine, S_rp3beta = sim.cosine(URM.T, k=20, verbose=False), sim.rp3beta(URM.T, k=20, verbose=False)
+S_cosine, S_rp3beta = sim.cosine(URM.T, k=20, show_progress=False), sim.rp3beta(URM.T, k=20, show_progress=False)
 categories = {"shoes": item_ids[:40], "bags": item_ids[40:]}
-SparseKNN(sim.cosine(URM.T, k=20, verbose=False).T, ids=item_ids).save_model("models/v4")
+SparseKNN(sim.cosine(URM.T, k=20, show_progress=False).T, ids=item_ids).save_model("models/v4")
 def read_blocked_ids():
     return np.r_[item_ids[:3], 99999]  # an id the model does not know yet
 """,

@@ -18,7 +18,7 @@ code or documentation (see [Sources](#sources)).
 | Similarities | 9: dot product, cosine, asymmetric cosine, Tversky, Jaccard, Dice, P3α, RP3β, S-Plus | sparse product only (cosine: L2-normalize the rows first) | sparse product only (cosine: L2-normalize the rows first) | dot product, cosine, TF-IDF, BM25 | cosine (as a distance) | cosine (explicit: mean-centred; implicit: binary) |
 | Shrink | stabilized, bayesian, additive | no | no | no | no | no |
 | Weighting | BM25, BM25+, TF-IDF, l1 / l2 / max, binarize, time and rank decay | no | no | BM25, TF-IDF, l2 | separate (`normalize`, `TfidfTransformer`) | built in: mean-centring, l2 |
-| Row / column selectors | `target_rows`, `target_cols`, `filter_cols` | no | no | at recommend time | query rows only | at scoring time |
+| Row / column selectors | `rows`, `include_neighbors`, `exclude_neighbors` | no | no | at recommend time | query rows only | at scoring time |
 | Negative values | yes ([rules](signed-input.md)) | dropped when `top_n` is shorter than the row ✓ | kept ✓ | kept ✓ | kept ✓ | implicit: binarized, signs lost ✓; explicit: negative similarities dropped |
 | Threshold | `threshold` | `threshold` | `threshold` | no | `radius_neighbors` only | `min_sim` (default 1e-6) |
 | Output | `csr_array` or `coo_array`, float32 ✓ | `csr_matrix`, input dtype ✓ | `csr_matrix`, input dtype ✓ | `csr_matrix`, float64 ✓ | dense arrays of distances and indices, always k per row ✓ | `SparseRowArray` (pyarrow), float32 ✓ |

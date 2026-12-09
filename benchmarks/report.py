@@ -145,7 +145,7 @@ def build_report(workload, config, dataset, cases, results, pre, info=None):
 
 def _plain(params):
     """params as they'll be written: a matrix param becomes its description, so the report holds no data
-    (recommend's filter_cols=URM would keep the URM alive through the --rss children)."""
+    (recommend's exclude_neighbors=URM would keep the URM alive through the --rss children)."""
     return json.loads(json.dumps(params, default=_describe))
 
 

@@ -141,7 +141,7 @@ def test_similarity_matches_dense_reference(name, kw, shrink_type, k, block_size
     if shrink_type is not None:
         kw = {**kw, "shrink": 2.0, "shrink_type": shrink_type}
     m = random_csr(400, 300, density=0.03)
-    out = getattr(sim, name)(m, k=k, block_size=block_size, verbose=False, **kw)
+    out = getattr(sim, name)(m, k=k, block_size=block_size, show_progress=False, **kw)
     _check_scores(out, _dense_scores(m, name, kw), k)
 
 
@@ -154,31 +154,31 @@ def _selector_case():
     return m, ids, _dense_scores(m, "cosine", {})
 
 
-def test_target_rows():
+def test_rows():
     m, rows, scores = _selector_case()
-    out = sim.cosine(m, k=10, target_rows=rows.tolist(), verbose=False).tocsr()
+    out = sim.cosine(m, k=10, rows=rows.tolist(), show_progress=False).tocsr()
     others = np.setdiff1d(np.arange(400), rows)
     assert np.diff(out.indptr)[others].sum() == 0
     _check_scores(out[np.sort(rows)], scores[np.sort(rows)], 10)
 
 
-@pytest.mark.parametrize("selector", ["filter_cols", "target_cols"])
+@pytest.mark.parametrize("selector", ["exclude_neighbors", "include_neighbors"])
 def test_column_selector_array(selector):
     m, cols, scores = _selector_case()
     keep = np.zeros(400, dtype=bool)
     keep[cols] = True
-    if selector == "filter_cols":
+    if selector == "exclude_neighbors":
         keep = ~keep
-    out = sim.cosine(m, k=10, verbose=False, **{selector: cols.tolist()})
+    out = sim.cosine(m, k=10, show_progress=False, **{selector: cols.tolist()})
     _check_scores(out, np.where(keep[None, :], scores, 0.0), 10)
 
 
-def test_filter_cols_matrix():
+def test_exclude_neighbors_matrix():
     # Real-world case: recommendations (URM @ item similarity) without the items each user has seen
     rng = np.random.default_rng(42)
     urm = sp.random_array((100, 200), density=0.05, format="csr", dtype=np.float32, random_state=rng)
     item_similarity = sp.random_array((200, 200), density=1, format="csr", dtype=np.float32, random_state=rng)
-    out = sim.dot_product(urm, item_similarity, k=50, filter_cols=urm, verbose=False)
+    out = sim.dot_product(urm, item_similarity, k=50, exclude_neighbors=urm, show_progress=False)
     scores = urm.toarray().astype(np.float64) @ item_similarity.toarray().astype(np.float64)
     scores[urm.toarray() != 0] = 0.0
     _check_scores(out, scores, 50)
@@ -188,7 +188,9 @@ def test_s_plus_alpha_without_normalization():
     # Regression: alpha was ignored when no normalization term was active
     m = random_csr(80, 30, density=0.1).tocsr()
     xy = (m @ m.T).toarray()
-    out = sim.s_plus(m, tversky_weight=0, cosine_weight=0, popularity_weight=0, alpha=2, k=m.shape[0], verbose=False)
+    out = sim.s_plus(
+        m, tversky_weight=0, cosine_weight=0, popularity_weight=0, alpha=2, k=m.shape[0], show_progress=False
+    )
     np.testing.assert_allclose(out.toarray(), xy**2, rtol=1e-5)
 
 
@@ -199,9 +201,9 @@ def test_binary_keeps_random_walk_normalization(name):
 
     m = random_csr(80, 30, density=0.1).tocsr()
     f = getattr(sim, name)
-    out = f(m, k=10, binary=True, verbose=False)
-    np.testing.assert_allclose(out.toarray(), f(binarize(m), k=10, verbose=False).toarray(), rtol=1e-6)
-    assert not np.allclose(out.toarray(), sim.dot_product(m, k=10, binary=True, verbose=False).toarray())
+    out = f(m, k=10, binary=True, show_progress=False)
+    np.testing.assert_allclose(out.toarray(), f(binarize(m), k=10, show_progress=False).toarray(), rtol=1e-6)
+    assert not np.allclose(out.toarray(), sim.dot_product(m, k=10, binary=True, show_progress=False).toarray())
 
 
 # ---- Signed input: only positive scores >= threshold are results ----
@@ -262,7 +264,7 @@ def test_signed_input_matches_dense_reference(name, kw, block_size, k, threshold
     scores = _dense_scores(m, name, kw)
     A = m.toarray()
     assert (scores < 0).any() and ((np.abs(A) @ np.abs(A).T > 0) & (A @ A.T == 0)).any()  # cancelled pairs
-    out = getattr(sim, name)(m, k=k, threshold=threshold, block_size=block_size, verbose=False, **kw)
+    out = getattr(sim, name)(m, k=k, threshold=threshold, block_size=block_size, show_progress=False, **kw)
     if name in ("cosine", "asymmetric_cosine") and (not kw.get("shrink") or kw.get("shrink_type") == "additive"):
         out = _drop_cancellation_noise(out, scores)  # product form only (core `scale::product_form`)
     _check_scores(out, scores, k, threshold)
@@ -271,7 +273,7 @@ def test_signed_input_matches_dense_reference(name, kw, block_size, k, threshold
 @pytest.mark.parametrize("name, kw", _SIGNED_CASES)
 def test_signed_float_input_matches_dense_reference(name, kw):
     m = _signed_matrix(seed=1, integer=False)
-    out = getattr(sim, name)(m, k=5, verbose=False, **kw)
+    out = getattr(sim, name)(m, k=5, show_progress=False, **kw)
     _check_scores(out, _dense_scores(m, name, kw), 5, 0.0)
 
 
@@ -285,7 +287,7 @@ def test_signed_random_walk_matches_dense_reference(name, beta, block_size, k, i
     kw = {"alpha": 0.8} if beta is None else {"alpha": 0.8, "beta": beta}
     scores = _dense_scores(m, name, kw)
     assert (scores < -1e-4).any()
-    out = getattr(sim, name)(m, k=k, threshold=1e-4, block_size=block_size, verbose=False, **kw)
+    out = getattr(sim, name)(m, k=k, threshold=1e-4, block_size=block_size, show_progress=False, **kw)
     _check_scores(out, scores, k, 1e-4)
 
 
@@ -305,13 +307,14 @@ def test_rp3beta_popularity_on_summed_duplicates(fmt):
         dup = raw_csr(rows, cols, vals, m.shape)
     before = dup.data.copy()
     np.testing.assert_array_equal(
-        sim.rp3beta(dup, beta=0.6, verbose=False).toarray(), sim.rp3beta(m, beta=0.6, verbose=False).toarray()
+        sim.rp3beta(dup, beta=0.6, show_progress=False).toarray(),
+        sim.rp3beta(m, beta=0.6, show_progress=False).toarray(),
     )
     np.testing.assert_array_equal(dup.data, before)  # caller's matrix untouched
 
 
 def test_signed_row_with_only_negative_scores_is_empty():
     m = sp.csr_array(np.array([[1, -1], [-1, 1], [1, 1]], dtype=np.float32))
-    out = sim.dot_product(m, -m.T, k=3, verbose=False)
+    out = sim.dot_product(m, -m.T, k=3, show_progress=False)
     # row 0 . -row 0 = -2, row 0 . -row 1 = 2, row 0 . -row 2 = 0 (cancelled): only column 1
     np.testing.assert_array_equal(out.toarray(), [[0, 2, 0], [2, 0, 0], [0, 0, 0]])

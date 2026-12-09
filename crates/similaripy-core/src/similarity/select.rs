@@ -1,5 +1,5 @@
-//! Rows to compute (`target_rows`) and column selectors (`filter_cols`,
-//! `target_cols`): id lists become one keep mask, applied by dropping m2's
+//! Rows to compute (`rows`) and column selectors (`exclude_neighbors`,
+//! `include_neighbors`): id lists become one keep mask, applied by dropping m2's
 //! other columns; matrices stay per-row patterns for the kernel.
 
 use super::Selector;
@@ -18,7 +18,7 @@ fn ids_in_range(name: &str, ids: &[i64], n: usize) -> Result<(), Error> {
     };
     if min < 0 || max >= n as i64 {
         return bad(format!(
-            "{name} ids must be in [0, {n}), got min {min} and max {max}"
+            "{name} must be positions in [0, {n}), got min {min} and max {max}"
         ));
     }
     Ok(())
@@ -33,7 +33,7 @@ pub(crate) fn targets(ids: Option<&[i64]>, n_rows: usize) -> Result<Vec<i32>, Er
     let Some(ids) = ids else {
         return Ok((0..n_rows).map(|r| r as i32).collect());
     };
-    ids_in_range("target_rows", ids, n_rows)?;
+    ids_in_range("rows", ids, n_rows)?;
     let mut t: Vec<i32> = ids.iter().map(|&i| i as i32).collect();
     t.sort_unstable();
     t.dedup();
@@ -41,7 +41,7 @@ pub(crate) fn targets(ids: Option<&[i64]>, n_rows: usize) -> Result<Vec<i32>, Er
 }
 
 /// A selector checked against the output shape. An empty filter is none; a
-/// `target_cols` that selects nothing (no ids, or a matrix with no entries)
+/// `include_neighbors` that selects nothing (no ids, or a matrix with no entries)
 /// is an error: None scores every column.
 pub(crate) enum Sel<'a> {
     None,
@@ -63,8 +63,8 @@ impl<'a> Sel<'a> {
         n_cols: usize,
     ) -> Result<Self, Error> {
         let empty = || -> Result<Self, Error> {
-            if name == "target_cols" {
-                return bad("target_cols is empty: pass None to score all columns".into());
+            if name == "include_neighbors" {
+                return bad("include_neighbors is empty: pass None to score all columns".into());
             }
             Ok(Sel::None)
         };
@@ -180,11 +180,11 @@ mod tests {
         assert_eq!(targets(Some(&[]), 3).unwrap(), Vec::<i32>::new());
         assert!(
             err(targets(Some(&[0, 3]), 3))
-                .contains("target_rows ids must be in [0, 3), got min 0 and max 3")
+                .contains("rows must be positions in [0, 3), got min 0 and max 3")
         );
         assert!(err(targets(Some(&[-1]), 3)).contains("got min -1"));
         assert!(
-            err(targets(Some(&[1 << 32]), 3)).contains("must be in"),
+            err(targets(Some(&[1 << 32]), 3)).contains("must be positions in"),
             "no i32 wrap"
         );
     }
@@ -193,23 +193,29 @@ mod tests {
     fn selectors_checked_and_empty_rules() {
         let new = |name, s| Sel::new(name, Some(s), 2, 4);
         assert!(matches!(
-            new("filter_cols", Selector::Ids(&[])).unwrap(),
+            new("exclude_neighbors", Selector::Ids(&[])).unwrap(),
             Sel::None
         ));
-        assert!(err(new("target_cols", Selector::Ids(&[]))).contains("target_cols is empty"));
         assert!(
-            err(new("filter_cols", Selector::Ids(&[4])))
-                .contains("filter_cols ids must be in [0, 4)")
+            err(new("include_neighbors", Selector::Ids(&[])))
+                .contains("include_neighbors is empty")
+        );
+        assert!(
+            err(new("exclude_neighbors", Selector::Ids(&[4])))
+                .contains("exclude_neighbors must be positions in [0, 4)")
         );
         let empty = || Selector::Matrix(csr(vec![0, 0, 0], vec![]));
-        assert!(matches!(new("filter_cols", empty()).unwrap(), Sel::None));
-        assert!(err(new("target_cols", empty())).contains("target_cols is empty"));
+        assert!(matches!(
+            new("exclude_neighbors", empty()).unwrap(),
+            Sel::None
+        ));
+        assert!(err(new("include_neighbors", empty())).contains("include_neighbors is empty"));
         let short = Selector::Matrix(csr(vec![0, 1], vec![0]));
-        assert!(err(new("target_cols", short)).contains("must have 2 rows, got 1"));
+        assert!(err(new("include_neighbors", short)).contains("must have 2 rows, got 1"));
         let wide = Selector::Matrix(csr(vec![0, 1, 1], vec![4]));
-        assert!(err(new("filter_cols", wide)).contains("column index out of range"));
+        assert!(err(new("exclude_neighbors", wide)).contains("column index out of range"));
         let ok = new(
-            "target_cols",
+            "include_neighbors",
             Selector::Matrix(csr(vec![0, 1, 2], vec![3, 0])),
         )
         .unwrap();

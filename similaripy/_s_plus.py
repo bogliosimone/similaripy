@@ -95,9 +95,9 @@ def _check_args(
     popularity_row: str | np.ndarray,
     popularity_neighbor: str | np.ndarray,
     k: int,
-    filter_cols: list | np.ndarray | SparseInput | None,
-    target_cols: list | np.ndarray | SparseInput | None,
-    format_output: str,
+    exclude_neighbors: list | np.ndarray | SparseInput | None,
+    include_neighbors: list | np.ndarray | SparseInput | None,
+    format: str,
     weights: dict,
     a1: float,
     num_threads: int,
@@ -137,7 +137,7 @@ def _check_args(
     # sparse matrix one row of columns per output row (the core's `Csr` has no
     # width: the shape is checked here).
     expected_shape = (matrix1.shape[0], matrix2.shape[1])
-    for name, cols in (("filter_cols", filter_cols), ("target_cols", target_cols)):
+    for name, cols in (("exclude_neighbors", exclude_neighbors), ("include_neighbors", include_neighbors)):
         if cols is None:
             continue
         if isinstance(cols, (list, np.ndarray)):
@@ -146,17 +146,18 @@ def _check_args(
             raise TypeError(f"{name} must be a sparse matrix, list, numpy array, or None")
         elif cols.nnz != 0 and cols.shape != expected_shape:
             raise ValueError(f"{name} shape {cols.shape} does not match expected shape {expected_shape}")
-    # An empty target_cols would score nothing: None is "all columns". An empty
-    # filter_cols excludes nothing, the same as None.
+    # An empty include_neighbors would score nothing: None is "all columns". An empty
+    # exclude_neighbors excludes nothing, the same as None.
     if (
-        target_cols is not None
-        and (np.size(target_cols) if isinstance(target_cols, (list, np.ndarray)) else target_cols.nnz) == 0
+        include_neighbors is not None
+        and (np.size(include_neighbors) if isinstance(include_neighbors, (list, np.ndarray)) else include_neighbors.nnz)
+        == 0
     ):
-        raise ValueError("target_cols is empty: pass None to score all columns")
+        raise ValueError("include_neighbors is empty: pass None to score all columns")
 
-    # Check format_output
-    if format_output not in ("coo", "csr"):
-        raise ValueError(f"format_output must be 'coo' or 'csr', got '{format_output}'")
+    # Check format
+    if format not in ("coo", "csr"):
+        raise ValueError(f"format must be 'coo' or 'csr', got '{format}'")
 
     # Every weight >= 0: the norms (sums of x^2), popularities (sums of |x|) and
     # cosine and popularity terms are then >= 0 on any finite input, and tversky's
@@ -289,11 +290,11 @@ def s_plus(
     additive_shrink: float = 0,
     threshold: float = 0,
     binary: bool = False,
-    target_rows: list | np.ndarray | None = None,
-    filter_cols: list | np.ndarray | SparseInput | None = None,
-    target_cols: list | np.ndarray | SparseInput | None = None,
-    verbose: bool = False,
-    format_output: str = "csr",
+    rows: list | np.ndarray | None = None,
+    exclude_neighbors: list | np.ndarray | SparseInput | None = None,
+    include_neighbors: list | np.ndarray | SparseInput | None = None,
+    show_progress: bool = False,
+    format: str = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
     walk: tuple[float, bool] | None = None,
@@ -328,12 +329,12 @@ def s_plus(
         additive_shrink: Additive shrinkage for cosine normalization.
         threshold: Minimum similarity threshold.
         binary: If True, treat all non-zero values as 1.0 (set theory).
-        target_rows: Specific rows to compute (duplicates ignored). If None, compute all rows.
-        filter_cols: Columns to exclude from results (e.g., already seen items).
-        target_cols: Columns to include in results (only compute these); None = all,
+        rows: Specific rows to compute (duplicates ignored). If None, compute all rows.
+        exclude_neighbors: Columns to exclude from results (e.g., already seen items).
+        include_neighbors: Columns to include in results (only compute these); None = all,
             an empty one raises ValueError.
-        verbose: Show progress bar during computation.
-        format_output: Output matrix format: 'csr' or 'coo'.
+        show_progress: Show progress bar during computation.
+        format: Output matrix format: 'csr' or 'coo'.
         num_threads: Number of threads (0 = all cores on the shared rayon pool, or
             `RAYON_NUM_THREADS`; concurrent calls queue on it).
         block_size: Block size for column-blocked accumulation. Controls the trade-off
@@ -370,9 +371,9 @@ def s_plus(
         popularity_row=popularity_row,
         popularity_neighbor=popularity_neighbor,
         k=k,
-        filter_cols=filter_cols,
-        target_cols=target_cols,
-        format_output=format_output,
+        exclude_neighbors=exclude_neighbors,
+        include_neighbors=include_neighbors,
+        format=format,
         weights={
             "tversky_weight": tversky_weight,
             "cosine_weight": cosine_weight,
@@ -393,10 +394,10 @@ def s_plus(
         block_size=block_size,
     )
 
-    if target_rows is not None:  # any order, duplicates ignored (the core sorts)
-        target_rows = _ids("target_rows", target_rows)
+    if rows is not None:  # any order, duplicates ignored (the core sorts)
+        rows = _ids("rows", rows)
 
-    bar = _core.ProgressBar(_live_bar(), _columns()) if verbose else None
+    bar = _core.ProgressBar(_live_bar(), _columns()) if show_progress else None
     with bar or contextlib.nullcontext():  # closes on "Done" or "Failed"
         indptr, cols, vals, kernel_seconds = _core.similarity(
             m1=_sparse(matrix1),
@@ -422,18 +423,18 @@ def s_plus(
             popularity_neighbor=_pop(popularity_neighbor),
             binary=binary,
             walk=walk,
-            target_rows=target_rows,
-            filter_cols=_selector("filter_cols", filter_cols),
-            target_cols=_selector("target_cols", target_cols),
+            rows=rows,
+            exclude_neighbors=_selector("exclude_neighbors", exclude_neighbors),
+            include_neighbors=_selector("include_neighbors", include_neighbors),
             block_size=block_size,
             column_order=_COLUMN_ORDER,
             num_threads=num_threads,
             progress=bar,
         )
         if bar is not None:
-            bar.phase(f"Building {format_output} matrix", "build")
+            bar.phase(f"Building {format} matrix", "build")
         output_start = time.perf_counter()
-        out = _build_output(indptr, cols, vals, (matrix1.shape[0], matrix2.shape[1]), format_output)
+        out = _build_output(indptr, cols, vals, (matrix1.shape[0], matrix2.shape[1]), format)
         _last_timings.update(kernel=kernel_seconds, output=time.perf_counter() - output_start)
     return out
 
@@ -460,13 +461,13 @@ def _pop(weights):
     return weights if isinstance(weights, str) else np.ascontiguousarray(weights, dtype=np.float32)
 
 
-def _build_output(indptr, cols, vals, shape, format_output):
+def _build_output(indptr, cols, vals, shape, format):
     """
     The core's CSR (int64 indptr, exact rows sorted by column, canonical: no
     duplicates, no zeros) wrapped without a copy: indptr narrowed to int32
     while it fits; COO rows from the indptr.
     """
-    if format_output == "coo":
+    if format == "coo":
         rows = np.repeat(np.arange(shape[0], dtype=np.int32), np.diff(indptr))
         out = sp.coo_array((vals, (rows, cols)), shape=shape)
     else:

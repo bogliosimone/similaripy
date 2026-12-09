@@ -30,7 +30,7 @@ uv run --group bench python benchmarks/run.py similarity --dataset movielens
 uv run --group bench python benchmarks/run.py similarity --dataset yambda --version 50m \
     --similarities cosine rp3beta_tuned --rounds 3 --tag before --note "baseline"
 
-# Recommendation step: dot_product(URM, S) with and without filter_cols=URM
+# Recommendation step: dot_product(URM, S) with and without exclude_neighbors=URM
 uv run --group bench python benchmarks/run.py recommend --dataset movielens
 
 # Millisecond calls on the synthetic matrix: smoke set (3 rounds), or every case
@@ -55,9 +55,9 @@ python benchmarks/compare.py benchmarks/bench_results/before_*.json benchmarks/b
 
 ## Workloads
 
-- **similarity**: `sim.<name>(URM.T, k=100, ...)` for every similarity (`dot_product`, `cosine`, `asymmetric_cosine`, `jaccard`, `dice`, `tversky`, `p3alpha`, `rp3beta`, `splus`) and fixed-parameter variants: `dot_product_binary`, `cosine_binary`, `cosine_bayesian`, `cosine_stabilized`, `dot_product_bayesian`, `p3alpha_tuned`, `p3alpha_bayesian`, `p3alpha_binary`, `rp3beta_tuned`, `rp3beta_binary`, `rp3beta_stabilized`, `rp3beta_bayesian` (placeholder values: shrink 10, alpha 0.8, beta 0.6, in `workloads.py`). Options: `--k`, `--shrink` / `--threshold` (passed only when set), `--block-size auto|none|N`, `--column-order popularity|original` (private kernel switch), `--threads`, `--format-output`.
-- **recommend**: `dot_product(URM, S, k)` as one library batch call over all users, `recommend` and `recommend_filter_seen` (`filter_cols=URM`); S = `cosine(URM.T, k=--model-k)`, built once, untimed.
-- **small**: millisecond calls on the seeded synthetic 10k x 10k matrix (~1M nnz, Zipf-like popularity), where fixed per-call costs (prep, binding, thread start-up, output build) show. Cases: k=10/1000, `binary=True`, `block_size=None` / 2048, array and matrix `filter_cols` / `target_cols`, and two concurrent cosine calls (`num_threads=2` each) vs the same calls serially (meaningful on a free-threaded build, 3.14t). One measurement = the median of `--reps` calls (default 21). The default smoke set catches big (>20%) regressions only.
+- **similarity**: `sim.<name>(URM.T, k=100, ...)` for every similarity (`dot_product`, `cosine`, `asymmetric_cosine`, `jaccard`, `dice`, `tversky`, `p3alpha`, `rp3beta`, `splus`) and fixed-parameter variants: `dot_product_binary`, `cosine_binary`, `cosine_bayesian`, `cosine_stabilized`, `dot_product_bayesian`, `p3alpha_tuned`, `p3alpha_bayesian`, `p3alpha_binary`, `rp3beta_tuned`, `rp3beta_binary`, `rp3beta_stabilized`, `rp3beta_bayesian` (placeholder values: shrink 10, alpha 0.8, beta 0.6, in `workloads.py`). Options: `--k`, `--shrink` / `--threshold` (passed only when set), `--block-size auto|none|N`, `--column-order popularity|original` (private kernel switch), `--threads`, `--format`.
+- **recommend**: `dot_product(URM, S, k)` as one library batch call over all users, `recommend` and `recommend_filter_seen` (`exclude_neighbors=URM`); S = `cosine(URM.T, k=--model-k)`, built once, untimed.
+- **small**: millisecond calls on the seeded synthetic 10k x 10k matrix (~1M nnz, Zipf-like popularity), where fixed per-call costs (prep, binding, thread start-up, output build) show. Cases: k=10/1000, `binary=True`, `block_size=None` / 2048, array and matrix `exclude_neighbors` / `include_neighbors`, and two concurrent cosine calls (`num_threads=2` each) vs the same calls serially (meaningful on a free-threaded build, 3.14t). One measurement = the median of `--reps` calls (default 21). The default smoke set catches big (>20%) regressions only.
 - **serve**: `similaripy.serving.SparseKNN` on S = cosine or rp3beta (`--model`, `--model-k`). Requests are URM rows (user histories), `--requests` resampled with replacement in random order (`--seed`); a history cap keeps that many random items of the row; every request excludes its own items and passes `sorted=True` explicitly (D133: every timed call says `sorted`; a production retrieval step runs `sorted=False`, whose gate rows come with the large-k sort measurement, not mid-lane). Modes:
   - `latency`: `recommend` end to end per request, µs p50/p99/mean (p99.9 from 100k requests) per history cap (`--caps`), warm (back to back) and cold (`--evict-mb` read before each request);
   - `block`: the core batch call over every user (prep outside the timing) with the default block size vs one block per request, on `--block-threads` (default 1 and all cores, `info.block_threads`; concurrency changes the answer, D65). `info.block_control`: the catalog fits one block, both run the same. (The Step 4 batch-vs-kernel `gate` mode was removed after D64 settled it.)
@@ -72,7 +72,7 @@ python benchmarks/compare.py benchmarks/bench_results/before_*.json benchmarks/b
 
 - **crosslib**: another library's item-item similarity on the same URM (`--library`, one per process; `--check` compares the output with similaripy). See "Other libraries".
 
-Every call runs with `verbose=False` (no progress bar in the timed region) and the same `--format-output` (default csr; 0.7.0 defaults to coo).
+Every call runs with `show_progress=False` (no progress bar in the timed region) and the same `--format` (default csr; 0.7.0 defaults to coo). The harness spells the 1.0 keywords; `compat.similarity_kwargs` maps them to 0.x names for older builds.
 
 ## Datasets
 

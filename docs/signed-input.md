@@ -34,7 +34,7 @@ similarity_matrix = sim.cosine(urm.T, k=50, threshold=1e-6)
   `sim.cosine(m, -m.T)` keeps the most negative scores, as positives.
 - **`threshold > 0`** is a good idea: sums that should cancel can leave a tiny
   float32 residue (e.g. `1e-8`) instead of an exact `0`.
-- **Selectors:** `filter_cols` / `target_cols` matrices select the non-zero
+- **Selectors:** `exclude_neighbors` / `include_neighbors` matrices select the non-zero
   entries. Duplicate entries that cancel (e.g. `+1` and `-1`) select nothing.
 - **`binary=True`** makes the input non-signed (every non-zero is `1`), so none
   of the rules below apply.

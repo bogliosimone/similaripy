@@ -88,9 +88,9 @@ pub struct Inputs<'a, N = Norms<'a>> {
     pub norms: N,
     pub params: Params,
     /// Per-row columns to exclude.
-    pub filter: Option<CsrPattern<'a>>,
+    pub exclude_neighbors: Option<CsrPattern<'a>>,
     /// Per-row columns to keep (all others are excluded).
-    pub target_cols: Option<CsrPattern<'a>>,
+    pub include_neighbors: Option<CsrPattern<'a>>,
     /// Output column ids: kernel column `c` is written as `col_map[c]`. A
     /// permutation of `0..m2.n_cols()` (m2 columns renumbered by the caller), or
     /// `None` to keep the ids.
@@ -108,8 +108,8 @@ impl<'a> Inputs<'a> {
             targets: self.targets,
             norms: self.norms.resolved(),
             params: self.params,
-            filter: self.filter,
-            target_cols: self.target_cols,
+            exclude_neighbors: self.exclude_neighbors,
+            include_neighbors: self.include_neighbors,
             col_map: self.col_map,
         }
     }
@@ -306,7 +306,10 @@ fn validate(inp: &Inputs, k: usize) -> Result<usize, Error> {
             return Err(Error::InvalidInput(format!("{name} norms too short")));
         }
     }
-    for sel in [inp.filter, inp.target_cols].into_iter().flatten() {
+    for sel in [inp.exclude_neighbors, inp.include_neighbors]
+        .into_iter()
+        .flatten()
+    {
         if sel.n_rows() < rows_needed {
             return bad("column selection has fewer rows than targets need");
         }
@@ -492,7 +495,7 @@ impl Params {
     }
 }
 
-/// One row of a column selection (filter or target_cols) as a bitset over the
+/// One row of a column selection (exclude_neighbors or include_neighbors) as a bitset over the
 /// output columns, set before the row and cleared after it: one bit test per
 /// candidate instead of a binary search of the selection row, which cost +40%
 /// kernel time with a seen-items filter (measured on ML-32M and Yambda 50M).
@@ -546,8 +549,8 @@ struct Scratch {
     /// row (`pos..end`) and its next column (`usize::MAX` once empty).
     cursor: Vec<(usize, usize, usize)>,
     topk: TopK,
-    filter: RowMarks,
-    target_cols: RowMarks,
+    exclude_neighbors: RowMarks,
+    include_neighbors: RowMarks,
 }
 
 impl Scratch {
@@ -558,8 +561,8 @@ impl Scratch {
             touched: Vec::with_capacity(1024),
             cursor: Vec::new(),
             topk: TopK::new(k),
-            filter: RowMarks::new(inp.filter, n_cols),
-            target_cols: RowMarks::new(inp.target_cols, n_cols),
+            exclude_neighbors: RowMarks::new(inp.exclude_neighbors, n_cols),
+            include_neighbors: RowMarks::new(inp.include_neighbors, n_cols),
         }
     }
 
@@ -570,11 +573,11 @@ impl Scratch {
     unsafe fn mark_selections(&mut self, inp: &Ready, t: usize, on: bool) {
         // SAFETY: t < rows of each selection (validate), marks sized for them (new).
         unsafe {
-            if let Some(f) = &inp.filter {
-                self.filter.mark(f, t, on);
+            if let Some(f) = &inp.exclude_neighbors {
+                self.exclude_neighbors.mark(f, t, on);
             }
-            if let Some(g) = &inp.target_cols {
-                self.target_cols.mark(g, t, on);
+            if let Some(g) = &inp.include_neighbors {
+                self.include_neighbors.mark(g, t, on);
             }
         }
     }
@@ -708,7 +711,7 @@ impl Scratch {
                     &mut self.sums,
                     &self.touched,
                     &mut self.topk,
-                    (&self.filter, &self.target_cols),
+                    (&self.exclude_neighbors, &self.include_neighbors),
                     inp,
                     t,
                     offset,
@@ -740,8 +743,8 @@ impl Scratch {
 /// and the lowest acceptable score (`floor`) stay in registers.
 ///
 /// # Safety
-/// As `Scratch::drain`; `MODE` = `inp.params.mode()`, `sel` = (filter,
-/// target_cols) marked for row `t`.
+/// As `Scratch::drain`; `MODE` = `inp.params.mode()`, `sel` = (exclude_neighbors,
+/// include_neighbors) marked for row `t`.
 #[inline(always)]
 unsafe fn drain_impl<const POW: bool, const MODE: u8>(
     sums: &mut [f32],
@@ -771,8 +774,8 @@ unsafe fn drain_impl<const POW: bool, const MODE: u8>(
         let col = offset + local as usize;
         // SAFETY: col < n_cols (caller), row t marked (`mark_selections`).
         let keep = unsafe {
-            !(inp.filter.is_some() && sel.0.contains(col))
-                && (inp.target_cols.is_none() || sel.1.contains(col))
+            !(inp.exclude_neighbors.is_some() && sel.0.contains(col))
+                && (inp.include_neighbors.is_none() || sel.1.contains(col))
         };
         if keep {
             // SAFETY: col in range of the active norms (validate).

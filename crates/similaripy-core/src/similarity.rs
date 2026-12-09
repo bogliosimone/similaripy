@@ -44,7 +44,7 @@ pub struct Walk {
     pub popularity: bool,
 }
 
-/// Columns to exclude (`filter_cols`) or keep (`target_cols`): one id list
+/// Columns to exclude (`exclude_neighbors`) or keep (`include_neighbors`): one id list
 /// for every row (in [0, n_cols)), or a canonical matrix (one row of columns
 /// per m1 row; values ignored, an entry is selected iff stored).
 pub enum Selector<'a> {
@@ -91,9 +91,9 @@ pub struct Options<'a> {
     pub binary: bool,
     pub walk: Option<Walk>,
     /// m1 rows to compute (any order, duplicates ignored); None = all.
-    pub target_rows: Option<&'a [i64]>,
-    pub filter_cols: Option<Selector<'a>>,
-    pub target_cols: Option<Selector<'a>>,
+    pub rows: Option<&'a [i64]>,
+    pub exclude_neighbors: Option<Selector<'a>>,
+    pub include_neighbors: Option<Selector<'a>>,
     pub block_size: BlockSize,
     pub column_order: ColumnOrder,
 }
@@ -112,9 +112,9 @@ impl Default for Options<'_> {
             popularity_neighbor: Popularity::None,
             binary: false,
             walk: None,
-            target_rows: None,
-            filter_cols: None,
-            target_cols: None,
+            rows: None,
+            exclude_neighbors: None,
+            include_neighbors: None,
             block_size: BlockSize::Auto,
             column_order: ColumnOrder::Popularity,
         }
@@ -150,10 +150,10 @@ pub fn similarity<F: Fn() + Sync>(
     CsrView::new("m1", &m1.indptr, &m1.indices, &m1.data, m2.indptr.len() - 1)?;
     let n_rows = m1.indptr.len() - 1;
     checks::options(&o, n_rows, n_cols)?;
-    let targets = select::targets(o.target_rows, n_rows)?;
+    let targets = select::targets(o.rows, n_rows)?;
     let (filter, target) = (
-        select::Sel::new("filter_cols", o.filter_cols, n_rows, n_cols)?,
-        select::Sel::new("target_cols", o.target_cols, n_rows, n_cols)?,
+        select::Sel::new("exclude_neighbors", o.exclude_neighbors, n_rows, n_cols)?,
+        select::Sel::new("include_neighbors", o.include_neighbors, n_rows, n_cols)?,
     );
     checks::finite("matrix1", &m1.data)?;
     checks::finite("matrix2", &m2.data)?;
@@ -221,8 +221,8 @@ pub fn similarity<F: Fn() + Sync>(
         targets: &targets,
         norms: nm.view(),
         params,
-        filter: pattern("filter_cols", &filter, n_cols)?,
-        target_cols: pattern("target_cols", &target, n_cols)?,
+        exclude_neighbors: pattern("exclude_neighbors", &filter, n_cols)?,
+        include_neighbors: pattern("include_neighbors", &target, n_cols)?,
         col_map: col_map.as_deref(),
     };
     on_phase(Phase::Compute {
