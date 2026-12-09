@@ -123,9 +123,9 @@ CASES = [
     ([20, 40], {}),
     ([10, 50, 70], {"weights": [1.0, 0.5, 3.0]}),
     ([10, 20, 99], {"weights": [1.0, -1.0, 2.0], "exclude_history": False}),  # 99: unknown, a dislike
-    ([20, 40], {"include": [10, 30, 60]}),
-    ([20, 40], {"include": []}),  # [] = no item, not "every item"
-    ([20, 40], {"exclude": [30]}),
+    ([20, 40], {"include_ids": [10, 30, 60]}),
+    ([20, 40], {"include_ids": []}),  # [] = no item, not "every item"
+    ([20, 40], {"exclude_ids": [30]}),
     ([20, 40], {"weights": np.array([0.1, 1 / 3], dtype=np.float64)}),  # rounded to float32 as in process
     ([], {}),
 ]
@@ -208,7 +208,7 @@ def test_batches_same_answer_as_the_library(client, model):
     hists = [h for h, _ in CASES]
     weights = [o.get("weights") for _, o in CASES]
     ids = [[70, 10, 99, 10, 30]] * len(hists)
-    for opts in ({}, {"include": [10, 30, 60]}, {"exclude": [30], "exclude_history": False}):
+    for opts in ({}, {"include_ids": [10, 30, 60]}, {"exclude_ids": [30], "exclude_history": False}):
         for k in (0, 3, 10):
             got = client.recommend_batch(hists, weights=weights, k=k, **opts)
             want = model.recommend_batch(hists, weights=weights, k=k, **opts)
@@ -262,7 +262,7 @@ def _raises_like_the_library(model, client, call, exc):
         (lambda m: m.recommend([1], weights=[np.inf]), ValueError),
         (lambda m: m.recommend([1], sorted=1), TypeError),
         (lambda m: m.recommend([1], exclude_history="yes"), TypeError),
-        (lambda m: m.recommend([1], include=[0.5]), TypeError),
+        (lambda m: m.recommend([1], include_ids=[0.5]), TypeError),
         (lambda m: m.score([1], ["a"]), TypeError),
         (lambda m: m.recommend([1], views="eu"), TypeError),
         (lambda m: m.recommend([1], views=["eu", 3]), TypeError),
@@ -278,8 +278,8 @@ def _raises_like_the_library(model, client, call, exc):
         (lambda m: m.recommend_batch([[1], [2]], weights=[[1.0]]), ValueError),
         (lambda m: m.recommend_batch([[1], [2]], weights=[None, [np.nan]]), ValueError),
         (lambda m: m.recommend_batch([[1]], k=-1), ValueError),
-        (lambda m: m.recommend_batch([[1]], include=[[1], [2]]), TypeError),
-        (lambda m: m.recommend_batch([[1]], exclude=[0.5]), TypeError),
+        (lambda m: m.recommend_batch([[1]], include_ids=[[1], [2]]), TypeError),
+        (lambda m: m.recommend_batch([[1]], exclude_ids=[0.5]), TypeError),
         (lambda m: m.recommend_batch([[1]], sorted=1), TypeError),
         (lambda m: m.recommend_batch([[1]], views="eu"), TypeError),
         (lambda m: m.score_batch([[1]], [[2], [3]]), ValueError),
@@ -289,7 +289,7 @@ def _raises_like_the_library(model, client, call, exc):
         (lambda m: m.score_batch([[1]], [[2]], weights=[[np.inf]]), ValueError),
         # two errors: the one SparseKNN checks first
         (lambda m: m.recommend_batch([[1.5]], k=-1), ValueError),
-        (lambda m: m.recommend_batch([[1]], weights=[[1.0, 2.0]], include=[[1]]), ValueError),
+        (lambda m: m.recommend_batch([[1]], weights=[[1.0, 2.0]], include_ids=[[1]]), ValueError),
         (lambda m: m.score_batch([[1.5]], [None]), TypeError),
     ],
 )
@@ -629,7 +629,7 @@ def test_same_answers_as_the_library_on_a_larger_model(synthetic, transport):
         weights = [None if i % 3 == 0 else rng.normal(size=h.size).astype(np.float32) for i, h in enumerate(hists)]
         to_score = [rng.choice(ids, 30) for _ in hists]
         for views in (None, ["stock"], ["stock", "blocked"]):
-            for opts in ({"k": 10}, {"k": 100, "include": pick(500)}, {"k": 2000, "exclude": pick(300)}):
+            for opts in ({"k": 10}, {"k": 100, "include_ids": pick(500)}, {"k": 2000, "exclude_ids": pick(300)}):
                 opts = {**opts, "views": views}
                 for srt, same in ((True, _same), (False, _same_set)):
                     got = c.recommend_batch(hists, weights=weights, sorted=srt, **opts)

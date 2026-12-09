@@ -20,7 +20,7 @@ Availability, three levels: `candidate_ids` at build trims S before the
 items are ordered, so the candidates take the first internal ids (permanent
 until rebuilt); named views (`set_view`, `update_view`), one bit per item,
 kept in the model and changed while it serves, named per call (`views=`);
-`include=` / `exclude=` per call. They combine with AND.
+`include_ids=` / `exclude_ids=` per call. They combine with AND.
 """
 
 from typing import Literal
@@ -74,7 +74,7 @@ def _opt_ids(name, ids):
 
 
 def _shared_ids(name, ids):
-    """`recommend_batch`'s include / exclude: one list for every history."""
+    """`recommend_batch`'s include_ids / exclude_ids: one list for every history."""
     per_user = (isinstance(ids, np.ndarray) and ids.ndim > 1) or (
         isinstance(ids, (list, tuple))
         and any(x is None or isinstance(x, (list, tuple)) or getattr(x, "ndim", 0) > 0 for x in ids)
@@ -425,8 +425,8 @@ class SparseKNN:
         weights: list[float] | np.ndarray | None = None,
         k: int = 10,
         exclude_history: bool = True,
-        include: list[int] | np.ndarray | None = None,
-        exclude: list[int] | np.ndarray | None = None,
+        include_ids: list[int] | np.ndarray | None = None,
+        exclude_ids: list[int] | np.ndarray | None = None,
         views: list[str] | None = None,
         sorted: bool = True,
     ) -> tuple[np.ndarray, np.ndarray]:
@@ -440,11 +440,11 @@ class SparseKNN:
             weights: one finite weight per id (None = all 1.0).
             k: results wanted; fewer when fewer items score > 0.
             exclude_history: never recommend a history item.
-            include: only these items can be recommended (None = all).
-            exclude: never recommend these items.
+            include_ids: only these items can be recommended (None = all).
+            exclude_ids: never recommend these items.
             views: names of views (`set_view`), at most 8: an item must be
                 allowed by every one too (AND). Two masks in all (the views
-                and `include`) cost what one costs; three or more cost
+                and `include_ids`) cost what one costs; three or more cost
                 +15..+50% per request: for a combination served often, set
                 it as one view.
             sorted: best first; False returns the same items in an
@@ -470,8 +470,8 @@ class SparseKNN:
             _weights(weights),
             k=k,
             exclude_history=exclude_history,
-            include=_opt_ids("include", include),
-            exclude=_opt_ids("exclude", exclude),
+            include=_opt_ids("include_ids", include_ids),  # the core's names (include_ids from PR 5)
+            exclude=_opt_ids("exclude_ids", exclude_ids),
             views=_views(views),
             sorted=sorted,
         )
@@ -483,8 +483,8 @@ class SparseKNN:
         weights: list[list[float] | np.ndarray | None] | None = None,
         k: int = 10,
         exclude_history: bool = True,
-        include: list[int] | np.ndarray | None = None,
-        exclude: list[int] | np.ndarray | None = None,
+        include_ids: list[int] | np.ndarray | None = None,
+        exclude_ids: list[int] | np.ndarray | None = None,
         views: list[str] | None = None,
         sorted: bool = True,
         num_threads: int = 0,
@@ -499,9 +499,9 @@ class SparseKNN:
             histories: a list with one array of item ids per user.
             weights: None, or a list with one array of weights per user (an
                 entry may be None: all 1.0).
-            include: only these items can be recommended, for every user
+            include_ids: only these items can be recommended, for every user
                 (None = all).
-            exclude: never recommend these items, for every user. To
+            exclude_ids: never recommend these items, for every user. To
                 exclude items for one user, add them to that user's history
                 with weight 0 and keep `exclude_history=True` (they add
                 nothing to the scores and are excluded with the history).
@@ -518,7 +518,7 @@ class SparseKNN:
 
         Raises:
             TypeError: on non-integer ids, a None history (pass [] for no
-                items), `include` / `exclude` given per user, or `views` that
+                items), `include_ids` / `exclude_ids` given per user, or `views` that
                 isn't a list of names.
             ValueError: on a negative `k`, lists without one entry per
                 user, weights without one per history id, more than 8
@@ -531,8 +531,8 @@ class SparseKNN:
             offsets,
             ids,
             w,
-            _shared_ids("include", include),
-            _shared_ids("exclude", exclude),
+            _shared_ids("include_ids", include_ids),
+            _shared_ids("exclude_ids", exclude_ids),
             k=k,
             exclude_history=exclude_history,
             views=_views(views),

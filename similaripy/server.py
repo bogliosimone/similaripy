@@ -266,8 +266,8 @@ class Client:
         weights: list[float] | np.ndarray | None = None,
         k: int = 10,
         exclude_history: bool = True,
-        include: list[int] | np.ndarray | None = None,
-        exclude: list[int] | np.ndarray | None = None,
+        include_ids: list[int] | np.ndarray | None = None,
+        exclude_ids: list[int] | np.ndarray | None = None,
         views: list[str] | None = None,
         sorted: bool = True,
         request_id: str | None = None,
@@ -284,8 +284,8 @@ class Client:
             weights: one finite weight per id (None = all 1.0).
             k: results wanted; fewer when fewer items score > 0.
             exclude_history: never recommend a history item.
-            include: only these items can be recommended (None = all).
-            exclude: never recommend these items.
+            include_ids: only these items can be recommended (None = all).
+            exclude_ids: never recommend these items.
             views: names of the server's views, at most 8: an item must be
                 allowed by every one.
             sorted: best first; False returns the same items in an
@@ -319,8 +319,8 @@ class Client:
         body = {
             "history": history.tolist(),
             "k": k,
-            "include": _json_ids("include", include),
-            "exclude": _json_ids("exclude", exclude),
+            "include": _json_ids("include_ids", include_ids),  # the wire's names (include_ids from PR 5)
+            "exclude": _json_ids("exclude_ids", exclude_ids),
             "views": _views(views),
             "exclude_history": _bool(exclude_history),
             "sorted": _bool(sorted),
@@ -396,8 +396,8 @@ class Client:
         weights: list[list[float] | np.ndarray | None] | None = None,
         k: int = 10,
         exclude_history: bool = True,
-        include: list[int] | np.ndarray | None = None,
-        exclude: list[int] | np.ndarray | None = None,
+        include_ids: list[int] | np.ndarray | None = None,
+        exclude_ids: list[int] | np.ndarray | None = None,
         views: list[str] | None = None,
         sorted: bool = True,
         request_id: str | None = None,
@@ -419,9 +419,9 @@ class Client:
                 entry may be None: all 1.0).
             k: as `recommend`, for every user.
             exclude_history: as `recommend`, for every user.
-            include: only these items can be recommended, for every user
+            include_ids: only these items can be recommended, for every user
                 (None = all).
-            exclude: never recommend these items, for every user.
+            exclude_ids: never recommend these items, for every user.
             views: as `recommend`, for every user.
             sorted: as `recommend`, for every user.
             request_id: the call's id, as `recommend`'s.
@@ -449,8 +449,8 @@ class Client:
         body = {
             "queries": queries,
             "k": k,
-            "include": _json_ids("include", _shared_ids("include", include)),
-            "exclude": _json_ids("exclude", _shared_ids("exclude", exclude)),
+            "include": _json_ids("include_ids", _shared_ids("include_ids", include_ids)),
+            "exclude": _json_ids("exclude_ids", _shared_ids("exclude_ids", exclude_ids)),
             "views": _views(views),
             "exclude_history": _bool(exclude_history),
             "sorted": _bool(sorted),
