@@ -69,7 +69,7 @@ SIGNATURES = {
     "similarity.dot_product": f"(matrix1, matrix2=None, *, {_SIM})",
     "similarity.jaccard": f"(matrix1, matrix2=None, *, {_SIM})",
     "similarity.p3alpha": f"(matrix1, matrix2=None, *, alpha=1.0, {_SIM})",
-    "similarity.rp3beta": f"(matrix1, matrix2=None, *, alpha=0.75, beta=0.3, {_SIM})",
+    "similarity.rp3beta": f"(matrix1, matrix2=None, *, alpha=0.75, beta=0.3, popularity_neighbor='sum', {_SIM})",
     "similarity.s_plus": "(matrix1, matrix2=None, *, tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, "
     "tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, "
     "popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=1.0, popularity_neighbor_exponent=0.3, "

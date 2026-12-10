@@ -100,7 +100,7 @@ def dot_product(
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'stabilized' and 'additive' are ignored here (no denominator to shrink).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -135,19 +135,14 @@ def dot_product(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "dot_product", cosine=False, denominator=False
-    )
     return _s_plus(
         matrix1,
         matrix2=matrix2,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -188,7 +183,6 @@ def cosine(
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -223,12 +217,8 @@ def cosine(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "cosine", cosine=True, denominator=True
-    )
     return _s_plus(
         matrix1,
         matrix2=matrix2,
@@ -236,9 +226,8 @@ def cosine(
         cosine_row_exponent=0.5,
         cosine_neighbor_exponent=0.5,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -282,7 +271,6 @@ def asymmetric_cosine(
             `alpha=1` weighs only matrix1; `alpha=0.5` is symmetric.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -317,12 +305,8 @@ def asymmetric_cosine(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "asymmetric_cosine", cosine=True, denominator=True
-    )
     if not 0 <= alpha <= 1:  # cosine_neighbor_exponent = 1 - alpha must stay >= 0; also rejects NaN
         raise ValueError(f"alpha must be in [0, 1], got {alpha}")
     return _s_plus(
@@ -332,9 +316,8 @@ def asymmetric_cosine(
         cosine_row_exponent=alpha,
         cosine_neighbor_exponent=1 - alpha,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -381,7 +364,7 @@ def tversky(
             (the pair rule in the Similarities guide).
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'additive' is ignored here (it shrinks the cosine norms only).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -416,12 +399,8 @@ def tversky(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "tversky", cosine=False, denominator=True
-    )
     return _s_plus(
         matrix1,
         matrix2=matrix2,
@@ -429,9 +408,8 @@ def tversky(
         tversky_alpha=alpha,
         tversky_beta=beta,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -473,7 +451,7 @@ def jaccard(
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'additive' is ignored here (it shrinks the cosine norms only).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -508,12 +486,8 @@ def jaccard(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "jaccard", cosine=False, denominator=True
-    )
     return _s_plus(
         matrix1,
         matrix2=matrix2,
@@ -521,9 +495,8 @@ def jaccard(
         tversky_alpha=1,
         tversky_beta=1,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -564,7 +537,7 @@ def dice(
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'additive' is ignored here (it shrinks the cosine norms only).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -599,12 +572,8 @@ def dice(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "dice", cosine=False, denominator=True
-    )
     return _s_plus(
         matrix1,
         matrix2=matrix2,
@@ -612,9 +581,8 @@ def dice(
         tversky_alpha=0.5,
         tversky_beta=0.5,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -660,7 +628,7 @@ def p3alpha(
         alpha: Exponent for transition probabilities to control popularity effect (> 0).
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'stabilized' and 'additive' are ignored here (no denominator to shrink).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -695,20 +663,15 @@ def p3alpha(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
     _check_scalar("alpha", alpha, strict=True)  # 0 makes every probability 1, < 0 inverts them
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "p3alpha", cosine=False, denominator=False
-    )
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         rows=rows,
         include_neighbors=include_neighbors,
@@ -732,6 +695,7 @@ def rp3beta(
     *,
     alpha: float = 0.75,
     beta: float = 0.3,
+    popularity_neighbor: Literal["sum"] | np.ndarray = "sum",
     k: int = 100,
     shrink: float = 0.0,
     shrink_type: Literal["stabilized", "bayesian", "additive"] = "stabilized",
@@ -751,16 +715,20 @@ def rp3beta(
     Args:
         matrix1: (n_rows, d) sparse matrix, e.g. `URM.T` for item-item: values finite,
             negative ones allowed (signed input,
-            an extension as in `p3alpha`; popularity is the column sum of |x|).
+            an extension as in `p3alpha`; the 'sum' popularity is the column sum of |x|).
         matrix2: (d, n_cols) sparse matrix; None = matrix1.T.
         alpha: Exponent for transition probabilities (> 0).
-        beta: Exponent to penalize popularity based on matrix2's column sums of |x| (>= 0).
+        beta: Exponent (>= 0) of the neighbor's popularity (`popularity_neighbor`), the penalty.
             The defaults (alpha 0.75, beta 0.3) are a starting point that held up on
             movies, music and fashion data; the best beta depends on the data
             (higher alpha wants lower beta): tune both.
+        popularity_neighbor: Where the neighbors' popularity comes from: 'sum' (the sum
+            of |x| over the column of matrix2, before the transition step: the item's
+            degree on binary input) or a custom array of length n_cols (finite, >= 0;
+            > 0 on columns with entries), as s_plus's `popularity_neighbor`.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'additive' is ignored here (it shrinks the cosine norms only).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -795,25 +763,20 @@ def rp3beta(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `verbose`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
     _check_scalar("alpha", alpha, strict=True)  # 0 makes every probability 1, < 0 inverts them
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink, shrink_type, "rp3beta", cosine=False, denominator=True
-    )
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,
         popularity_weight=1,
         popularity_row="sum",
-        popularity_neighbor="sum",
+        popularity_neighbor=popularity_neighbor,
         popularity_row_exponent=0,
         popularity_neighbor_exponent=beta,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         rows=rows,
         include_neighbors=include_neighbors,
@@ -911,7 +874,8 @@ def s_plus(
         input_neighbor_exponent: The same on matrix2, after `input_neighbor_norm`.
         k: Neighbors per row: the top-k scores kept in each output row.
         shrink: Shrinkage value (>= 0) that prevents instability when normalizations are small.
-            A shrink_type that would do nothing for this similarity raises ValueError.
+            'additive' is ignored when cosine_weight = 0, 'stabilized' when the three
+            weights are 0 (nothing to shrink).
         shrink_type: Type of shrinkage: 'stabilized', 'bayesian', 'additive'.
         threshold: Minimum similarity value to retain (>= 0).
         binary: Binarize both inputs before the computation.
@@ -946,16 +910,8 @@ def s_plus(
             `exclude_neighbors` of a wrong type, or a 0.x keyword renamed in 1.0
             (`target_rows`, `l1`, `pop1`, ...: the error names the new one).
         ValueError: on inputs of mismatched shapes, non-finite values, an
-            invalid parameter value, an empty `include_neighbors`, or a
-            `shrink_type` that does nothing for this similarity.
+            invalid parameter value or an empty `include_neighbors`.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink,
-        shrink_type,
-        "s_plus",
-        cosine=cosine_weight != 0,
-        denominator=tversky_weight != 0 or cosine_weight != 0 or popularity_weight != 0,
-    )
     return _s_plus(
         matrix1,
         matrix2=matrix2,
@@ -975,9 +931,8 @@ def s_plus(
         input_row_exponent=input_row_exponent,
         input_neighbor_exponent=input_neighbor_exponent,
         k=k,
-        stabilized_shrink=stabilized_shrink,
-        bayesian_shrink=bayesian_shrink,
-        additive_shrink=additive_shrink,
+        shrink=shrink,
+        shrink_type=shrink_type,
         threshold=threshold,
         binary=binary,
         rows=rows,
@@ -988,27 +943,3 @@ def s_plus(
         num_threads=num_threads,
         block_size=block_size,
     )
-
-
-def _shrink_values(
-    shrink: float, shrink_type: str, name: str, cosine: bool, denominator: bool
-) -> tuple[float, float, float]:
-    """
-    (stabilized, bayesian, additive) shrink for a similarity. Rejects a shrink
-    that would do nothing: additive is added to the cosine norms only, and
-    stabilized without a normalization term divides every score by the same
-    constant (ranking unchanged).
-    """
-    if shrink_type not in ("stabilized", "bayesian", "additive"):
-        raise ValueError("shrink_type must be one of 'stabilized', 'bayesian', or 'additive'")
-    _check_scalar("shrink", shrink)
-    if shrink != 0 and shrink_type == "additive" and not cosine:
-        raise ValueError(f"{name}: additive shrink only applies to a cosine term; use 'stabilized' or 'bayesian'")
-    if shrink != 0 and shrink_type == "stabilized" and not denominator:
-        raise ValueError(
-            f"{name}: stabilized shrink without a normalization only rescales the scores (same ranking); use 'bayesian'"
-        )
-    stabilized, bayesian, additive = (
-        shrink if shrink_type == t else 0.0 for t in ("stabilized", "bayesian", "additive")
-    )
-    return stabilized, bayesian, additive

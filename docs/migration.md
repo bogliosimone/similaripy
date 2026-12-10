@@ -54,8 +54,11 @@ can break your code come first; the full lists are at the end.
   `.astype(np.float64)`.
 - `block_size=0` (0.7.0's auto) raises `ValueError`; the default is `'auto'`.
 - Invalid parameters raise `ValueError` instead of a silent result: negative
-  weights or `threshold`, out-of-range ids, an empty `include_neighbors`, a shrink
-  that would do nothing (see [Validation](#details)).
+  weights or `threshold`, out-of-range ids, an empty `include_neighbors` (see
+  [Validation](#details)). A shrink that would do nothing is ignored, no error:
+  `additive` without a cosine term, `stabilized` on `dot_product` / `p3alpha`
+  (0.7.0 rescaled the scores by it, same ranking; see
+  [Shrinkage Types](similarity.md#shrinkage-types)).
 - Install: numpy `>= 1.23.5`, scipy `>= 1.15`; building from source needs
   Rust instead of a C compiler with OpenMP ([Build from source](installation.md#build-from-source));
   the `dev`, `bench` and `notebook` extras are gone.
@@ -114,9 +117,6 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
       or whose entries all sum to 0), which used to score every column: pass
       `None` for all columns. An empty `exclude_neighbors` is still accepted (it
       excludes nothing).
-    - A shrink that would do nothing: `additive` without a cosine term,
-      `stabilized` on `dot_product` / `p3alpha` (it only rescaled the scores);
-      see [Shrinkage Types](similarity.md#shrinkage-types).
     - `tversky` `alpha`/`beta` or `s_plus` `tversky_alpha`/`tversky_beta` (with `tversky_weight != 0`) pairs, not binary, whose
       denominator can be `<= 0`: when `alpha + beta > 1` on weighted input (e.g.
       `(3, 0.05)`, for which 0.7.0 silently dropped pairs), and when
