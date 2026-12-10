@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use similaripy_core::serve::views::{Kind, Modified, Record, View, ViewTable, Views};
-use similaripy_core::serve::{Layout, MAX_VIEWS, Model, Request, recommend};
+use similaripy_core::serving::{Kind, Modified, Record, View, ViewTable, Views};
+use similaripy_core::serving::{Layout, MAX_VIEWS, Model, Request, recommend};
 use similaripy_core::{CsrView, Error, Reason};
 
 /// An id no item has.

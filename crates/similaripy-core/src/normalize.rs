@@ -52,33 +52,6 @@ pub enum IdfMode {
     Bm25Robertson,
 }
 
-impl TfMode {
-    pub fn parse(s: &str) -> Result<Self, Error> {
-        Ok(match s {
-            "binary" => Self::Binary,
-            "raw" => Self::Raw,
-            "sqrt" => Self::Sqrt,
-            "freq" => Self::Freq,
-            "log" => Self::Log,
-            _ => return Err(Error::InvalidInput(format!("unknown tf_mode '{s}'"))),
-        })
-    }
-}
-
-impl IdfMode {
-    pub fn parse(s: &str) -> Result<Self, Error> {
-        Ok(match s {
-            "unary" => Self::Unary,
-            "base" => Self::Base,
-            "smooth" => Self::Smooth,
-            "prob" => Self::Prob,
-            "bm25" => Self::Bm25,
-            "bm25_robertson" => Self::Bm25Robertson,
-            _ => return Err(Error::InvalidInput(format!("unknown idf_mode '{s}'"))),
-        })
-    }
-}
-
 /// Divides each row or column by its l1 / l2 / max norm (sum of |x|, sqrt of
 /// the sum of x^2, largest |x|: signed values keep their signs). Empty
 /// vectors and zero norms are left unchanged.

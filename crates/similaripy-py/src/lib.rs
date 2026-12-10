@@ -18,7 +18,8 @@ use pyo3::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use progress::ProgressBar;
-use similaripy_core::{Error, Params};
+use similaripy_core::Error;
+use similaripy_core::similarity::Params;
 
 pub(crate) fn to_py(e: Error) -> PyErr {
     match e {
@@ -156,7 +157,7 @@ fn group_interactions<'py>(
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<f32>>,
 )> {
-    use similaripy_core::prep::Duplicates;
+    use similaripy_core::preprocessing::Duplicates;
     let duplicates = match duplicates {
         "sum" => Duplicates::Sum,
         "first" => Duplicates::First,
@@ -173,7 +174,7 @@ fn group_interactions<'py>(
     let g = py
         .detach(|| {
             with_pool(0, || {
-                similaripy_core::prep::group_interactions(
+                similaripy_core::preprocessing::group_interactions(
                     rows, cols, values, t, n_rows, n_cols, duplicates,
                 )
             })
@@ -197,7 +198,7 @@ fn auto_block_size(n_cols: usize, num_threads: usize, col_bytes: usize) -> usize
     } else {
         num_threads
     };
-    similaripy_core::block::auto_block_size(n_cols, threads, col_bytes)
+    similaripy_core::auto_block_size(n_cols, threads, col_bytes)
 }
 
 #[pymodule]
@@ -206,7 +207,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DEFAULT_BLOCK_SIZE", similaripy_core::DEFAULT_BLOCK_SIZE)?;
     // The serving defaults (k, exclude_history, sorted): the Python signatures'
     // literals are checked against them (tests/test_serve.py).
-    let d = similaripy_core::serve::Request::default();
+    let d = similaripy_core::serving::Request::default();
     m.add("REQUEST_DEFAULTS", (d.k, d.exclude_history, d.sorted))?;
     m.add_function(wrap_pyfunction!(similarity::similarity, m)?)?;
     m.add_function(wrap_pyfunction!(auto_block_size, m)?)?;

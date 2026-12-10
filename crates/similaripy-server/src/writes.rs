@@ -18,8 +18,8 @@ use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
-use similaripy_core::serve::view_file::valid_name;
-use similaripy_core::serve::views::{Kind, Record};
+use similaripy_core::serving::valid_name;
+use similaripy_core::serving::{Kind, Record};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::config::secs;

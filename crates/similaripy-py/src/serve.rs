@@ -13,12 +13,13 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
-use similaripy_core::serve::views::{Change, Kind, Modified, Record, View, ViewTable, Views};
-use similaripy_core::serve::{
-    BatchRequest, BlockSize, Entry, Layout, Lists, Model, Request, ScoreRequest, recommend,
-    recommend_batch, score, score_batch,
+use similaripy_core::serving::{
+    BatchRequest, Entry, Layout, Lists, Model, Request, ScoreRequest, recommend, recommend_batch,
+    score, score_batch,
 };
+use similaripy_core::serving::{Change, Kind, Modified, Record, View, ViewTable, Views};
 
 use crate::{to_py, with_pool};
 

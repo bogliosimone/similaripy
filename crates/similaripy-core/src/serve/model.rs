@@ -343,6 +343,7 @@ impl Model {
 
     /// A model (no mask) from `parts` (pickling, loading), checked as a
     /// build's output.
+    #[doc(hidden)] // the binding's pickles
     pub fn from_parts(
         indptr: Vec<i64>,
         pairs: Vec<Entry>,
@@ -477,6 +478,7 @@ impl Model {
     }
 
     /// Items the view's mask allows (n_items without a mask).
+    #[doc(hidden)] // tests
     pub fn n_allowed(&self) -> usize {
         self.n_allowed
     }
@@ -486,6 +488,7 @@ impl Model {
         Arc::ptr_eq(&self.core, &other.core)
     }
 
+    #[doc(hidden)] // the binding's pickles
     pub fn parts(&self) -> Parts<'_> {
         Parts {
             indptr: &self.indptr,

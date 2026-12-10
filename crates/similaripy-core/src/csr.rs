@@ -104,7 +104,7 @@ impl<'a> CsrView<'a> {
         (self.indptr, self.indices, self.data)
     }
 
-    pub fn indices_sorted(&self) -> bool {
+    pub(crate) fn indices_sorted(&self) -> bool {
         rows_sorted(self.indptr, self.indices)
     }
 

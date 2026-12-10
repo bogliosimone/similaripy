@@ -22,8 +22,10 @@ use std::time::Instant;
 use crate::Error;
 use crate::block::{BlockSize, auto_block_size};
 use crate::csr::{CsrPattern, CsrView};
-use crate::kernel::{Inputs, Params, compute};
+use crate::kernel::{Inputs, compute};
 use crate::prep::Csr;
+
+pub use crate::kernel::Params;
 
 /// Popularity of one side: none (ones), 'sum' (sums of |x|,
 /// row sums for m1, column sums for m2), or one weight per row / column

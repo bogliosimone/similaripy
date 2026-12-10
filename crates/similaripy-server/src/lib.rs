@@ -40,8 +40,8 @@ use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use serde::{Deserialize, Serialize};
-use similaripy_core::serve::views::ViewTable;
-use similaripy_core::serve::{MAX_VIEWS, Model, Request, ScoreRequest, Stats, Worker};
+use similaripy_core::serving::ViewTable;
+use similaripy_core::serving::{MAX_VIEWS, Model, Request, ScoreRequest, Stats, Worker};
 use similaripy_core::{Error, Reason};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 

@@ -35,8 +35,8 @@ mod request;
 pub mod view_file;
 pub mod views;
 
-pub use batch::{Batch, BatchRequest, Lists, recommend_batch, score_batch};
-pub use model::{BlockSize, CLUSTER_HEAD, Core, Entry, FORMAT, Layout, Model, Parts};
+pub use batch::{BatchRequest, Lists, recommend_batch, score_batch};
+pub use model::{Entry, FORMAT, Layout, Model, Parts};
 pub use request::{MAX_VIEWS, Request, ScoreRequest, Stats, Worker, recommend, score};
 
 use crate::{Error, Reason};

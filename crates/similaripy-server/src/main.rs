@@ -5,7 +5,7 @@
 use std::net::TcpListener;
 use std::sync::Arc;
 
-use similaripy_core::serve::Model;
+use similaripy_core::serving::Model;
 use similaripy_server::config::{Cli, parse, version};
 use similaripy_server::{App, log, router, serve, serve_writes, write_router};
 

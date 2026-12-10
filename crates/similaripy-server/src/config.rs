@@ -9,8 +9,9 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use similaripy_core::block::perf_cores;
-use similaripy_core::serve::{BlockSize, FORMAT};
+use similaripy_core::BlockSize;
+use similaripy_core::perf_cores;
+use similaripy_core::serving::FORMAT;
 use toml::{Table, Value};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
