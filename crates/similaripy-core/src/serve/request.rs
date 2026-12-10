@@ -34,6 +34,7 @@ pub const MAX_VIEWS: usize = 8;
 /// indices without them); ids the model doesn't have are ignored everywhere.
 /// `Default`: the library's defaults (k 10, exclude_history, sorted), no history,
 /// no rules: set what differs, `..Default::default()` for the rest.
+#[derive(Debug)]
 pub struct Request<'a> {
     pub ids: &'a [i64],
     /// One finite weight per id; None = all 1.0.
@@ -74,7 +75,7 @@ impl Default for Request<'_> {
 
 /// One history and the items to score (`Worker::score`): ids as `Request`'s,
 /// `views` as `Request::views` (an item one of them excludes scores 0.0).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ScoreRequest<'a> {
     pub ids: &'a [i64],
     /// One finite weight per id; None = all 1.0.
@@ -138,6 +139,16 @@ pub struct Worker {
     out: Vec<(u32, f32)>,
     /// `score`'s candidates: (internal id, position in `items`).
     cand: Vec<(u32, u32)>,
+}
+
+/// Settings and counters; the scratch buffers left out.
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Worker")
+            .field("block", &self.block)
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Worker {

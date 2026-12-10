@@ -1,5 +1,7 @@
 //! SimilariPy core: top-K sparse similarity kernels in pure Rust.
 
+#![warn(missing_debug_implementations)]
+
 mod block;
 mod csr;
 mod kernel;
@@ -47,8 +49,8 @@ pub mod serving {
         Change, Kind, Modified, Record, View, ViewTable, Views, valid_name,
     };
     pub use crate::serve::{
-        BatchRequest, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreRequest, Stats,
-        Worker, recommend, recommend_batch, score, score_batch,
+        BatchRequest, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
+        ScoreRequest, Stats, Worker, recommend, recommend_batch, score, score_batch,
     };
     /// The binding's pickles (`Model::parts` / `from_parts`).
     #[doc(hidden)]
@@ -62,6 +64,7 @@ pub mod serving {
 pub const DEFAULT_BLOCK_SIZE: usize = 262_144;
 
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     InvalidInput(String),
     /// A file system error (saved models): kind + message with the path.

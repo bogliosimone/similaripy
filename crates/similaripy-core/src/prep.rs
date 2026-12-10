@@ -207,6 +207,7 @@ fn par_leaves_from<I: Send, V: Send, F>(
 
 /// What a repeated (row, col) pair keeps in `group_interactions`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum Duplicates {
     Sum,
     First,
@@ -324,6 +325,7 @@ pub fn group_interactions(
 /// A caller's sparse matrix, borrowed (scipy's arrays): `indptr` + `indices`,
 /// or COO `rows` + `cols`, of one index type `I` (i32 | i64: scipy never mixes
 /// them), values `V` (f32 | f64).
+#[derive(Debug)]
 pub enum Sparse<'a, I, V> {
     Csr {
         indptr: &'a [I],
@@ -344,6 +346,7 @@ pub enum Sparse<'a, I, V> {
 
 /// An owned canonical CSR: rows sorted by column, duplicates summed, no
 /// stored zeros. `indices`/`data` may have spare capacity past `indptr[-1]`.
+#[derive(Debug)]
 pub struct Csr<T> {
     pub indptr: Vec<i64>,
     pub indices: Vec<i32>,

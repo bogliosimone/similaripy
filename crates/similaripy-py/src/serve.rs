@@ -16,8 +16,8 @@ use pyo3::types::PyDict;
 use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
 use similaripy_core::serving::{
-    BatchRequest, Entry, Layout, Lists, Model, Request, ScoreRequest, recommend, recommend_batch,
-    score, score_batch,
+    BatchRequest, Entry, Layout, Lists, Model, Request, ScoreBatchRequest, ScoreRequest, recommend,
+    recommend_batch, score, score_batch,
 };
 use similaripy_core::serving::{Change, Kind, Modified, Record, View, ViewTable, Views};
 
@@ -460,7 +460,16 @@ impl PyModel {
         let out = py
             .detach(|| {
                 with_pool(num_threads, || {
-                    score_batch(model, block_size, histories, weights, items, &views)
+                    score_batch(
+                        model,
+                        block_size,
+                        &ScoreBatchRequest {
+                            histories,
+                            weights,
+                            items,
+                            views: &views,
+                        },
+                    )
                 })
             })
             .map_err(to_py)?;

@@ -61,7 +61,7 @@ fn rows_sorted(indptr: &[i64], indices: &[i32]) -> bool {
 }
 
 /// A CSR matrix with values. Indices within a row need not be sorted.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct CsrView<'a> {
     indptr: &'a [i64],
     indices: &'a [i32],

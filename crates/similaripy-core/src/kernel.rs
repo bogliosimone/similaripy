@@ -48,7 +48,7 @@ impl<'a> Norms<'a> {
 }
 
 /// Scoring weights, same meaning as the `s_plus` arguments.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Params {
     pub tversky_weight: f32,
     pub cosine_weight: f32,

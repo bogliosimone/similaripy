@@ -355,6 +355,7 @@ pub(crate) fn similarity<'py>(
                     Some(bar) => core::similarity(a, b, n_cols, o, &|| bar.tick(), |p| match p {
                         Phase::Prep => bar.phase("Preprocessing", "prep"),
                         Phase::Compute { rows } => bar.rows_phase("Computing", "compute", rows),
+                        _ => {} // a phase this binding doesn't name: the bar stays put
                     }),
                     None => core::similarity(a, b, n_cols, o, &|| {}, |_| {}),
                 }

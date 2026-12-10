@@ -8,8 +8,8 @@ use proptest::prelude::*;
 use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
 use similaripy_core::serving::{
-    BatchRequest, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreRequest, Stats, Worker,
-    recommend, recommend_batch, score, score_batch,
+    BatchRequest, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest, ScoreRequest,
+    Stats, Worker, recommend, recommend_batch, score, score_batch,
 };
 
 #[derive(Debug, Clone)]
@@ -129,6 +129,7 @@ fn reference_order(s: &[Vec<f32>], order: Layout, head: usize) -> Vec<i32> {
             pop.extend(tail);
             pop
         }
+        _ => unimplemented!("a new layout: add its reference order"),
     }
 }
 
@@ -545,11 +546,13 @@ proptest! {
         let flat = score_batch(
             &m,
             block_size(block),
-            Lists { offsets: &[0, h, h, 2 * h], ids: &both },
-            w2.as_deref(),
-            Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
-            &[],
-        ).unwrap();
+            &ScoreBatchRequest {
+                histories: Lists { offsets: &[0, h, h, 2 * h], ids: &both },
+                weights: w2.as_deref(),
+                items: Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
+                views: &[],
+            },
+       ).unwrap();
         prop_assert_eq!(bits(&flat[..k as usize]), bits(&single));
         prop_assert!(flat[k as usize..].iter().all(|&v| v == 0.0));
     }
@@ -678,11 +681,13 @@ proptest! {
         let flat = score_batch(
             &served,
             block_size(block),
-            Lists { offsets: &offsets, ids: &both },
-            w2.as_deref(),
-            Lists { offsets: &[0, k, 2 * k], ids: &it2 },
-            &views,
-        ).unwrap();
+            &ScoreBatchRequest {
+                histories: Lists { offsets: &offsets, ids: &both },
+                weights: w2.as_deref(),
+                items: Lists { offsets: &[0, k, 2 * k], ids: &it2 },
+                views: &views,
+            },
+       ).unwrap();
         prop_assert_eq!(bits(&flat), bits(&[&want_s[..], &want_s[..]].concat()));
     }
 }

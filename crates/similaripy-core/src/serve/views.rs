@@ -194,6 +194,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 
 /// A view's content, before it has a name and a state: its kind and mask
 /// (a `Model` view of the served model) and the counts read from them.
+#[derive(Debug)]
 pub struct Mask {
     model: Model,
     kind: Kind,
@@ -251,7 +252,7 @@ fn clear_tail(bits: &mut [u64], n: usize) {
 
 /// A named view's state: its content, `version` (1 at creation, +1 per
 /// change) and `modified`. A clone shares the content.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct View {
     mask: Arc<Mask>,
     version: u64,
@@ -318,7 +319,7 @@ pub struct Change {
 }
 
 /// One picture of a table: what a request or a batch reads.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Views {
     views: BTreeMap<String, Arc<View>>,
     /// The latest `modified` ever stamped or installed (µs): the next one
@@ -391,6 +392,7 @@ fn check_name(name: &str) -> Result<(), Error> {
 
 /// The named views of one model. Every method takes `&self`: share it across
 /// threads as it is.
+#[derive(Debug)]
 pub struct ViewTable {
     /// The model with no mask: what every view's mask is built over.
     base: Model,
