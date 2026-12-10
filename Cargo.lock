@@ -2110,6 +2110,7 @@ dependencies = [
  "itoa",
  "libc",
  "object_store",
+ "proptest",
  "prost",
  "protox",
  "serde",

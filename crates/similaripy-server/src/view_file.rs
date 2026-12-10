@@ -1,19 +1,11 @@
-//! View files: `ViewFile`, one view in a server's private views store
+//! View files: `ViewFile`, one view in the server's private views store
 //! (design-1.0 rule 6): a view's state and ids in one file, bytes in and
-//! out (the server reads and writes the store). Internal: no public spec, no
+//! out (`views` reads and writes the store). Internal: no public spec, no
 //! Python function.
 //!
 //! Cold code: files, never the request path.
 
-use super::views::{Kind, Modified};
-use crate::{Error, Reason};
-
-/// A view name: 1-64 of `a-z 0-9 _ -` (Prometheus labels and URLs without
-/// escaping, settable as a flag value, no path separator).
-pub fn valid_name(name: &str) -> bool {
-    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b);
-    (1..=64).contains(&name.len()) && name.bytes().all(ok)
-}
+use similaripy_core::serving::{Kind, Modified};
 
 /// One view in a server's views store: its state and its ids as given (order,
 /// duplicates and ids a model doesn't know kept, so a later model finds
@@ -61,15 +53,13 @@ impl ViewFile {
         s.into_bytes()
     }
 
-    /// The file `encode` writes. `Reason::ViewFile`: not UTF-8, another
+    /// The file `encode` writes. Err (the message): not UTF-8, another
     /// format line, header lines missing, repeated or out of order, a space
     /// or `\r` anywhere, version 0, an id count other than `count`, a missing
     /// last `\n`. (A number with a `+` or leading zeros reads as its value.)
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let bad = |line: usize, what: &str| -> Error {
-            Error::Request(Reason::ViewFile, format!("view file, line {line}: {what}"))
-        };
-        let whole = |what: &str| Error::Request(Reason::ViewFile, format!("view file: {what}"));
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let bad = |line: usize, what: &str| format!("view file, line {line}: {what}");
+        let whole = |what: &str| format!("view file: {what}");
         let text = std::str::from_utf8(bytes).map_err(|_| whole("not UTF-8"))?;
         let Some(body) = text.strip_suffix('\n') else {
             return Err(whole("cut (no final newline)"));
@@ -78,7 +68,7 @@ impl ViewFile {
         if lines.next() != Some(FORMAT_LINE) {
             return Err(bad(1, "not a similaripy-view 1 file"));
         }
-        let mut header = |n: usize, key: &str| -> Result<&str, Error> {
+        let mut header = |n: usize, key: &str| -> Result<&str, String> {
             lines
                 .next()
                 .and_then(|l| l.strip_prefix(key)?.strip_prefix(' '))
@@ -113,28 +103,5 @@ impl ViewFile {
             modified,
             ids,
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names() {
-        for ok in ["a", "in_stock", "eu-2026", &"x".repeat(64)] {
-            assert!(valid_name(ok), "{ok}");
-        }
-        for bad in [
-            "",
-            "InStock",
-            "in.stock",
-            "a b",
-            "../x",
-            "a/b",
-            &"x".repeat(65),
-        ] {
-            assert!(!valid_name(bad), "{bad}");
-        }
     }
 }

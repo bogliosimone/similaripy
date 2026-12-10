@@ -38,6 +38,9 @@ toml = "1.1.6"
 tonic = { version = "0.14.9", default-features = false, features = ["codegen", "router", "transport"] }
 tonic-prost = "0.14.9"
 
+[dev-dependencies]
+proptest = "1.12"
+
 [build-dependencies]
 # protox: .proto compiled in Rust (no protoc on dev machines or CI)
 protox = "0.10.0"

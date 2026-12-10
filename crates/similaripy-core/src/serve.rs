@@ -24,15 +24,13 @@
 //!
 //! Files: `model` (build, the one check, save/load, views), `ids` (id maps),
 //! `request` (the worker, one history), `batch` (many histories, shared
-//! options), `view_file` (view files: the views store's format, the server's
-//! id folder), `views` (named views: the
-//! table, lock-free reads, compare-and-swap writes).
+//! options), `views` (named views: the table, lock-free reads,
+//! compare-and-swap writes, the name rule).
 
 mod batch;
 mod ids;
 mod model;
 mod request;
-pub mod view_file;
 pub mod views;
 
 pub use batch::{BatchRequest, Lists, recommend_batch, score_batch};

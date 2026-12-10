@@ -161,7 +161,7 @@ pub struct Info<'a> {
     pub block: usize,
     pub items: usize,
     pub recommendable_items: usize,
-    /// Per view; names need no escaping (`view_file::valid_name`).
+    /// Per view; names need no escaping (`serving::valid_name`).
     pub views: Vec<ViewLine>,
     /// View checks that added, rebuilt or removed a view and the last one
     /// (Unix seconds, 0 = none).

@@ -55,6 +55,7 @@ pub mod client;
 pub mod config;
 pub mod log;
 mod metrics;
+pub mod view_file;
 mod views;
 mod writes;
 
@@ -244,7 +245,6 @@ impl From<Error> for Fail {
             Error::Request(Reason::ViewName, _) => Code::BadViewName,
             Error::Request(Reason::ViewKind, _) => Code::BadViewKind,
             Error::Request(Reason::ViewUpdate, _) => Code::BadViewUpdate,
-            // ViewFile: a store fault.
             _ => Code::Internal,
         };
         Fail(code, e.to_string())

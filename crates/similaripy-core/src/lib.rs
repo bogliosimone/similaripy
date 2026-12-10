@@ -40,14 +40,12 @@ pub mod normalization {
 /// Serving: top-K items for a history from an item-item model, named views,
 /// batches, saved models.
 pub mod serving {
-    /// The server's views store format (moves to the server crate).
-    #[doc(hidden)]
-    pub use crate::serve::view_file::ViewFile;
-    pub use crate::serve::view_file::valid_name;
     /// Views restored in a given state (pickles, the server's views store).
     #[doc(hidden)]
     pub use crate::serve::views::Mask;
-    pub use crate::serve::views::{Change, Kind, Modified, Record, View, ViewTable, Views};
+    pub use crate::serve::views::{
+        Change, Kind, Modified, Record, View, ViewTable, Views, valid_name,
+    };
     pub use crate::serve::{
         BatchRequest, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreRequest, Stats,
         Worker, recommend, recommend_batch, score, score_batch,
@@ -83,16 +81,13 @@ pub enum Reason {
     TooManyViews,
     /// No view by that name (a request, an update, a delete, a get).
     UnknownView,
-    /// A view name outside the one rule (`serve::view_file::valid_name`).
+    /// A view name outside the one rule (`serving::valid_name`).
     ViewName,
     /// A view kind other than include / exclude.
     ViewKind,
     /// A change the view can't take: an update with the same id in `add`
     /// and `remove`, or a view already at the last `version`.
     ViewUpdate,
-    /// A view file (`serve::view_file::ViewFile`) that is not one: another
-    /// format, a bad header, cut.
-    ViewFile,
 }
 
 impl std::fmt::Display for Error {
