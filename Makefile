@@ -6,16 +6,21 @@ install-dev:
 test-dev:
 	uv run pytest
 
-# What CI's lint, docs, Rust and test jobs run (Miri and wheels stay in CI)
-.PHONY: check
-check:
+# CI's lint, rust and docs jobs call these targets; check = them + the tests (Miri and wheels stay in CI)
+.PHONY: check lint rust docs-build
+check: lint rust test-dev docs-build
+
+lint:
 	uv run --only-group lint ruff check
 	uv run --only-group lint ruff format --check
 	uv check --no-install-project --group lint --preview-features check-command
+
+rust:
 	cargo fmt --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo test --workspace
-	uv run pytest
+
+docs-build:
 	rm -rf .cache  # as make docs: zensical caches API pages by their .md, not the docstrings
 	uv run --only-group docs zensical build --strict
 
@@ -31,10 +36,6 @@ MIRI_TOOLCHAIN ?= nightly
 test-miri:
 	MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows -Zmiri-ignore-leaks" cargo +$(MIRI_TOOLCHAIN) miri nextest run -p similaripy-core
 
-.PHONY: build
-build:
-	uv build
-
 .PHONY: benchmark-similarity-small
 benchmark-similarity-small:
 	uv run --group bench python benchmarks/run.py similarity --dataset movielens --version 32m
@@ -42,10 +43,6 @@ benchmark-similarity-small:
 .PHONY: benchmark-similarity-medium
 benchmark-similarity-medium:
 	uv run --group bench python benchmarks/run.py similarity --dataset yambda --version 50m
-
-.PHONY: benchmark-similarity-large
-benchmark-similarity-large:
-	uv run --group bench python benchmarks/run.py similarity --dataset yambda --version 500m
 
 # The crosslib adapters' tests under the pinned libraries of this platform (CI doesn't install them): run at every pin bump
 CROSSLIB_LOCK := benchmarks/crosslib-lock-$(shell uname -s | tr A-Z a-z)-$(shell uname -m).txt

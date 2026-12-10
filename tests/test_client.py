@@ -20,23 +20,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 import scipy.sparse as sp
+from _helpers import same_answer, same_answer_set
 
 from similaripy import client as client_module
 from similaripy.client import Client, ServerError
 from similaripy.serving import SparseKNN
 
 MODEL = Path(__file__).parent / "data" / "sparseknn-format1"  # items 10, 20, ..., 70
-
-
-def _same(a, b):
-    """Equal ids and equal score bits."""
-    return np.array_equal(a[0], b[0]) and np.array_equal(a[1].view(np.int32), b[1].view(np.int32))
-
-
-def _same_set(a, b):
-    """sorted=False: the same (id, score bits) pairs, in any order."""
-    pairs = lambda r: sorted(zip(r[0].tolist(), r[1].view(np.int32).tolist()))
-    return pairs(a) == pairs(b)
 
 
 def _wait(pred, what, timeout=10.0):
@@ -136,9 +126,9 @@ def test_same_answer_as_the_library(client, model, history, opts):
     for k in (0, 1, 3, 10):
         got = client.recommend(np.array(history, dtype=np.int64), k=k, **opts)
         assert got[0].dtype == np.int64 and got[1].dtype == np.float32
-        assert _same(got, model.recommend(history, k=k, **opts)), k
+        assert same_answer(got, model.recommend(history, k=k, **opts)), k
         unsorted = client.recommend(history, k=k, sorted=False, **opts)
-        assert _same_set(unsorted, model.recommend(history, k=k, sorted=False, **opts)), k
+        assert same_answer_set(unsorted, model.recommend(history, k=k, sorted=False, **opts)), k
     w = opts.get("weights")
     ids = [70, 10, 99, 10, 30]
     got = client.score(history, ids, weights=w)
@@ -149,7 +139,7 @@ def test_same_answer_as_the_library(client, model, history, opts):
 
 def test_defaults_are_the_library_defaults(client, model):
     """k 10, sorted, history excluded: the request's defaults, sent by the client (rule 1)."""
-    assert _same(client.recommend([20, 40]), model.recommend([20, 40]))
+    assert same_answer(client.recommend([20, 40]), model.recommend([20, 40]))
 
 
 def test_return_info_and_request_id(client):
@@ -212,10 +202,10 @@ def test_batches_same_answer_as_the_library(client, model):
         for k in (0, 3, 10):
             got = client.recommend_batch(hists, weights=weights, k=k, **opts)
             want = model.recommend_batch(hists, weights=weights, k=k, **opts)
-            assert len(got[0]) == len(hists) and all(map(_same, zip(*got), zip(*want))), (opts, k)
+            assert len(got[0]) == len(hists) and all(map(same_answer, zip(*got), zip(*want))), (opts, k)
             got = client.recommend_batch(hists, weights=weights, k=k, sorted=False, **opts)
             want = model.recommend_batch(hists, weights=weights, k=k, sorted=False, **opts)
-            assert all(map(_same_set, zip(*got), zip(*want))), (opts, k)
+            assert all(map(same_answer_set, zip(*got), zip(*want))), (opts, k)
     got, want = client.score_batch(hists, ids, weights=weights), model.score_batch(hists, ids, weights=weights)
     assert all(g.dtype == np.float32 and np.array_equal(g.view(np.int32), w.view(np.int32)) for g, w in zip(got, want))
     assert client.recommend_batch([]) == ([], []) and client.score_batch([], []) == []
@@ -347,12 +337,12 @@ def test_threads_share_a_client(url, model):
     if _has_grpc():
         with Client(url, transport="grpc", max_connections=3) as c, ThreadPoolExecutor(8) as pool:
             got = list(pool.map(lambda h: c.recommend(h, k=3), hists))
-            assert all(_same(g, model.recommend(h, k=3)) for g, h in zip(got, hists))
+            assert all(same_answer(g, model.recommend(h, k=3)) for g, h in zip(got, hists))
             assert len(c._channels) == 3
     with Client(url, max_connections=3) as c:
         with ThreadPoolExecutor(8) as pool:
             got = list(pool.map(lambda h: c.recommend(h, k=3), hists))
-        assert all(_same(g, model.recommend(h, k=3)) for g, h in zip(got, hists))
+        assert all(same_answer(g, model.recommend(h, k=3)) for g, h in zip(got, hists))
         assert 1 <= len(c._idle) <= 3  # the pool's cap
         c.close()
         assert c._idle == [] and c.recommend([20], k=1)[0].tolist() == [30]  # reopens
@@ -631,7 +621,7 @@ def test_same_answers_as_the_library_on_a_larger_model(synthetic, transport):
         for views in (None, ["stock"], ["stock", "blocked"]):
             for opts in ({"k": 10}, {"k": 100, "include_ids": pick(500)}, {"k": 2000, "exclude_ids": pick(300)}):
                 opts = {**opts, "views": views}
-                for srt, same in ((True, _same), (False, _same_set)):
+                for srt, same in ((True, same_answer), (False, same_answer_set)):
                     got = c.recommend_batch(hists, weights=weights, sorted=srt, **opts)
                     want = m.recommend_batch(hists, weights=weights, sorted=srt, **opts)
                     assert all(map(same, zip(*got), zip(*want))), (views, opts, srt)
@@ -673,7 +663,7 @@ def test_grpc_large_answer_and_failures(synthetic, url):
         got = g.recommend_batch(hists, k=2000, exclude_history=False)
     assert sum(i.size for i in got[0]) * 12 > 4 << 20  # ids + scores bytes: past 4 MiB
     want = m.recommend_batch(hists, k=2000, exclude_history=False)
-    assert all(map(_same, zip(*got), zip(*want)))
+    assert all(map(same_answer, zip(*got), zip(*want)))
     with pytest.raises(ConnectionError):
         Client("http://127.0.0.1:9", transport="grpc", timeout=1.0).recommend([1])
     s = socket.create_server(("127.0.0.1", 0))  # accepts, never answers
@@ -777,7 +767,7 @@ def test_views_same_as_the_library(writer):
             r["error"] is None for r in listed
         )
         for views in (["stock"], ["blocked"], ["stock", "blocked"]):
-            assert _same(c.recommend([20, 40], views=views), m.recommend([20, 40], views=views))
+            assert same_answer(c.recommend([20, 40], views=views), m.recommend([20, 40], views=views))
             assert np.array_equal(c.score([20], [30, 60, 70], views=views), m.score([20], [30, 60, 70], views=views))
         # unknown ids only: a change in the store (kept for a later model), none in process
         got, want = both(lambda x: x.update_view("stock", add=[999]))

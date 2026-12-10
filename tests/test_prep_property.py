@@ -5,6 +5,7 @@ Skipped without hypothesis (packagers running the tests with pytest only)."""
 import numpy as np
 import pytest
 import scipy.sparse as sp
+from _helpers import raw_csr
 from test_similarity import _CASES, _SIGNED_CASES, _check_scores, _dense_scores, _drop_cancellation_noise
 
 import similaripy as sim
@@ -48,10 +49,7 @@ def test_random_raw_input_matches_dense_reference(case):
     r, c, v = (np.array(x, dtype=np.int64) for x in zip(*entries)) if entries else (np.zeros(0, np.int64),) * 3
     m = sp.coo_array((v.astype(np.float32), (r, c)), shape=shape)
     if fmt == "csr":  # raw CSR: rows grouped, columns unsorted, duplicates and zeros kept
-        order = np.argsort(r, kind="stable")
-        m = sp.csr_array(
-            (v[order].astype(np.float32), c[order], np.searchsorted(r[order], np.arange(shape[0] + 1))), shape=shape
-        )
+        m = raw_csr(r, c, v.astype(np.float32), shape)
     scores = _dense_scores(m, name, kw)
     if exclude_neighbors:
         scores[:, exclude_neighbors] = 0

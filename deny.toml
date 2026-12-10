@@ -1,10 +1,4 @@
 # cargo-deny (supply-chain CI job): RustSec advisories, licenses, sources.
-[graph]
-all-features = true
-
-[advisories]
-ignore = []
-
 [licenses]
 # Every license in the dependency tree today; a new one fails the job for review
 allow = [

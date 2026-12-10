@@ -19,7 +19,7 @@ import scipy.sparse as sp
 from numpy.typing import ArrayLike
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
-from ._s_plus import _canonical_csr, _indptr_dtype
+from ._s_plus import _canonical_csr, _csr_output
 from .serving import _check_ids, _ids
 
 __all__ = ["interactions_to_histories", "interactions_to_urm", "rank_decay", "time_decay", "urm_to_histories"]
@@ -149,8 +149,7 @@ def interactions_to_urm(
         n_cols=item_ids.size,
         duplicates=duplicates,
     )
-    indptr = indptr.astype(_indptr_dtype(data.size), copy=False)  # int64 past 2^31 - 1 pairs (indices too: scipy)
-    return sp.csr_array((data, indices, indptr), shape=(user_ids.size, item_ids.size)), user_ids, item_ids
+    return _csr_output(data, indices, indptr, (user_ids.size, item_ids.size)), user_ids, item_ids
 
 
 def interactions_to_histories(
@@ -285,10 +284,6 @@ def _user_codes(users, n: int) -> tuple[np.ndarray, int]:
     return codes, vocab.size
 
 
-def _weights(age: np.ndarray, shape: str, scale: float, exponent) -> np.ndarray:
-    return _core.decay_weights(age=age, shape=shape, scale=scale, exponent=exponent)
-
-
 def time_decay(
     timestamps: ArrayLike,
     *,
@@ -363,7 +358,7 @@ def time_decay(
             raise TypeError("reference and timestamps must both be datetimes or both be numbers (same units)")
         ref = float((ref - np.datetime64(0, "s")) / np.timedelta64(1, "s")) if dates else float(ref)
         age = ref - t
-    return _weights(age, shape, scale, exponent)
+    return _core.decay_weights(age=age, shape=shape, scale=scale, exponent=exponent)
 
 
 def rank_decay(
@@ -425,4 +420,4 @@ def rank_decay(
     else:
         codes, n_users = _user_codes(users, np.asarray(users).size if t is None else t.size)
     age = _core.user_ages(users=codes, n_users=n_users, t=t, kind="rank")
-    return _weights(age, shape, scale, exponent)
+    return _core.decay_weights(age=age, shape=shape, scale=scale, exponent=exponent)
