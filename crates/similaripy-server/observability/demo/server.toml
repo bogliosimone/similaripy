@@ -1,9 +1,9 @@
 # The demo model (tests/data/sparseknn-format1: ids 10..70) with small limits,
 # so demo/requests.jsonl moves every panel: k 100 > max_k (bad request),
-# 10 ids > max_history (truncated), ids 99 / 1000 (unknown), two views.
+# 10 ids > max_history_ids (truncated), ids 99 / 1000 (unknown), two views.
 [limits]
 max_k = 50
-max_history = 8
+max_history_ids = 8
 
 # The views store, a volume shared by the two instances (compose.yaml): the
 # writer (`server`, views.write_addr set in compose.yaml) writes it, the

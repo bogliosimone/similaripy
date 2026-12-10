@@ -29,17 +29,17 @@ block_size = "auto"
 # A larger k is rejected (400 k_over_max).
 max_k = 2000
 # History ids a request uses; 0 = no cap (as Python).
-max_history = 0
-# A longer history: "keep_first" or "keep_last" (the max_history ids kept:
+max_history_ids = 0
+# A longer history: "keep_first" or "keep_last" (the max_history_ids kept:
 # keep_first if clients send newest first, e.g. an event store read newest
 # first with a limit; keep_last if they append, oldest first) or "reject"
-# (400 history_over_max).
+# (400 history_ids_over_max).
 history_policy = "keep_first"
 # A larger request body is rejected (JSON 413, gRPC OUT_OF_RANGE): about 100k
 # ids per MiB in JSON; raise it for a large include.
 max_body_bytes = 1048576
 # A score request with more ids is rejected, never cut.
-max_ids = 10000
+max_score_ids = 10000
 # A batch request (/v1/recommend_batch, /v1/score_batch) with more queries is
 # rejected; the batch's body is still under max_body_bytes.
 max_batch = 64

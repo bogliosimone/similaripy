@@ -19,7 +19,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   `sorted` true, `exclude_history` true), never a deployment's.
 - `POST /v1/score` (JSON) and gRPC `Score`: the scores of given `ids` for
   one history (a ranker's feature), the same bits as Python's
-  `SparseKNN.score`; at most `limits.max_ids` ids (default 10000).
+  `SparseKNN.score`; at most `limits.max_score_ids` ids (default 10000).
 - `POST /v1/recommend_batch`, `/v1/score_batch` and gRPC `RecommendBatch` /
   `ScoreBatch`: several histories (`queries`) with shared options,
   `results[u]` = the single call's answer for `queries[u]` (same bits); at
@@ -45,7 +45,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
 - Config: a TOML file, `SIMILARIPY_<SECTION>__<KEY>` env vars and
   `--section.key` flags; `--print-config`, `GET /config`; an unknown key is a
   start-up error.
-- Limits: `max_k`, `max_history` (default 0: no cap, as Python) with
+- Limits: `max_k`, `max_history_ids` (default 0: no cap, as Python) with
   `history_policy` keep_first (default), keep_last or reject,
   `max_body_bytes` (default 1 MiB, JSON and gRPC), `max_connections`
   (default 1024; more wait in the OS backlog); at most 64 HTTP/2 streams per
@@ -55,7 +55,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   bytes.
 - Errors as JSON `{"error": {"code", "message", "request_id"}}` (413 and 408
   included), `code` a fixed string (`bad_json`, `k_over_max`,
-  `ids_over_max`, `batch_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`,
+  `score_ids_over_max`, `batch_over_max`, `history_ids_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`,
   `bad_body`, `body_timeout`, `body_too_large`, `internal`); gRPC status codes with the
   same `code` in the `x-error-code` metadata; every one counted in
   `errors_total{code}`.
@@ -67,7 +67,7 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   view writes, server errors with the request id); problems prefixed
   `warning:` or `error:`. `log.format = json`: one object per line (`ts`,
   `level`, `msg`). `log.access`: one line per call (request id, endpoint,
-  format, outcome, milliseconds), off by default; `log.access_min_ms` keeps
+  transport, outcome, milliseconds), off by default; `log.access_min_ms` keeps
   the slow ones only.
 - Named views from the views store, `views.path`: a folder of `NAME.view`
   files or an S3 prefix (`s3://BUCKET/PREFIX`, credentials from the `AWS_*`
@@ -97,8 +97,8 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   can't mix two model versions.
 - `GET /metrics` (Prometheus: `similaripy_server_info{version, model}`,
   request / compute histograms per endpoint and format (10 µs to 1 s),
-  `queries_total{thread}`, `errors_total{code}`, `empty_total` (recommend
-  queries answered with no items), `connections`, `connections_total` and
+  `queries_total{thread}`, `errors_total{code}`, `empty_results_total` (recommend
+  queries answered with no items), `open_connections`, `accepted_connections_total` and
   `max_connections`, the views'
   gauges and counters (`view_last_check_timestamp_seconds`: the store still
   lists), other counters,

@@ -87,7 +87,7 @@ fn config(threads: usize) -> Config {
     c.server.threads = threads;
     // Several blocks here, one block in the Python reference: same bits.
     c.server.block_size = BlockSize::Size(16);
-    c.limits.max_history = 20;
+    c.limits.max_history_ids = 20;
     c.limits.max_k = 50;
     c.model.name = "knn-test".into();
     c
@@ -216,7 +216,7 @@ fn same_ids_and_bits_as_python_recommend() {
 }
 
 /// 200 random requests under `policy`: the server keeps one end of a history
-/// past max_history = 20, the reference cuts the same end.
+/// past max_history_ids = 20, the reference cuts the same end.
 fn same_bits_as_python_recommend(policy: HistoryPolicy) {
     let mut cfg = config(2);
     cfg.limits.history_policy = policy;
@@ -225,7 +225,7 @@ fn same_bits_as_python_recommend(policy: HistoryPolicy) {
     let mut rng = Rng(42);
     block_on(async {
         for case in 0..200 {
-            let len = 1 + rng.below(30); // past max_history = 20 sometimes
+            let len = 1 + rng.below(30); // past max_history_ids = 20 sometimes
             // Some unknown ids (ignored), some duplicates.
             let ids: Vec<i64> = (0..len)
                 .map(|_| 1000 + rng.below(N + 5) as i64 * 7)
@@ -245,7 +245,7 @@ fn same_bits_as_python_recommend(policy: HistoryPolicy) {
             let (status, text) = post(addr, &body.to_string()).await;
             assert_eq!(status, StatusCode::OK, "{text}");
             let got: Reply = serde_json::from_str(&text).unwrap();
-            // The server keeps one end, max_history ids (and their weights).
+            // The server keeps one end, max_history_ids (and their weights).
             // Cut ids are still seen: excluded under exclude_history.
             let cut = len.saturating_sub(20);
             let kept = match policy {
@@ -451,7 +451,7 @@ fn a_panicking_request_leaves_its_thread_serving() {
 fn connections_gauge_counts_open_connections() {
     let addr = start(config(1), false);
     block_on(async {
-        let open = |m: String| metric(&m, "similaripy_server_connections").unwrap();
+        let open = |m: String| metric(&m, "similaripy_server_open_connections").unwrap();
         // Two held (a request each: accepted and handed to the thread) +
         // the scrape's own.
         let mut a = connect(addr).await.unwrap();
@@ -462,7 +462,10 @@ fn connections_gauge_counts_open_connections() {
         let m = get_text(addr, "/metrics").await;
         assert_eq!(open(m.clone()), 3.0);
         // Accepted so far: the two and the scrape's.
-        assert_eq!(metric(&m, "similaripy_server_connections_total"), Some(3.0));
+        assert_eq!(
+            metric(&m, "similaripy_server_accepted_connections_total"),
+            Some(3.0)
+        );
         drop((a, b));
         // Closed once the server reads their FIN: only the scrape's.
         let t = std::time::Instant::now();
@@ -473,13 +476,13 @@ fn connections_gauge_counts_open_connections() {
     });
 }
 
-/// `empty_total`: recommend queries answered with no items (an empty
+/// `empty_results_total`: recommend queries answered with no items (an empty
 /// history, all ids unknown, a batch's each), not score calls.
 #[test]
 fn empty_answers_are_counted() {
     let addr = start(config(1), false);
     block_on(async {
-        let empty = |m: &str| metric(m, "similaripy_server_empty_total").unwrap();
+        let empty = |m: &str| metric(m, "similaripy_server_empty_results_total").unwrap();
         assert_eq!(empty(&get_text(addr, "/metrics").await), 0.0);
         post(addr, r#"{"history": [1000, 1007]}"#).await; // items
         post(addr, r#"{"history": []}"#).await;
@@ -503,6 +506,11 @@ fn metrics_count_served_requests_per_thread() {
         post(addr, r#"{"history": [1000, 1007, 99]}"#).await;
         post(addr, &serde_json::json!({ "history": long }).to_string()).await;
         let m = get_text(addr, "/metrics").await;
+        // The gauge's name (its value: the model's n_active).
+        assert!(
+            m.contains("\nsimilaripy_server_recommendable_items "),
+            "{m}"
+        );
         for line in [
             "similaripy_server_threads 2\n",
             "similaripy_server_block_size 16\n",
@@ -511,10 +519,10 @@ fn metrics_count_served_requests_per_thread() {
             "similaripy_server_truncated_total 1\n",
             "similaripy_server_history_ids_total 23\n", // 3 + the 20 kept
             "similaripy_server_known_ids_total 22\n",   // 99 is unknown
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 2\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 0\n",
-            "similaripy_server_request_seconds_bucket{endpoint=\"recommend\",proto=\"json\",le=\"1\"} 2\n",
-            "similaripy_server_request_seconds_bucket{endpoint=\"recommend\",proto=\"json\",le=\"+Inf\"} 2\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"http\"} 2\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 0\n",
+            "similaripy_server_request_seconds_bucket{endpoint=\"recommend\",transport=\"http\",le=\"1\"} 2\n",
+            "similaripy_server_request_seconds_bucket{endpoint=\"recommend\",transport=\"http\",le=\"+Inf\"} 2\n",
             "similaripy_server_max_connections 1024\n",
             // No views.path
             "similaripy_server_view_last_check_timestamp_seconds 0\n",
@@ -525,7 +533,7 @@ fn metrics_count_served_requests_per_thread() {
         assert!(!m.contains("queries_total{thread=\"2\"}"), "{m}");
         // This scrape's own connection; the two posts' are closed (or
         // closing: the server may not have seen their FIN yet).
-        let open = metric(&m, "similaripy_server_connections").unwrap();
+        let open = metric(&m, "similaripy_server_open_connections").unwrap();
         assert!((1.0..=3.0).contains(&open), "{m}");
         let info = format!(
             "similaripy_server_info{{version=\"{}\",model=\"knn-test\"}} 1\n",
@@ -583,7 +591,7 @@ async fn ask_json(addr: SocketAddr, body: &str) -> (Vec<i64>, Vec<u32>) {
 
 /// A batch's answers are the single calls', bit for bit, over JSON and gRPC:
 /// the options shared (k, include_ids / exclude_ids, views, sorted or not), per
-/// query its history (one cut past max_history, one empty, unknown ids)
+/// query its history (one cut past max_history_ids, one empty, unknown ids)
 /// and weights; the score batch the same. 0 queries, the batch cap, a bad
 /// query named by its index.
 #[test]
@@ -593,7 +601,7 @@ fn batch_answers_are_the_single_answers() {
     }
 }
 
-/// The batch check under `policy` (a history past max_history is cut at
+/// The batch check under `policy` (a history past max_history_ids is cut at
 /// the same end in a batch and alone).
 fn batch_answers_are_single(policy: HistoryPolicy) {
     let (mut cfg, _d) = views_config(2);
@@ -603,7 +611,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
     let item = |i: usize| 1000 + 7 * (i % N) as i64;
     let histories: Vec<(Vec<i64>, Option<Vec<f64>>)> = vec![
         (vec![item(1), item(2), 5], None),
-        // Past max_history = 20: cut, the cut ids still excluded.
+        // Past max_history_ids = 20: cut, the cut ids still excluded.
         (
             (0..25).map(|i| item(i * 2)).collect(),
             Some((0..25).map(|i| 0.5 + f64::from(i) / 10.0).collect()),
@@ -806,17 +814,17 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
         assert_eq!(s, StatusCode::BAD_REQUEST);
         let e = error_of(&h, &t);
         assert!(
-            e.code == "ids_over_max" && e.message.starts_with("queries[1]: 10001 ids"),
+            e.code == "score_ids_over_max" && e.message.starts_with("queries[1]: 10001 ids"),
             "{t}"
         );
 
         // The batch endpoints' own series.
         let m = get_text(addr, "/metrics").await;
         for line in [
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend_batch\",proto=\"json\"} 7\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend_batch\",proto=\"grpc\"} 6\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"score_batch\",proto=\"json\"} 2\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"score_batch\",proto=\"grpc\"} 2\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend_batch\",transport=\"http\"} 7\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend_batch\",transport=\"grpc\"} 6\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"score_batch\",transport=\"http\"} 2\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"score_batch\",transport=\"grpc\"} 2\n",
         ] {
             assert!(m.contains(line), "{line:?} not in\n{m}");
         }
@@ -826,7 +834,7 @@ fn batch_answers_are_single(policy: HistoryPolicy) {
 #[test]
 fn grpc_answers_equal_json() {
     // Random requests both ways on one port: sorted / unsorted, weighted,
-    // empty histories, k past the candidates, histories past max_history
+    // empty histories, k past the candidates, histories past max_history_ids
     // (cut ids still excluded), include_ids / exclude_ids.
     let addr = start(config(2), false);
     let mut rng = Rng(11);
@@ -978,8 +986,8 @@ fn grpc_deadline_passed_is_not_computed() {
         );
         // The expired call was never computed: 2 computes for 3 calls
         for want in [
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 2\n",
-            "similaripy_server_request_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 3\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 2\n",
+            "similaripy_server_request_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 3\n",
         ] {
             assert!(m.contains(want), "{want}");
         }
@@ -1043,9 +1051,9 @@ fn grpc_errors_are_status_codes() {
             "similaripy_server_errors_total{code=\"bad_weights\"} 1\n",
             // over max_body_bytes: tonic's, never counted
             "similaripy_server_errors_total{code=\"body_too_large\"} 0\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 2\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 1\n",
-            "similaripy_server_request_seconds_count{endpoint=\"recommend\",proto=\"grpc\"} 3\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 2\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"http\"} 1\n",
+            "similaripy_server_request_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 3\n",
         ] {
             assert!(m.contains(line), "{line:?} not in\n{m}");
         }
@@ -1062,7 +1070,7 @@ fn sorted_default_and_history_policy() {
     let mut cfg = config(1);
     cfg.limits.history_policy = HistoryPolicy::Reject;
     let addr = start(cfg.clone(), false);
-    let ids: Vec<i64> = (0..20).map(|i| 1000 + 7 * i).collect(); // = max_history
+    let ids: Vec<i64> = (0..20).map(|i| 1000 + 7 * i).collect(); // = max_history_ids
     let body = |extra: &str| format!(r#"{{"history": {ids:?}, "k": 50{extra}}}"#);
     block_on(async {
         // `sorted` not sent = the request's default (true), both formats.
@@ -1082,15 +1090,15 @@ fn sorted_default_and_history_policy() {
             ..q.clone()
         };
         assert_eq!(ask(&mut c, q_unsorted).await, unsorted);
-        // reject: one id past max_history is a 400 / INVALID_ARGUMENT.
+        // reject: one id past max_history_ids is a 400 / INVALID_ARGUMENT.
         let long = [&ids[..], &[1140]].concat();
         let body = serde_json::json!({ "history": long }).to_string();
         let (status, h, text) = post_with(addr, &body, &[]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
         let e = error_of(&h, &text);
-        assert_eq!(e.code, "history_over_max", "{text}");
+        assert_eq!(e.code, "history_ids_over_max", "{text}");
         assert!(
-            e.message.contains("21 history ids > max_history = 20"),
+            e.message.contains("21 history ids > max_history_ids = 20"),
             "{text}"
         );
         let e = c
@@ -1098,9 +1106,9 @@ fn sorted_default_and_history_policy() {
             .await
             .unwrap_err();
         assert_eq!(e.code(), Code::InvalidArgument, "{e:?}");
-        assert_eq!(grpc_code(&e), "history_over_max", "{e:?}");
+        assert_eq!(grpc_code(&e), "history_ids_over_max", "{e:?}");
         let m = get_text(addr, "/metrics").await;
-        let want = BTreeMap::from([("history_over_max", 2)]);
+        let want = BTreeMap::from([("history_ids_over_max", 2)]);
         assert_eq!(errors_by_code(&m), want, "{m}");
         assert!(m.contains("similaripy_server_truncated_total 0\n"), "{m}");
         // GET /config: the resolved config.
@@ -1169,10 +1177,10 @@ async fn post_to_with(
 
 #[test]
 fn no_history_cap_by_default() {
-    // The shipped limits: max_history 0 = the whole history, as Python;
+    // The shipped limits: max_history_ids 0 = the whole history, as Python;
     // 1500 ids (past the warm-up's 1000), nothing cut.
     let mut cfg = config(1);
-    cfg.limits.max_history = Config::default().limits.max_history;
+    cfg.limits.max_history_ids = Config::default().limits.max_history_ids;
     let addr = start(cfg, false);
     let ids: Vec<i64> = (0..1500).map(|i| 1000 + 7 * (i % (N as i64 + 3))).collect();
     let body = serde_json::json!({ "history": ids, "k": 7 }).to_string();
@@ -1192,7 +1200,7 @@ fn no_history_cap_by_default() {
 
 #[test]
 fn context_and_history_counts() {
-    // max_history 20, the default keep_first: 25 ids sent, the last 5 cut
+    // max_history_ids 20, the default keep_first: 25 ids sent, the last 5 cut
     // (an unknown id among them not counted); among the 20 used, 1420
     // (twice) and 5 are unknown.
     let addr = start(config(1), false);
@@ -1255,7 +1263,7 @@ fn context_and_history_counts() {
         );
         let h = r.history.unwrap();
         assert_eq!((h.given, h.truncated, h.unknown), (25, 5, 3));
-        // Exactly max_history ids: nothing cut.
+        // Exactly max_history_ids: nothing cut.
         let at_max = serde_json::json!({ "history": &ids[..20] }).to_string();
         let (_, _, text) = post_with(addr, &at_max, &[]).await;
         let got: Reply = serde_json::from_str(&text).unwrap();
@@ -1732,7 +1740,7 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         let r = c.recommend(even).await.unwrap().into_inner();
         assert_eq!(r.views, ["even"]);
         // Unknown: 400 / INVALID_ARGUMENT, counted as a bad request; a
-        // history past max_history is rejected before the cut (not counted
+        // history past max_history_ids is rejected before the cut (not counted
         // as truncated).
         let long: Vec<i64> = (0..30).map(|i| 1000 + 7 * i).collect();
         let body = serde_json::json!({"history": long, "views": ["nope"]}).to_string();
@@ -3121,7 +3129,7 @@ fn binary_exits_0_on_sigterm() {
     let resolved = dir.join("v1").canonicalize().unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_similaripy-server"))
         .args(["--model", link.to_str().unwrap(), "--addr", "127.0.0.1:0"])
-        .args(["--threads", "1", "--timeouts.shutdown_grace", "3"])
+        .args(["--server.threads", "1", "--timeouts.shutdown_grace", "3"])
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
@@ -3190,7 +3198,7 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
     block_on(async {
         let mut c = grpc(addr).await;
         for case in 0..300 {
-            let len = 1 + rng.below(30); // past max_history = 20 sometimes
+            let len = 1 + rng.below(30); // past max_history_ids = 20 sometimes
             // Unknown ids (history and items), duplicates.
             let ids: Vec<i64> = (0..len)
                 .map(|_| 1000 + rng.below(N + 5) as i64 * 7)
@@ -3274,7 +3282,7 @@ fn score_equals_recommend_scores() {
 #[test]
 fn score_presence_rules_errors_and_metrics() {
     let mut cfg = config(1);
-    cfg.limits.max_ids = 3;
+    cfg.limits.max_score_ids = 3;
     let addr = start(cfg, false);
     block_on(async {
         let ok = |text: &str| serde_json::from_str::<ScoreReply>(text).unwrap();
@@ -3322,8 +3330,8 @@ fn score_presence_rules_errors_and_metrics() {
             ),
             (
                 r#"{"history": [1000], "ids": [1, 2, 3, 4]}"#,
-                "ids_over_max",
-                "4 ids > max_ids = 3",
+                "score_ids_over_max",
+                "4 ids > max_score_ids = 3",
             ),
             (
                 r#"{"history": [1000, 1007], "weights": [1], "ids": [1]}"#,
@@ -3358,7 +3366,7 @@ fn score_presence_rules_errors_and_metrics() {
                     ids: vec![1; 4],
                     ..Default::default()
                 },
-                "ids_over_max",
+                "score_ids_over_max",
             ),
             (
                 ScoreRequest {
@@ -3378,18 +3386,18 @@ fn score_presence_rules_errors_and_metrics() {
         for line in [
             // JSON: 3 served + bad_weights (computed) + unknown_view (not);
             // gRPC: 1 served + bad_weights.
-            "similaripy_server_compute_seconds_count{endpoint=\"score\",proto=\"json\"} 4\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"score\",proto=\"grpc\"} 2\n",
-            "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"json\"} 10\n",
-            "similaripy_server_request_seconds_count{endpoint=\"score\",proto=\"grpc\"} 3\n",
-            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",proto=\"json\"} 0\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"score\",transport=\"http\"} 4\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"score\",transport=\"grpc\"} 2\n",
+            "similaripy_server_request_seconds_count{endpoint=\"score\",transport=\"http\"} 10\n",
+            "similaripy_server_request_seconds_count{endpoint=\"score\",transport=\"grpc\"} 3\n",
+            "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"http\"} 0\n",
         ] {
             assert!(m.contains(line), "{line:?} not in\n{m}");
         }
         let want = [
             ("bad_weights", 4),
             ("bad_json", 3),
-            ("ids_over_max", 2),
+            ("score_ids_over_max", 2),
             ("unknown_view", 1),
         ];
         assert_eq!(errors_by_code(&m), BTreeMap::from(want), "{m}");

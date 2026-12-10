@@ -80,12 +80,12 @@ pub fn error(msg: impl Display) {
 }
 
 /// One call on `server.addr` (`log.access`): its request id, endpoint,
-/// format, outcome (`ok` or the error code) and handler time.
-pub fn access(id: &str, endpoint: &str, proto: &str, code: &str, secs: f64) {
+/// transport, outcome (`ok` or the error code) and handler time.
+pub fn access(id: &str, endpoint: &str, transport: &str, code: &str, secs: f64) {
     let a = Access {
         id,
         endpoint,
-        proto,
+        transport,
         code,
         ms: secs * 1e3,
     };
@@ -95,7 +95,7 @@ pub fn access(id: &str, endpoint: &str, proto: &str, code: &str, secs: f64) {
 pub struct Access<'a> {
     pub id: &'a str,
     pub endpoint: &'a str,
-    pub proto: &'a str,
+    pub transport: &'a str,
     pub code: &'a str,
     pub ms: f64,
 }
@@ -157,14 +157,14 @@ fn format_access(o: &mut String, json: bool, ts: Modified, a: &Access) {
         let id = serde_json::to_string(a.id).expect("a string");
         let _ = write!(
             o,
-            r#"{{"ts":"{ts}","level":"info","msg":"access","event":"access","request_id":{id},"endpoint":"{}","proto":"{}","code":"{}","ms":{:.3}}}"#,
-            a.endpoint, a.proto, a.code, a.ms
+            r#"{{"ts":"{ts}","level":"info","msg":"access","request_id":{id},"endpoint":"{}","transport":"{}","code":"{}","ms":{:.3}}}"#,
+            a.endpoint, a.transport, a.code, a.ms
         );
     } else {
         let _ = write!(
             o,
             "similaripy-server: access: request {} {} {} {} {:.3} ms",
-            a.id, a.endpoint, a.proto, a.code, a.ms
+            a.id, a.endpoint, a.transport, a.code, a.ms
         );
     }
 }
@@ -206,7 +206,7 @@ mod tests {
         let a = Access {
             id: "abc-1",
             endpoint: "recommend",
-            proto: "json",
+            transport: "http",
             code: "ok",
             ms: 0.4219,
         };
@@ -214,16 +214,21 @@ mod tests {
         format_access(&mut o, false, ts(), &a);
         assert_eq!(
             o,
-            "similaripy-server: access: request abc-1 recommend json ok 0.422 ms"
+            "similaripy-server: access: request abc-1 recommend http ok 0.422 ms"
         );
         o.clear();
         format_access(&mut o, true, ts(), &a);
         let v: serde_json::Value = serde_json::from_str(&o).unwrap();
         assert_eq!(v["msg"], "access");
         assert_eq!(
-            (&v["event"], &v["request_id"], &v["code"], v["ms"].as_f64()),
             (
-                &serde_json::json!("access"),
+                &v["transport"],
+                &v["request_id"],
+                &v["code"],
+                v["ms"].as_f64()
+            ),
+            (
+                &serde_json::json!("http"),
                 &serde_json::json!("abc-1"),
                 &serde_json::json!("ok"),
                 Some(0.422)

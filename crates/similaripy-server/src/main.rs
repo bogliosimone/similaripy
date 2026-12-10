@@ -23,10 +23,10 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --server.threads N          one Worker each; default: P-cores (macOS), available CPUs (Linux)
   --server.block_size B       auto | off | N entries; default auto (from threads)
   --limits.max_k N            reject a larger k; default 2000
-  --limits.max_history N      history ids a request uses; default 0 (no cap, as Python)
-  --limits.history_policy P   keep_first | keep_last (the max_history ids kept) | reject; default keep_first
+  --limits.max_history_ids N  history ids a request uses; default 0 (no cap, as Python)
+  --limits.history_policy P   keep_first | keep_last (the max_history_ids kept) | reject; default keep_first
   --limits.max_body_bytes N   reject a larger request body (JSON 413, gRPC OUT_OF_RANGE); default 1048576
-  --limits.max_ids N          reject a score request with more ids; default 10000
+  --limits.max_score_ids N    reject a score request with more ids; default 10000
   --limits.max_batch N        reject a batch request with more queries; default 64
   --limits.max_connections N  open connections; more wait in the OS backlog; default 1024
   --limits.max_view_body_bytes N  reject a larger view write body (413); default 67108864 (64 MiB)
@@ -52,7 +52,7 @@ Config: built-in defaults < FILE (TOML) < env SIMILARIPY_<SECTION>__<KEY> < flag
   --log.access BOOL           one line per call on server.addr; default false
   --log.access_min_ms MS      with log.access: only calls at least this slow (0 = every call); default 0
   e.g. SIMILARIPY_LIMITS__MAX_K=500 = --limits.max_k 500 = [limits] max_k = 500
-Short forms: --model, --addr, --threads, --block-size, --max-history, --no-mmap.
+Short forms: --model, --addr.
   --print-config   print the resolved config (TOML) and exit
   --version, --help";
 
@@ -114,7 +114,7 @@ fn run() -> Result<(), String> {
         );
     }
     let name = cfg.model.name.clone();
-    let (items, active) = (model.n_items(), model.n_active());
+    let (items, recommendable) = (model.n_items(), model.n_active());
     let threads = cfg.server.threads;
     let write_addr = cfg.views.write_addr.clone();
     // The token's value is never printed (`/config` and `--print-config` don't have it).
@@ -135,7 +135,7 @@ fn run() -> Result<(), String> {
     // The bound address (port 0 = a free one)
     let addr = listener.local_addr().map_or(addr, |a| a.to_string());
     log::info(format_args!(
-        "model {name:?} = {} ({items} items, {active} active, written by {written_by}, loaded \
+        "model {name:?} = {} ({items} items, {recommendable} recommendable, written by {written_by}, loaded \
          in {loaded:.1?}), {threads} threads, block {}, listening on {addr}",
         dir.display(),
         app.block(),

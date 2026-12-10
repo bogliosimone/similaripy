@@ -49,7 +49,7 @@ pub use config::Config;
 use config::{HistoryPolicy, secs};
 pub use metrics::mark_start;
 
-use metrics::{Counter, Endpoint, Proto};
+use metrics::{Counter, Endpoint, Transport};
 
 pub mod client;
 pub mod config;
@@ -109,12 +109,12 @@ enum Code {
     /// The body couldn't be read (not its size, not its time).
     BadBody,
     KOverMax,
-    /// A score request with more `ids` than `limits.max_ids`.
-    IdsOverMax,
+    /// A score request with more `ids` than `limits.max_score_ids`.
+    ScoreIdsOverMax,
     /// A batch with more queries than `limits.max_batch`.
     BatchOverMax,
-    /// Over `max_history` under `history_policy = reject`.
-    HistoryOverMax,
+    /// Over `max_history_ids` under `history_policy = reject`.
+    HistoryIdsOverMax,
     UnknownView,
     /// More than `MAX_VIEWS` names in a request's `views`.
     TooManyViews,
@@ -156,9 +156,9 @@ impl Code {
         Code::BadJson,
         Code::BadBody,
         Code::KOverMax,
-        Code::IdsOverMax,
+        Code::ScoreIdsOverMax,
         Code::BatchOverMax,
-        Code::HistoryOverMax,
+        Code::HistoryIdsOverMax,
         Code::UnknownView,
         Code::TooManyViews,
         Code::BadWeights,
@@ -182,9 +182,9 @@ impl Code {
             Code::BadJson => "bad_json",
             Code::BadBody => "bad_body",
             Code::KOverMax => "k_over_max",
-            Code::IdsOverMax => "ids_over_max",
+            Code::ScoreIdsOverMax => "score_ids_over_max",
             Code::BatchOverMax => "batch_over_max",
-            Code::HistoryOverMax => "history_over_max",
+            Code::HistoryIdsOverMax => "history_ids_over_max",
             Code::UnknownView => "unknown_view",
             Code::TooManyViews => "too_many_views",
             Code::BadWeights => "bad_weights",
@@ -735,8 +735,11 @@ impl App {
         if cut > 0 {
             if limits.history_policy == HistoryPolicy::Reject {
                 return Err(Fail(
-                    Code::HistoryOverMax,
-                    format!("{n} history ids > max_history = {}", limits.max_history),
+                    Code::HistoryIdsOverMax,
+                    format!(
+                        "{n} history ids > max_history_ids = {}",
+                        limits.max_history_ids
+                    ),
                 ));
             }
             m.truncated();
@@ -799,7 +802,7 @@ impl App {
     /// `log.access`: the call started at `t` (its outcome `r`), when at
     /// least `log.access_min_ms` slow. Off: one branch.
     #[inline]
-    fn access<R>(&self, t: Instant, id: &str, e: Endpoint, p: Proto, r: &Result<R, Fail>) {
+    fn access<R>(&self, t: Instant, id: &str, e: Endpoint, p: Transport, r: &Result<R, Fail>) {
         if let Some(min) = self.access_min {
             let s = t.elapsed().as_secs_f64();
             if s >= min {
@@ -807,7 +810,10 @@ impl App {
                     Ok(_) => "ok",
                     Err(f) => f.0.as_str(),
                 };
-                let (e, p) = (metrics::ENDPOINTS[e as usize], metrics::PROTOS[p as usize]);
+                let (e, p) = (
+                    metrics::ENDPOINTS[e as usize],
+                    metrics::TRANSPORTS[p as usize],
+                );
                 log::access(id, e, p, code, s);
             }
         }
@@ -822,11 +828,14 @@ impl App {
         Ok(())
     }
 
-    /// A score request's ids within `limits.max_ids` (never cut).
+    /// A score request's ids within `limits.max_score_ids` (never cut).
     fn check_ids(&self, n: usize) -> Result<(), Fail> {
-        let max = self.cfg.limits.max_ids;
+        let max = self.cfg.limits.max_score_ids;
         if n > max {
-            return Err(Fail(Code::IdsOverMax, format!("{n} ids > max_ids = {max}")));
+            return Err(Fail(
+                Code::ScoreIdsOverMax,
+                format!("{n} ids > max_score_ids = {max}"),
+            ));
         }
         Ok(())
     }
@@ -869,7 +878,7 @@ impl App {
     fn recommend<T>(
         &self,
         m: &metrics::Thread,
-        p: Proto,
+        p: Transport,
         q: &Request,
         views: &[String],
         encode: impl FnOnce(&Answer) -> T,
@@ -910,13 +919,13 @@ impl App {
         })
     }
 
-    /// The scores of `ids` (at most `limits.max_ids`) for a history:
+    /// The scores of `ids` (at most `limits.max_score_ids`) for a history:
     /// `query` with `Worker::score`.
     #[allow(clippy::too_many_arguments)]
     fn score<T>(
         &self,
         m: &metrics::Thread,
-        p: Proto,
+        p: Transport,
         history: &[i64],
         weights: Option<&[f32]>,
         items: &[i64],
@@ -963,7 +972,7 @@ impl App {
     fn recommend_batch(
         &self,
         m: &metrics::Thread,
-        p: Proto,
+        p: Transport,
         q: &Request,
         queries: &[(&[i64], Option<&[f32]>)],
         views: &[String],
@@ -1010,11 +1019,11 @@ impl App {
     }
 
     /// `recommend_batch` for scores: per query (history, weights, ids at
-    /// most `limits.max_ids`), the views shared.
+    /// most `limits.max_score_ids`), the views shared.
     fn score_batch(
         &self,
         m: &metrics::Thread,
-        p: Proto,
+        p: Transport,
         queries: &[ScoreQ],
         views: &[String],
         mut each: impl FnMut(&[f32], History),
@@ -1073,7 +1082,7 @@ impl App {
             ..Default::default()
         };
         let views = q.views.as_deref().unwrap_or_default();
-        self.recommend(m, Proto::Json, &req, views, |a| {
+        self.recommend(m, Transport::Http, &req, views, |a| {
             let reply = Reply {
                 ids: a.ids,
                 scores: a.scores,
@@ -1101,7 +1110,7 @@ impl App {
         let w = weights.as_deref();
         self.score(
             m,
-            Proto::Json,
+            Transport::Http,
             &q.history,
             w,
             &q.ids,
@@ -1149,8 +1158,13 @@ impl App {
         };
         let views = q.views.as_deref().unwrap_or_default();
         let mut out = BatchBody::new();
-        let compute =
-            self.recommend_batch(m, Proto::Json, &req, &queries, views, |ids, scores, h| {
+        let compute = self.recommend_batch(
+            m,
+            Transport::Http,
+            &req,
+            &queries,
+            views,
+            |ids, scores, h| {
                 out.answer(h, |v| {
                     v.extend_from_slice(b"\"ids\":[");
                     push_ids(v, ids);
@@ -1158,7 +1172,8 @@ impl App {
                     push_scores(v, scores);
                     v.push(b']');
                 })
-            })?;
+            },
+        )?;
         let tail = BatchTail {
             model: ModelInfo {
                 name: &self.cfg.model.name,
@@ -1191,7 +1206,7 @@ impl App {
             .collect();
         let views = q.views.as_deref().unwrap_or_default();
         let mut out = BatchBody::new();
-        let compute = self.score_batch(m, Proto::Json, &queries, views, |scores, h| {
+        let compute = self.score_batch(m, Transport::Http, &queries, views, |scores, h| {
             out.answer(h, |v| {
                 v.extend_from_slice(b"\"scores\":[");
                 push_scores(v, scores);
@@ -1226,15 +1241,17 @@ impl App {
             ..Default::default()
         };
         // One copy of the answer; prost's default codec encodes it
-        self.recommend(m, Proto::Grpc, &req, &q.views, |a| pb::RecommendResponse {
-            ids: a.ids.to_vec(),
-            scores: a.scores.to_vec(),
-            model: Some(self.model_info()),
-            request_id: request_id.to_string(),
-            k: req.k as u32, // <= max_k: checked in recommend
-            sorted: req.sorted,
-            views: a.views.to_vec(),
-            history: Some(a.history.into()),
+        self.recommend(m, Transport::Grpc, &req, &q.views, |a| {
+            pb::RecommendResponse {
+                ids: a.ids.to_vec(),
+                scores: a.scores.to_vec(),
+                model: Some(self.model_info()),
+                request_id: request_id.to_string(),
+                k: req.k as u32, // <= max_k: checked in recommend
+                sorted: req.sorted,
+                views: a.views.to_vec(),
+                history: Some(a.history.into()),
+            }
         })
     }
 
@@ -1245,15 +1262,21 @@ impl App {
         request_id: &str,
     ) -> Result<pb::ScoreResponse, Fail> {
         let weights = (!q.weights.is_empty()).then_some(&q.weights[..]);
-        self.score(m, Proto::Grpc, &q.history, weights, &q.ids, &q.views, |a| {
-            pb::ScoreResponse {
+        self.score(
+            m,
+            Transport::Grpc,
+            &q.history,
+            weights,
+            &q.ids,
+            &q.views,
+            |a| pb::ScoreResponse {
                 scores: a.scores.to_vec(),
                 model: Some(self.model_info()),
                 request_id: request_id.to_string(),
                 views: a.views.to_vec(),
                 history: Some(a.history.into()),
-            }
-        })
+            },
+        )
     }
 
     fn recommend_batch_grpc(
@@ -1284,7 +1307,7 @@ impl App {
         let mut answers = Vec::with_capacity(queries.len());
         self.recommend_batch(
             m,
-            Proto::Grpc,
+            Transport::Grpc,
             &req,
             &queries,
             &q.views,
@@ -1321,7 +1344,7 @@ impl App {
             })
             .collect();
         let mut answers = Vec::with_capacity(queries.len());
-        self.score_batch(m, Proto::Grpc, &queries, &q.views, |scores, h| {
+        self.score_batch(m, Transport::Grpc, &queries, &q.views, |scores, h| {
             answers.push(pb::ScoreResult {
                 scores: scores.to_vec(),
                 history: Some(h.into()),
@@ -1365,7 +1388,7 @@ impl App {
             w.recommend(model, &req, &mut out_ids, &mut out_scores)?;
         }
         // The candidate buffer at the usual largest size.
-        let items = ext(self.cfg.limits.max_ids.min(WARM_SCORE_IDS));
+        let items = ext(self.cfg.limits.max_score_ids.min(WARM_SCORE_IDS));
         let req = ScoreRequest {
             ids: &ids,
             items: &items,
@@ -1382,7 +1405,7 @@ impl App {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Query {
-    /// The history ids (Python's `history`; past `max_history`,
+    /// The history ids (Python's `history`; past `max_history_ids`,
     /// `history_policy` says which end is kept).
     history: Vec<i64>,
     #[serde(default)]
@@ -1534,7 +1557,7 @@ fn timed(mut r: Response, compute: Duration) -> Response {
 }
 
 /// The history a worker call gets: the ids `limits.history_policy` keeps
-/// past `max_history` (`Limits::history_kept`).
+/// past `max_history_ids` (`Limits::history_kept`).
 struct Cut<'a> {
     ids: &'a [i64],
     weights: Option<&'a [f32]>,
@@ -1617,7 +1640,7 @@ struct Answer<'a> {
 }
 
 /// The request's history ids (proto `History`): as sent, cut past
-/// `max_history`, not in the model among the rest (per occurrence).
+/// `max_history_ids`, not in the model among the rest (per occurrence).
 #[derive(Serialize, Clone, Copy)]
 struct History {
     given: u64,
@@ -2010,12 +2033,12 @@ async fn post_json(app: &App, req: axum::extract::Request, e: Endpoint) -> Respo
                 Endpoint::RecommendBatch => app.recommend_batch_json(m, &body, &id),
                 Endpoint::ScoreBatch => app.score_batch_json(m, &body, &id),
             };
-            m.total[e as usize][Proto::Json as usize].record(t.elapsed());
+            m.total[e as usize][Transport::Http as usize].record(t.elapsed());
             r
         }
         Err(f) => Err(f),
     };
-    app.access(t, &id, e, Proto::Json, &r);
+    app.access(t, &id, e, Transport::Http, &r);
     with_request_id(r.unwrap_or_else(|f| f.json(app, &id)), &id)
 }
 
@@ -2164,8 +2187,8 @@ impl Grpc {
             )),
             _ => f(&self.0, m, r.get_ref(), &id),
         };
-        m.total[e as usize][Proto::Grpc as usize].record(t.elapsed());
-        self.0.access(t, &id, e, Proto::Grpc, &r);
+        m.total[e as usize][Transport::Grpc as usize].record(t.elapsed());
+        self.0.access(t, &id, e, Transport::Grpc, &r);
         let v: tonic::metadata::AsciiMetadataValue =
             id.parse().expect("checked or generated: printable ASCII");
         match r {
@@ -2268,7 +2291,7 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
         threads: app.cfg.server.threads,
         block: app.block,
         items: s.model.n_items(),
-        active_items: s.model.n_active(),
+        recommendable_items: s.model.n_active(),
         views: views::entries(&s.table, &s.sides)
             .into_iter()
             .map(|e| {
@@ -2344,7 +2367,7 @@ pub fn serve(
                         version,
                         ids: Vec::with_capacity(app.cfg.limits.max_k),
                         scores: Vec::with_capacity(
-                            app.cfg.limits.max_k.max(app.cfg.limits.max_ids),
+                            app.cfg.limits.max_k.max(app.cfg.limits.max_score_ids),
                         ),
                     }));
                     Ok(rt)
@@ -2539,7 +2562,7 @@ fn views_thread(app: Arc<App>, every: Duration) {
 type Conn = (std::net::TcpStream, Slot);
 
 /// A connection's slot of `limits.max_connections`, counted in
-/// `connections` while it is open (the acceptor's waiting permit is not).
+/// `open_connections` while it is open (the acceptor's waiting permit is not).
 struct Slot {
     _permit: OwnedSemaphorePermit,
     open: Arc<AtomicUsize>,

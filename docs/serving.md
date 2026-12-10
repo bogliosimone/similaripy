@@ -62,7 +62,7 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 
 | Parameter | Description |
 |-----------|-------------|
-| `history` | Item ids. Order doesn't change the scores; with a server cap (`limits.max_history`), `history_policy` says which end is kept. A duplicate adds its weight; ids the model doesn't have are ignored. In batch: a list with one array per user. |
+| `history` | Item ids. Order doesn't change the scores; with a server cap (`limits.max_history_ids`), `history_policy` says which end is kept. A duplicate adds its weight; ids the model doesn't have are ignored. In batch: a list with one array per user. |
 | `weights` | One finite weight per history id. In batch: one entry per user (an entry may be `None`). *(default: `None` = all 1.0)* |
 | `k` | Number of items wanted; fewer when fewer items score > 0. *(default: `10`)* |
 | `exclude_history` | Never recommend a history item. *(default: `True`)* |
@@ -166,8 +166,8 @@ Three ways to restrict the items, by how long they last, combined with **AND**:
 Example:
 
 ```python
-# Build, per model version: only the active items can be recommended
-model = SparseKNN(S.T, ids=item_ids, candidate_ids=active_items)
+# Build, per model version: only these items can be recommended
+model = SparseKNN(S.T, ids=item_ids, candidate_ids=recommendable_ids)
 
 # Views, set once and changed while the model serves: one per country, one per package, the stock
 # (names: 1-64 of a-z 0-9 _ -, e.g. country codes in lower case)
@@ -358,7 +358,7 @@ code is the server's JSON answer ([its codes](server.md#errors); gRPC: [its stat
 | `weights` of another length than the history, or not finite | `ValueError` | 400 `bad_weights` | `ValueError` |
 | In batch: lists with another number of entries than `histories` | `ValueError` | (one object per query) | `ValueError` |
 | History ids the model doesn't know; an empty history | no error: ignored; an empty answer | no error: counted in the answer's `history` | no error |
-| A server limit: `k`, score `ids`, batch size, history length, body size | (no limits) | 400 `k_over_max`, `ids_over_max`, `batch_over_max`, `history_over_max` (with `history_policy = reject`); 413 `body_too_large` | `ServerError` |
+| A server limit: `k`, score `ids`, batch size, history length, body size | (no limits) | 400 `k_over_max`, `score_ids_over_max`, `batch_over_max`, `history_ids_over_max` (with `history_policy = reject`); 413 `body_too_large` | `ServerError` |
 | A refused write: the request address, no or a wrong token, another write running | (none) | 404 `not_found`, 401 `unauthorized`, 409 `write_busy` | `ServerError` |
 | No answer | (none) | | `ConnectionError`, `TimeoutError` |
 
