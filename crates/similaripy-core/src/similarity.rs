@@ -212,7 +212,7 @@ pub fn similarity<F: Fn() + Sync>(
     }
     let (filter, target) = (filter.into_pattern(), target.into_pattern());
     let mut patterns = [filter, target];
-    let col_map = layout::layout(&mut m2, &mut nm, &mut patterns, n_cols, o.column_order)?;
+    let col_map = layout::layout(&mut m2, &mut nm, &mut patterns, n_cols, o.column_order);
     let [filter, target] = patterns;
 
     let block = match o.block_size {

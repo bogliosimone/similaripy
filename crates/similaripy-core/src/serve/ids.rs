@@ -126,15 +126,18 @@ impl Core {
         }
     }
 
-    /// A bitset over internal ids with the known `ids` set.
-    pub(super) fn bits_of(&self, ids: &[i64]) -> Vec<u64> {
+    /// A bitset over internal ids with the known `ids` set, and the count of
+    /// ids the model doesn't have.
+    pub(super) fn bits_of(&self, ids: &[i64]) -> (Vec<u64>, usize) {
         let mut bits = vec![0u64; words(self.n_items())];
+        let mut unknown = 0;
         for &id in ids {
-            if let Some(i) = self.internal(id) {
-                bits[i as usize / 64] |= 1 << (i % 64);
+            match self.internal(id) {
+                Some(i) => bits[i as usize / 64] |= 1 << (i % 64),
+                None => unknown += 1,
             }
         }
-        bits
+        (bits, unknown)
     }
 }
 

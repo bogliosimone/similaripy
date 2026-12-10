@@ -457,12 +457,12 @@ impl Model {
             self.allowed.clone()
         } else {
             let mut bits = match include_ids {
-                Some(ids) => self.bits_of(ids),
+                Some(ids) => self.bits_of(ids).0,
                 None => vec![u64::MAX; words(self.n_items())],
             };
             for (b, x) in bits
                 .iter_mut()
-                .zip(self.bits_of(exclude_ids.unwrap_or(&[])))
+                .zip(self.bits_of(exclude_ids.unwrap_or(&[])).0)
             {
                 *b &= !x;
             }

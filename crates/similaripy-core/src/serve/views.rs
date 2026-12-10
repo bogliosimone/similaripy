@@ -412,14 +412,7 @@ impl ViewTable {
 
     /// A view's content from `ids`, with the call's counts (given, unknown).
     pub fn mask_of_ids(&self, kind: Kind, ids: &[i64]) -> (Mask, usize, usize) {
-        let mut list = vec![0u64; words(self.base.n_items())];
-        let mut unknown = 0;
-        for &id in ids {
-            match self.base.internal(id) {
-                Some(i) => list[i as usize / 64] |= 1 << (i % 64),
-                None => unknown += 1,
-            }
-        }
+        let (list, unknown) = self.base.bits_of(ids);
         (self.mask_of_list(kind, list), ids.len(), unknown)
     }
 
@@ -509,12 +502,11 @@ impl ViewTable {
         name: &str,
         f: impl Fn(Option<&View>) -> Result<Option<Arc<Mask>>, Error>,
     ) -> Result<Record, Error> {
-        loop {
-            let cur = self.views.load_full();
+        self.step(|cur| {
             let old = cur.views.get(name);
             let Some(mask) = f(old.map(|v| &**v))? else {
                 let v = old.expect("no change needs an existing view");
-                return Ok(v.record(name));
+                return Ok((None, v.record(name)));
             };
             let Some(version) = old.map_or(Some(1), |v| v.version.checked_add(1)) else {
                 return refused(
@@ -529,35 +521,42 @@ impl ViewTable {
                 modified,
             };
             let record = view.record(name);
-            let mut next = (*cur).clone();
+            let mut next = cur.clone();
             next.views.insert(name.to_string(), Arc::new(view));
             next.last = modified.0;
-            if self.swap(&cur, next) {
-                return Ok(record);
-            }
-        }
+            Ok((Some(next), record))
+        })
     }
 
-    /// `next` installed if the picture is still `cur`.
-    fn swap(&self, cur: &Arc<Views>, next: Views) -> bool {
-        let prev = self.views.compare_and_swap(cur, Arc::new(next));
-        Arc::ptr_eq(&prev, cur)
+    /// Every write's step: `f(current picture)` → the next picture (None:
+    /// nothing to install) and the result; installed by compare-and-swap,
+    /// `f` called again on the new picture when another write won. No lock:
+    /// no change is lost, and `last` only grows.
+    fn step<T>(&self, f: impl Fn(&Views) -> Result<(Option<Views>, T), Error>) -> Result<T, Error> {
+        loop {
+            let cur = self.views.load_full();
+            let (next, out) = f(&cur)?;
+            let Some(next) = next else {
+                return Ok(out);
+            };
+            let prev = self.views.compare_and_swap(&cur, Arc::new(next));
+            if Arc::ptr_eq(&prev, &cur) {
+                return Ok(out);
+            }
+        }
     }
 
     /// Removes view `name`; no such view is an error.
     pub fn delete(&self, name: &str) -> Result<(), Error> {
         check_name(name)?;
-        loop {
-            let cur = self.views.load_full();
+        self.step(|cur| {
             if !cur.views.contains_key(name) {
                 return no_view(name);
             }
-            let mut next = (*cur).clone();
+            let mut next = cur.clone();
             next.views.remove(name);
-            if self.swap(&cur, next) {
-                return Ok(());
-            }
-        }
+            Ok((Some(next), ()))
+        })
     }
 
     /// View `name`'s kind and list: the ids the model knows, ascending.
@@ -596,14 +595,11 @@ impl ViewTable {
                 return invalid(format!("view {name:?} given twice"));
             }
         }
-        let given = next.last;
-        loop {
-            let cur = self.views.load_full();
-            next.last = given.max(cur.last);
-            if self.swap(&cur, next.clone()) {
-                return Ok(());
-            }
-        }
+        self.step(|cur| {
+            let mut next = next.clone();
+            next.last = next.last.max(cur.last);
+            Ok((Some(next), ()))
+        })
     }
 
     /// Creates or replaces view `name` in the state given (a server's writer:
@@ -612,15 +608,13 @@ impl ViewTable {
         self.check_view(name, &view)?;
         let record = view.record(name);
         let view = Arc::new(view);
-        loop {
-            let cur = self.views.load_full();
-            let mut next = (*cur).clone();
+        self.step(|cur| {
+            let mut next = cur.clone();
             next.views.insert(name.to_string(), Arc::clone(&view));
             next.last = next.last.max(view.modified.0);
-            if self.swap(&cur, next) {
-                return Ok(record);
-            }
-        }
+            Ok((Some(next), ()))
+        })?;
+        Ok(record)
     }
 
     /// The `modified` the next change would stamp now. Unique only while no
