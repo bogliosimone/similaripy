@@ -300,10 +300,13 @@ mod tests {
             input(&mut a, Input { l1, exponent });
             a.data
         };
-        // close, not equal: Miri adds random error to powf
+        // close, not equal: Miri adds random error to powf (a few ulps:
+        // -3.9999986 for -4 seen on CI), so relative to the value
         let close = |d: Vec<f32>, want: [f32; 3]| {
             assert!(
-                d.iter().zip(&want).all(|(x, w)| (x - w).abs() <= 1e-6),
+                d.iter()
+                    .zip(&want)
+                    .all(|(x, w)| (x - w).abs() <= 1e-5 * w.abs().max(1.0)),
                 "{d:?}"
             );
         };
