@@ -61,12 +61,23 @@ fn rows_sorted(indptr: &[i64], indices: &[i32]) -> bool {
 }
 
 /// A CSR matrix with values. Indices within a row need not be sorted.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct CsrView<'a> {
     indptr: &'a [i64],
     indices: &'a [i32],
     data: &'a [f32],
     n_cols: usize,
+}
+
+/// Sizes only, as `Model`'s: S can be gigabytes.
+impl std::fmt::Debug for CsrView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CsrView")
+            .field("n_rows", &self.n_rows())
+            .field("n_cols", &self.n_cols)
+            .field("nnz", &self.data.len())
+            .finish()
+    }
 }
 
 impl<'a> CsrView<'a> {

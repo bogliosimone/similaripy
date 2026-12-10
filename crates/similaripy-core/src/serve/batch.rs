@@ -104,7 +104,7 @@ impl Default for BatchRequest<'_> {
 /// Many histories, each scored as a `ScoreRequest`: `weights` aligned with
 /// `histories.ids`, user u's items `items`' list u, `views` for every user.
 /// `Default`: no users.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ScoreBatchRequest<'a> {
     pub histories: Lists<'a>,
     pub weights: Option<&'a [f32]>,
@@ -199,12 +199,12 @@ pub fn score_batch(
     block_size: BlockSize,
     b: &ScoreBatchRequest,
 ) -> Result<Vec<f32>, Error> {
-    let ScoreBatchRequest {
+    let &ScoreBatchRequest {
         histories,
         weights,
         items,
         views,
-    } = *b;
+    } = b;
     let users = users(histories, weights)?;
     items.check("items", users)?;
     check_views(model, views)?;

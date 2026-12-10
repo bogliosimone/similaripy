@@ -552,7 +552,7 @@ proptest! {
                 items: Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
                 views: &[],
             },
-       ).unwrap();
+        ).unwrap();
         prop_assert_eq!(bits(&flat[..k as usize]), bits(&single));
         prop_assert!(flat[k as usize..].iter().all(|&v| v == 0.0));
     }
@@ -687,7 +687,7 @@ proptest! {
                 items: Lists { offsets: &[0, k, 2 * k], ids: &it2 },
                 views: &views,
             },
-       ).unwrap();
+        ).unwrap();
         prop_assert_eq!(bits(&flat), bits(&[&want_s[..], &want_s[..]].concat()));
     }
 }

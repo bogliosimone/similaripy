@@ -325,7 +325,6 @@ pub fn group_interactions(
 /// A caller's sparse matrix, borrowed (scipy's arrays): `indptr` + `indices`,
 /// or COO `rows` + `cols`, of one index type `I` (i32 | i64: scipy never mixes
 /// them), values `V` (f32 | f64).
-#[derive(Debug)]
 pub enum Sparse<'a, I, V> {
     Csr {
         indptr: &'a [I],
@@ -346,11 +345,40 @@ pub enum Sparse<'a, I, V> {
 
 /// An owned canonical CSR: rows sorted by column, duplicates summed, no
 /// stored zeros. `indices`/`data` may have spare capacity past `indptr[-1]`.
-#[derive(Debug)]
 pub struct Csr<T> {
     pub indptr: Vec<i64>,
     pub indices: Vec<i32>,
     pub data: Vec<T>,
+}
+
+/// Sizes only (a matrix can be gigabytes).
+impl<I, V> std::fmt::Debug for Sparse<'_, I, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lines = |p: &[I]| p.len().saturating_sub(1);
+        match self {
+            Self::Csr { indptr, data, .. } => f
+                .debug_struct("Csr")
+                .field("n_rows", &lines(indptr))
+                .field("nnz", &data.len())
+                .finish(),
+            Self::Csc { indptr, data, .. } => f
+                .debug_struct("Csc")
+                .field("n_cols", &lines(indptr))
+                .field("nnz", &data.len())
+                .finish(),
+            Self::Coo { data, .. } => f.debug_struct("Coo").field("nnz", &data.len()).finish(),
+        }
+    }
+}
+
+/// Sizes only (a matrix can be gigabytes).
+impl<T> std::fmt::Debug for Csr<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Csr")
+            .field("n_rows", &self.indptr.len().saturating_sub(1))
+            .field("nnz", &self.indptr.last().copied().unwrap_or(0))
+            .finish()
+    }
 }
 
 /// The one door in: a caller's `n_rows x n_cols` matrix copied once into an
