@@ -16,29 +16,20 @@ pub(crate) const LEAF_NNZ: usize = 1 << 16;
 ///
 /// Replaces numpy's gather + scipy's single-threaded `sort_indices`: 2.1 s of
 /// the 3.3 s recommendation call on Yambda 50M (S with 93M entries).
-pub fn remap_sort_rows(
+///
+/// The driver's own arrays only (already checked): no checks here; an index
+/// past `forward` panics on the bounds check.
+pub(crate) fn remap_sort_rows(
     indptr: &[i64],
     indices: &mut [i32],
     data: Option<&mut [f32]>,
     forward: &[i32],
-) -> Result<(), Error> {
-    let bad = |m: &str| Err(Error::InvalidInput(format!("remap_sort_rows: {m}")));
-    check_indptr("remap_sort_rows", indptr, indices.len())?;
-    if data.as_ref().is_some_and(|d| d.len() != indices.len()) {
-        return bad("len(data) != len(indices)");
-    }
-    if indices
-        .iter()
-        .any(|&c| c < 0 || c as usize >= forward.len())
-    {
-        return bad("column index out of range of forward");
-    }
+) {
     match data {
         Some(data) => remap_sort(indptr, indices, data, forward),
         // zero-sized values: no allocation
         None => remap_sort(indptr, indices, &mut vec![(); indices.len()], forward),
     }
-    Ok(())
 }
 
 fn remap_sort<V: Copy + Send>(
@@ -63,29 +54,14 @@ fn remap_sort<V: Copy + Send>(
 ///
 /// The canonical pass of `canonical` (parallel; scipy's `sum_duplicates` is
 /// single-threaded): duplicate entries would otherwise reach the kernel
-/// unsummed (wrong norms and binary counts).
-pub fn canonicalize_rows(
-    indptr: &[i64],
-    indices: &mut [i32],
-    data: &mut [f32],
-) -> Result<Vec<i64>, Error> {
-    canonicalize_with_leaf(indptr, indices, data, LEAF_NNZ)
-}
-
-fn canonicalize_with_leaf(
+/// unsummed (wrong norms and binary counts). `canonical` has already checked
+/// indptr, the lengths and the index range; `leaf`: `LEAF_NNZ` (tests: small).
+fn canonicalize_rows(
     indptr: &[i64],
     indices: &mut [i32],
     data: &mut [f32],
     leaf: usize,
-) -> Result<Vec<i64>, Error> {
-    let bad = |m: &str| Err(Error::InvalidInput(format!("canonicalize_rows: {m}")));
-    check_indptr("canonicalize_rows", indptr, indices.len())?;
-    if data.len() != indices.len() {
-        return bad("len(data) != len(indices)");
-    }
-    if indices.iter().any(|&c| c < 0) {
-        return bad("negative column index");
-    }
+) -> Vec<i64> {
     // Each row keeps its result at its front; the rest is marked with column -1.
     par_leaves(indptr, indices, data, leaf, &|_, ip, cols, vals| {
         let base = ip[0] as usize;
@@ -107,7 +83,7 @@ fn canonicalize_with_leaf(
         out += kept;
         new_indptr.push(out as i64);
     }
-    Ok(new_indptr)
+    new_indptr
 }
 
 /// One row made canonical in place, as scipy's `sum_duplicates` +
@@ -237,13 +213,6 @@ pub enum Duplicates {
     Last,
 }
 
-/// `group_interactions`' output: a canonical CSR (f32 values, zeros dropped).
-pub struct Grouped {
-    pub indptr: Vec<i64>,
-    pub indices: Vec<i32>,
-    pub data: Vec<f32>,
-}
-
 /// Interaction logs (one row code, col code, value, timestamp per event)
 /// grouped into a canonical CSR: a counting
 /// sort by row (stable: input order), then per row, in parallel, a stable
@@ -259,7 +228,7 @@ pub fn group_interactions(
     n_rows: usize,
     n_cols: usize,
     duplicates: Duplicates,
-) -> Result<Grouped, Error> {
+) -> Result<Csr<f32>, Error> {
     let bad = |m: &str| Err(Error::InvalidInput(format!("group_interactions: {m}")));
     let n = rows.len();
     if cols.len() != n || values.is_some_and(|v| v.len() != n) || t.is_some_and(|t| t.len() != n) {
@@ -338,7 +307,7 @@ pub fn group_interactions(
     drop((b_col, b_val, b_t));
 
     let nnz: usize = row_out.iter().map(|o| o.0.len()).sum();
-    let mut out = Grouped {
+    let mut out = Csr {
         indptr: Vec::with_capacity(n_rows + 1),
         indices: Vec::with_capacity(nnz),
         data: Vec::with_capacity(nnz),
@@ -460,7 +429,7 @@ where
         }
     };
     if !canonical || data.contains(&0.0) {
-        indptr = canonicalize_rows(&indptr, &mut indices, &mut data)?;
+        indptr = canonicalize_rows(&indptr, &mut indices, &mut data, LEAF_NNZ);
         let nnz = indptr[n_rows] as usize;
         indices.truncate(nnz);
         data.truncate(nnz);
@@ -536,10 +505,10 @@ mod tests {
             }
             // value = original column, so pairs can be checked after the move
             let mut data: Vec<f32> = indices.iter().map(|&c| c as f32).collect();
-            // the public entry, pattern only (zero-sized values), as reference for the columns
+            // the entry, pattern only (zero-sized values), as reference for the columns
             let mut pattern = indices.clone();
             let identity: Vec<i32> = (0..20).collect();
-            remap_sort_rows(&indptr, &mut pattern, None, if remap { &forward } else { &identity }).unwrap();
+            remap_sort_rows(&indptr, &mut pattern, None, if remap { &forward } else { &identity });
             // small leaves exercise the parallel split
             par_leaves(&indptr, &mut indices, &mut data, leaf, &|_, ip, c, d| {
                 if remap {
@@ -584,7 +553,7 @@ mod tests {
                 }
                 indptr.push(indices.len() as i64);
             }
-            let new_indptr = canonicalize_with_leaf(&indptr, &mut indices, &mut data, leaf).unwrap();
+            let new_indptr = canonicalize_rows(&indptr, &mut indices, &mut data, leaf);
             prop_assert_eq!(new_indptr.len(), indptr.len());
             for (i, r) in rows.iter().enumerate() {
                 let mut dense = [0.0f32; 6];
@@ -997,16 +966,5 @@ mod tests {
             },
             (1, 1 << 31)
         ));
-    }
-
-    #[test]
-    fn rejects_bad_inputs() {
-        let (mut i, mut d) = (vec![0, 5], vec![1.0, 2.0]);
-        assert!(remap_sort_rows(&[0, 2], &mut i, Some(&mut d), &[0, 1]).is_err()); // 5 >= len(forward)
-        assert!(remap_sort_rows(&[0, 2], &mut i, None, &[0, 1]).is_err());
-        assert!(remap_sort_rows(&[0, 1], &mut i, Some(&mut d), &[]).is_err()); // indptr[-1] != nnz
-        assert!(remap_sort_rows(&[0, 2], &mut i, Some(&mut d[..1]), &[]).is_err());
-        assert!(canonicalize_rows(&[0, 1], &mut i, &mut d).is_err());
-        assert!(canonicalize_rows(&[0, 2], &mut [0, -1], &mut d).is_err());
     }
 }

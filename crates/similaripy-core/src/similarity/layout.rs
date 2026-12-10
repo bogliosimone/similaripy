@@ -9,7 +9,6 @@
 use super::ColumnOrder;
 use super::norms::Owned;
 use super::select::Pattern;
-use crate::Error;
 use crate::prep::{Csr, remap_sort_rows};
 
 /// Renumbers m2's columns, the per-column norms and the selector patterns;
@@ -20,9 +19,9 @@ pub(crate) fn layout(
     patterns: &mut [Option<Pattern>],
     n_cols: usize,
     order: ColumnOrder,
-) -> Result<Option<Vec<i32>>, Error> {
+) -> Option<Vec<i32>> {
     if order == ColumnOrder::Original {
-        return Ok(None);
+        return None;
     }
     let mut counts = vec![0u32; n_cols]; // < 2^31: one per m2 row at most
     m2.indices.iter().for_each(|&c| counts[c as usize] += 1);
@@ -34,10 +33,10 @@ pub(crate) fn layout(
     }
     norms.permute_y(&new_to_old);
     for p in patterns.iter_mut().flatten() {
-        remap_sort_rows(&p.indptr, &mut p.indices, None, &old_to_new)?;
+        remap_sort_rows(&p.indptr, &mut p.indices, None, &old_to_new);
     }
-    remap_sort_rows(&m2.indptr, &mut m2.indices, Some(&mut m2.data), &old_to_new)?;
-    Ok(Some(new_to_old))
+    remap_sort_rows(&m2.indptr, &mut m2.indices, Some(&mut m2.data), &old_to_new);
+    Some(new_to_old)
 }
 
 #[cfg(test)]
@@ -69,8 +68,7 @@ mod tests {
             &mut patterns,
             4,
             ColumnOrder::Popularity,
-        )
-        .unwrap();
+        );
         // ties (1, 3) by lower id; 0 before the empty 2
         assert_eq!(map.unwrap(), [1, 3, 0, 2]);
         assert_eq!(norms.y_cosine.unwrap(), [1.0, 3.0, 0.0, 2.0]);
@@ -94,8 +92,7 @@ mod tests {
             &mut [None, None],
             2,
             ColumnOrder::Original,
-        )
-        .unwrap();
+        );
         assert!(map.is_none());
         assert_eq!(m2.indices, [1]);
     }

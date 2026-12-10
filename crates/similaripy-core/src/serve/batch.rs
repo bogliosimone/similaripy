@@ -183,54 +183,27 @@ pub fn score_batch(
     items: Lists,
     views: &[&Model],
 ) -> Result<Vec<f32>, Error> {
-    let users = score_check(model, histories, weights, items, views)?;
+    let users = users(histories, weights)?;
+    items.check("items", users)?;
+    check_views(model, views)?;
     let block = block_size.resolve(model.n_active, rayon::current_num_threads())?;
-    let s = Scores {
-        histories,
-        weights,
-        items,
-        views,
+    // user u's request
+    let request = |u: usize| {
+        let r = histories.span(u);
+        ScoreRequest {
+            ids: &histories.ids[r.clone()],
+            weights: weights.map(|w| &w[r]),
+            items: items.get(u),
+            views,
+        }
     };
     let rows: Vec<Vec<f32>> = (0..users)
         .into_par_iter()
         .with_max_len(4)
         .map(|u| {
             let mut out = Vec::new();
-            with_worker(block, |w| w.score(model, &s.get(u), &mut out)).map(|()| out)
+            with_worker(block, |w| w.score(model, &request(u), &mut out)).map(|()| out)
         })
         .collect::<Result<_, _>>()?;
     Ok(rows.concat())
-}
-
-fn score_check(
-    model: &Model,
-    histories: Lists,
-    weights: Option<&[f32]>,
-    items: Lists,
-    views: &[&Model],
-) -> Result<usize, Error> {
-    let users = users(histories, weights)?;
-    items.check("items", users)?;
-    check_views(model, views)?;
-    Ok(users)
-}
-
-/// A score batch's inputs, for user u's request.
-struct Scores<'a> {
-    histories: Lists<'a>,
-    weights: Option<&'a [f32]>,
-    items: Lists<'a>,
-    views: &'a [&'a Model],
-}
-
-impl<'a> Scores<'a> {
-    fn get(&self, u: usize) -> ScoreRequest<'a> {
-        let r = self.histories.span(u);
-        ScoreRequest {
-            ids: &self.histories.ids[r.clone()],
-            weights: self.weights.map(|w| &w[r]),
-            items: self.items.get(u),
-            views: self.views,
-        }
-    }
 }
