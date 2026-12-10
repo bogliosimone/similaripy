@@ -227,7 +227,10 @@ spec:
   fail (Python `requests` doesn't retry POST): set the client's idle timeout
   under 30 s, or retry.
 - A new model = a new directory and a new `--model` path: a rolling update
-  replaces the pods one by one.
+  replaces the pods one by one, so for a while some requests get the old
+  model and some the new one (the answer's `model` and the `info{model}`
+  metric say which). To switch every request at once, run the new model as
+  a second Deployment and flip the Service's selector to it (blue/green).
 
 **With views: a writer and the readers.** The views store is shared (here
 S3, with the pod's role from a service account). The Deployment above

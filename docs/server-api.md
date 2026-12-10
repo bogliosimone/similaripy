@@ -144,7 +144,10 @@ without TLS), defined in
 [`recommender.proto`](https://github.com/bogliosimone/similaripy/blob/master/crates/similaripy-server/proto/similaripy/v1/recommender.proto)
 (also in the release archive). Same fields, defaults, limits and answers as
 JSON; ids and scores come back as two packed arrays, the fast path for large
-`k`. With [grpcurl](https://github.com/fullstorydev/grpcurl) (the server has
+`k`: at `k` 2000 a gRPC request costs the server 26-32% less CPU than the
+same request over JSON (JSON writes every id and score as text, gRPC
+as packed binary); at `k` 100 the two cost about the same (indicative). For `k` in the thousands,
+e.g. candidate generation, use gRPC. With [grpcurl](https://github.com/fullstorydev/grpcurl) (the server has
 no reflection: pass the proto):
 
 ```bash
@@ -202,8 +205,11 @@ differently.
 A request is sorted by default, as Python's `recommend`. For candidate
 generation, where a ranker re-scores the candidates anyway, send
 `"sorted": false`: the same items and scores in no particular order, without
-the final sort: 19-50% of the compute at `k` ≥ 1000 (JSON +8..+13%
-requests/s at `k` 1000-2000). The order is fixed for a given model and server
+the final sort. At `k` 1000-2000 the sort is 25-50% of a Python `recommend`
+call (histories of 10-50 ids), and a server thread answers 11-15% more requests
+per second over JSON, 17-31% over gRPC (JSON writing dilutes the saving
+more); at `k` 100, 1-3%. For a large candidate set, send both: gRPC and
+`"sorted": false` (Yambda 500M, one thread, indicative). The order is fixed for a given model and server
 config, but can change with `server.block_size` or `server.threads`. The
 answer's `sorted` says which order it has.
 

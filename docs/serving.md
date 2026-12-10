@@ -69,7 +69,7 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `include_ids` | Only these items can be recommended. In batch: one list for every user. *(default: `None` = all)* |
 | `exclude_ids` | Never recommend these items. In batch: one list for every user (to exclude items for one user, add them to that user's history with weight 0, with `exclude_history=True`). *(default: `None`)* |
 | `views` | Names of views (`model.set_view(...)`), at most 8: an item must be allowed by every one too (AND). In batch: for every user, as the views are when the call starts. See [Availability](#availability). *(default: `None`)* |
-| `sorted` | Best first. `False` skips the final sort: the order is then unspecified and can differ between calls. Pass `False` in a retrieval step whose items another stage re-ranks: more requests per second, more so at large `k`. *(default: `True`)* |
+| `sorted` | Best first. `False` skips the final sort: the order is then unspecified and can differ between calls. Pass `False` in a retrieval step whose items another stage re-ranks: up to ~2x faster at `k` ≥ 1000 for short histories (the sort is most of the work there), a few % at `k` 100. *(default: `True`)* |
 | `num_threads` | Batch only. `0` = all cores (one shared pool), `n` = `n` threads. *(default: `0`)* |
 
 **`score(history, ids, ...)`, `score_batch(histories, ids, ...)`**
@@ -333,6 +333,18 @@ ids, scores = model.recommend(history, k=20, views=["category-shoes"])
 
 # A retrieval step that another stage re-ranks: skip the final sort
 ids, scores = model.recommend(history, k=500, sorted=False)
+
+# Cap a long history (as the server's limits.max_history_ids): keep the newest `cap` ids
+# (newest last, as interactions_to_histories gives them). exclude_ids keeps the cut ones out
+# of the answer without reading their rows (weight 0 would still read them). A single call:
+# in a batch, exclude_ids is shared by every user. Unweighted: leave out weights=.
+cap = 500
+ids, scores = model.recommend(history[-cap:], weights=w[-cap:], exclude_ids=history[:-cap], k=20)
+
+# Shorter rows, faster requests: a request reads one row of the model per history id, and a
+# similarity built with k=50 holds at most half the entries of k=100. Check what it costs in
+# accuracy on a validation set before serving it.
+small = SparseKNN(sim.cosine(URM.T, k=50).T, ids=item_ids)
 ```
 
 An async caller (`asyncio`) runs the call in a thread, so the event loop keeps
