@@ -10,9 +10,10 @@
 
 use rayon::prelude::*;
 
-use super::model::{BlockSize, Model};
+use super::model::Model;
 use super::request::{Request, ScoreRequest, Worker, caller_id, check_views, with_worker};
 use super::{invalid, refused};
+use crate::block::BlockSize;
 use crate::{Error, Reason};
 
 /// One list per user, flat: user u's ids are `ids[offsets[u]..offsets[u + 1]]`.
@@ -93,7 +94,7 @@ impl Default for BatchRequest<'_> {
 }
 
 /// Batch results, one list per user: (offsets, the caller's ids, scores).
-pub type Batch = (Vec<i64>, Vec<i64>, Vec<f32>);
+pub(crate) type Batch = (Vec<i64>, Vec<i64>, Vec<f32>);
 
 /// Each history through the single-request path on the current rayon pool,
 /// the block resolved once for the pool's threads, so user u's results

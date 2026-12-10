@@ -41,7 +41,7 @@ pub struct ModelConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct ServerConfig {
     pub addr: String,
-    /// Server threads (one `Worker` each); `block::perf_cores()` by default.
+    /// Server threads (one `Worker` each); `similaripy_core::perf_cores()` by default.
     pub threads: usize,
     /// "auto" | "off" | entries per block.
     #[serde(with = "block_size")]

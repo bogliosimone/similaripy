@@ -1,4 +1,4 @@
-//! The view table (`serve::views`) against a plain reference: random
+//! The view table (`serving::ViewTable`) against a plain reference: random
 //! sequences of set / update / delete / get over a random model (some items
 //! dropped, some without a column, ids unknown to the model), every record,
 //! error kind and listing checked; requests naming views == the same request

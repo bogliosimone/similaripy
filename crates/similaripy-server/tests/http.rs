@@ -1,5 +1,5 @@
 //! The server over real HTTP on a loopback port: responses equal core
-//! `serve::recommend` as the Python binding calls it (block resolved for
+//! `serving::recommend` as the Python binding calls it (block resolved for
 //! every core busy; the server's block differs on purpose: same bits), JSON
 //! f32 parsed as Python + numpy do, edge rejections, a panicking connection,
 //! metrics; gRPC on the same port: the same answers (ids and f32 bits) as
@@ -8,7 +8,7 @@
 //! bytes; hardening: graceful shutdown (in-flight requests
 //! finish, new connections refused, grace), header-read / first-request /
 //! keep-alive timeouts, and the binary's exit 0 on SIGTERM. `/v1/score`
-//! (JSON and gRPC): the same bits as core `serve::score` (Python's
+//! (JSON and gRPC): the same bits as core `serving::score` (Python's
 //! `SparseKNN.score`) and as recommend's scores, views, the history cap,
 //! presence rules, errors and metrics.
 
@@ -183,7 +183,7 @@ impl Reply {
     }
 }
 
-/// Python's call: `SparseKNN.recommend` → `serve::recommend` with the block
+/// Python's call: `SparseKNN.recommend` → `serving::recommend` with the block
 /// resolved for every core busy (`ServeModel`).
 fn python(m: &Model, req: &Request) -> (Vec<i64>, Vec<u32>) {
     let block = BlockSize::Auto.resolve(m.n_active(), usize::MAX).unwrap();

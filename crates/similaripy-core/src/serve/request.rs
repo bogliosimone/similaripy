@@ -3,8 +3,9 @@
 
 use std::cell::Cell;
 
-use super::model::{BlockSize, Entry, Model};
+use super::model::{Entry, Model};
 use super::{bit, invalid, refused, words};
+use crate::block::BlockSize;
 use crate::kernel::prefetch;
 use crate::topk::TopK;
 use crate::{Error, Reason};

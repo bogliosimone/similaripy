@@ -138,7 +138,7 @@ where
     }
 }
 
-/// Interaction logs grouped into a canonical CSR (`prep::group_interactions`):
+/// Interaction logs grouped into a canonical CSR (`preprocessing::group_interactions`):
 /// (indptr, indices, data float32).
 #[pyfunction]
 #[pyo3(signature = (*, rows, cols, values, t, n_rows, n_cols, duplicates))]
@@ -189,7 +189,7 @@ fn group_interactions<'py>(
 
 /// `block_size='auto'` of the similarity functions over `n_cols` output
 /// columns on `num_threads` threads (0 = the rayon global pool), `col_bytes`
-/// hot bytes per column; 0 = no blocking. See `similaripy_core::block`.
+/// hot bytes per column; 0 = no blocking. See `similaripy_core::BlockSize::Auto`.
 #[pyfunction]
 #[pyo3(signature = (n_cols, num_threads, col_bytes = 4))]
 fn auto_block_size(n_cols: usize, num_threads: usize, col_bytes: usize) -> usize {

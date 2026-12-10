@@ -25,17 +25,16 @@ pub use block::perf_cores;
 pub use csr::CsrView;
 
 /// Matrices in: a caller's CSR / CSC / COO arrays copied once into a
-/// canonical float32 CSR; interaction logs grouped into one.
+/// canonical float32 CSR; interaction logs grouped into one; event decay
+/// weights.
 pub mod preprocessing {
+    pub use crate::normalize::{Decay, Shape, UserAge, user_ages};
     pub use crate::prep::{Csr, Duplicates, Sparse, canonical, group_interactions};
 }
 
-/// Normalizations of a CSR's values, in place (rows or columns), and the
-/// event decay weights.
+/// Normalizations of a CSR's values, in place (rows or columns).
 pub mod normalization {
-    pub use crate::normalize::{
-        Axis, Decay, IdfMode, Norm, Shape, TfMode, UserAge, bm25plus, normalize, tfidf, user_ages,
-    };
+    pub use crate::normalize::{Axis, IdfMode, Norm, TfMode, bm25plus, normalize, tfidf};
 }
 
 /// Serving: top-K items for a history from an item-item model, named views,
@@ -80,7 +79,7 @@ pub enum Error {
 pub enum Reason {
     /// Weights without one per history id, or not finite.
     Weights,
-    /// More than `serve::MAX_VIEWS` views in one request.
+    /// More than `serving::MAX_VIEWS` views in one request.
     TooManyViews,
     /// No view by that name (a request, an update, a delete, a get).
     UnknownView,

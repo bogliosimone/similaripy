@@ -12,7 +12,7 @@ use crate::{DEFAULT_BLOCK_SIZE, Error};
 /// model, never saved, W1; resolved once per worker, W3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockSize {
-    /// `block::auto_block_size` for the threads that serve the model at once
+    /// Picked from the machine's L2 cache for the threads that serve the model at once
     /// (D65: one block wins alone, loses 9-38% under concurrent requests).
     Auto,
     /// One block (no blocking): for a lone request on an idle machine.

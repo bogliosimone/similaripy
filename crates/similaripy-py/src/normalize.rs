@@ -7,6 +7,7 @@ use pyo3::prelude::*;
 
 use similaripy_core::Error;
 use similaripy_core::normalization::{self as core, Axis, IdfMode, Norm, TfMode};
+use similaripy_core::preprocessing as prep;
 
 use crate::{to_py, with_pool};
 
@@ -152,15 +153,15 @@ fn idf_mode(s: &str) -> PyResult<IdfMode> {
     })
 }
 
-fn curve(shape: &str, scale: f64, exponent: Option<f64>) -> PyResult<core::Decay> {
+fn curve(shape: &str, scale: f64, exponent: Option<f64>) -> PyResult<prep::Decay> {
     let shape = match shape {
-        "exponential" => core::Shape::Exponential,
-        "power" => core::Shape::Power(exponent.unwrap_or(1.0)),
-        "linear" => core::Shape::Linear,
-        "step" => core::Shape::Step,
+        "exponential" => prep::Shape::Exponential,
+        "power" => prep::Shape::Power(exponent.unwrap_or(1.0)),
+        "linear" => prep::Shape::Linear,
+        "step" => prep::Shape::Step,
         _ => return Err(PyValueError::new_err(format!("unknown shape '{shape}'"))),
     };
-    core::Decay::new(shape, scale).map_err(to_py)
+    prep::Decay::new(shape, scale).map_err(to_py)
 }
 
 /// The f32 decay weight of each age (`Decay::weights`).
@@ -179,7 +180,7 @@ pub fn decay_weights<'py>(
     Ok(w.into_pyarray(py))
 }
 
-/// The age of each event within its user's events (`normalize::user_ages`):
+/// The age of each event within its user's events (`preprocessing::user_ages`):
 /// `kind` "latest" (needs t) | "rank".
 #[pyfunction]
 #[pyo3(signature = (*, users, n_users, t, kind))]
@@ -191,14 +192,14 @@ pub fn user_ages<'py>(
     kind: &str,
 ) -> PyResult<Bound<'py, PyArray1<f64>>> {
     let kind = match kind {
-        "latest" => core::UserAge::SinceLatest,
-        "rank" => core::UserAge::Rank,
+        "latest" => prep::UserAge::SinceLatest,
+        "rank" => prep::UserAge::Rank,
         _ => return Err(PyValueError::new_err(format!("unknown kind '{kind}'"))),
     };
     let users = users.as_slice()?;
     let t = t.as_ref().map(|t| t.as_slice()).transpose()?;
     let ages = py
-        .detach(|| with_pool(0, || core::user_ages(users, n_users, t, kind)))
+        .detach(|| with_pool(0, || prep::user_ages(users, n_users, t, kind)))
         .map_err(to_py)?;
     Ok(ages.into_pyarray(py))
 }
