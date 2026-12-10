@@ -343,7 +343,7 @@ serving while the GIL-free call runs:
 
 The same failure raises the same Python exception type in process and from
 the [`Client`](client.md), which checks what it can before sending; the
-code is the server's JSON answer ([its codes](server.md#errors); gRPC: [its statuses](server.md#grpc)):
+code is the server's JSON answer ([its codes](server-api.md#errors); gRPC: [its statuses](server-api.md#grpc)):
 
 | Failure | In process (`SparseKNN`) | On the wire (JSON `code`) | From the `Client` |
 |---|---|---|---|

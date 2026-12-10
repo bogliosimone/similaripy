@@ -60,16 +60,22 @@ nav:
   - Getting started:
       - Installation: installation.md
       - Quickstart: guide.md
-  - User guide:
+  - Build a model:
       - Preprocessing: preprocessing.md
       - Similarities: similarity.md
-      - Serving: serving.md
-      - Running the server: server.md
-      - Deploying the server: deployment.md
-      - Calling the server from Python: client.md
-      - Saved model format: saved-format.md
       - Normalizations: normalization.md
       - Signed Input: signed-input.md
+  - Serve in Python:
+      - Serving: serving.md
+      - Saved model format: saved-format.md
+  - Server (experimental):
+      - Running the server: server.md
+      - Configuration: server-config.md
+      - API: server-api.md
+      - Views: server-views.md
+      - Metrics: server-metrics.md
+      - Deploying the server: deployment.md
+      - Calling the server from Python: client.md
   - API reference:
       - similaripy.preprocessing: api/preprocessing.md
       - similaripy.similarity: api/similarity.md

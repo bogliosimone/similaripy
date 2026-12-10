@@ -47,7 +47,7 @@ network, sizing, shutdown, Kubernetes and new models.
   capacity, requests queue on their connections, and each is still
   computed, even when its client already gave up (µs to ms each). A gRPC
   call whose deadline ran out while it waited after the server read it is
-  answered `DEADLINE_EXCEEDED`, not computed ([gRPC](server.md#grpc)):
+  answered `DEADLINE_EXCEEDED`, not computed ([gRPC](server-api.md#grpc)):
   less wasted work when clients retry on timeout, not none (the wait in
   the socket, before the server reads a call, doesn't count). Scale on CPU
   before that point (the dashboard's CPU tile: yellow at 60%, red at 80%).
@@ -275,7 +275,7 @@ spec:
 - The views job calls the writer's Service with [`similaripy.client.Client`](client.md)
   (`set_view`, `update_view`); the request traffic goes to the readers'.
 - A check every 2 s is one S3 `LIST` per 1000 views per instance: about
-  43,000 a day each ([Views on S3](server.md#views-on-s3)).
+  43,000 a day each ([Views on S3](server-views.md#views-on-s3)).
 - The writer is replaced, not rolled: while it restarts (a new model, a new
   image), view writes fail with `ConnectionError`. The readers keep serving
   the views they have; the job retries.

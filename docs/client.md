@@ -44,7 +44,7 @@ server address is enough. Open it once, at start.
 
 One client per address. A call on the wrong one raises `ServerError` with
 code `not_found` (its message names the other address). See [Writing
-views](server.md#writing-views) for the writer.
+views](server-views.md#writing-views) for the writer.
 
 ## Views: a job and events
 
@@ -89,7 +89,7 @@ with Client("http://recs-3.internal:8080") as one_instance:
 `list_views` on a client adds `error` to each record: why the view's file
 failed to read on that instance (it keeps serving the view as it was), or
 `None`. Operating the views store: [How changes reach the
-instances](server.md#how-changes-reach-the-instances).
+instances](server-views.md#how-changes-reach-the-instances).
 
 ## Requests
 
@@ -137,7 +137,7 @@ anything is sent when it can be ([the table](serving.md#errors)). It adds:
 - `ServerError` for any other refusal: a limit (`k_over_max`,
   `batch_over_max`, ...), a refused write (`unauthorized`, `write_busy`,
   `not_found`), anything else the server answers. Branch on `code` (the
-  [server's codes](server.md#errors)), log `request_id`. A bad value that
+  [server's codes](server-api.md#errors)), log `request_id`. A bad value that
   only the server can see, e.g. `unknown_view`, is a `ServerError` that is
   also a `ValueError`.
 

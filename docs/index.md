@@ -20,6 +20,7 @@
 - **Wide similarity coverage**: Dot Product, Cosine, Tversky, P3α, RP3β, and more.
 - **Low-latency serving**: sub-ms recommendations, one shared model in memory for all workers.
 - **Availability rules**: include or exclude items for every request, a group of users or one user.
+- **A server, no Python needed** *(experimental)*: one binary or a Docker image, HTTP/JSON and gRPC on one port, views shared by every instance.
 - **Normalization and weighting**: L1, L2, TF-IDF, BM25, BM25+, time/rank-based decay.
 - **Fast**: a multi-threaded Rust core, GIL-free.
 - **Sparse matrix focus**: any SciPy sparse input, CSR or COO output.
@@ -28,16 +29,11 @@
 
 ## 📚 Guide
 
-- [Installation](installation.md)
-- [Quickstart](guide.md)
-- [Preprocessing](preprocessing.md)
-- [Similarities](similarity.md)
-- [Serving](serving.md)
-- [Normalizations](normalization.md)
-- [Signed Input](signed-input.md)
-- [API reference](api/similarity.md)
-- [Migration from 0.7.0](migration.md)
-- [Benchmarks](benchmarks.md)
+- **Getting started:** [Installation](installation.md), [Quickstart](guide.md)
+- **Build a model:** [Preprocessing](preprocessing.md), [Similarities](similarity.md), [Normalizations](normalization.md), [Signed Input](signed-input.md)
+- **Serve in Python:** [Serving](serving.md), [Saved model format](saved-format.md)
+- **Server** *(experimental)*: [Running the server](server.md), [Configuration](server-config.md), [API](server-api.md), [Views](server-views.md), [Metrics](server-metrics.md), [Deploying](deployment.md), [Python client](client.md)
+- **Reference:** [API reference](api/similarity.md), [Migration from 0.7.0](migration.md), [Benchmarks](benchmarks.md)
 
 ---
 
