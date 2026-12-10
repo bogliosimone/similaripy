@@ -17,7 +17,7 @@ import similaripy as sim   # sim.cosine, sim.rp3beta, ...
 | `dice()`           | Overlap over the mean of the two vectors' lengths (Tversky with `alpha = beta = 0.5`). |
 | `tversky(alpha=1.0, beta=1.0)` | Tversky similarity, a generalization of Jaccard and Dice. |
 | `p3alpha(alpha=1.0)` | Graph-based similarity computed as normalized matrix multiplication with `alpha` exponentiation. |
-| `rp3beta(alpha=0.75, beta=0.3)` | P3alpha variant that penalizes popular items with a `beta` exponent. |
+| `rp3beta(alpha=0.75, beta=0.3, popularity_neighbor='sum')` | P3alpha variant that penalizes popular items with a `beta` exponent; `popularity_neighbor` is `'sum'` or a custom array, as in `s_plus`. |
 | `s_plus(tversky_weight=0.5, cosine_weight=0.5, popularity_weight=0.0, tversky_alpha=1.0, tversky_beta=1.0, cosine_row_exponent=0.5, cosine_neighbor_exponent=0.5, popularity_row='sum', popularity_neighbor='sum', popularity_row_exponent=1.0, popularity_neighbor_exponent=0.3, input_row_norm='none', input_neighbor_norm='none', input_row_exponent=1.0, input_neighbor_exponent=1.0)` | Hybrid similarity model that combines Tversky and Cosine normalizations with RP3Beta-style depopularization, controlled by tunable weights, on inputs that can go through P3α's walk first (`input_*`): every similarity here is an `s_plus` setting ([S-Plus](#s-plus)). The `popularity_row` and `popularity_neighbor` parameters define item popularity weights and may be provided as custom arrays of arbitrary values, or initialized with built-in options: `'sum'`: use the sum of `|x|` per item (the interaction count on binary input); `'none'`: 1 for every item (that side's factor is off)  *(default: `'sum'`)* |
 
 ## Common Parameters
@@ -43,7 +43,7 @@ All similarity functions in Similaripy share the following parameters (everythin
 
 ## Shrinkage Types
 
-The shrinkage equations are displayed with the cosine normalization for simplicity; `h` is the `shrink` parameter. Not every type applies to every similarity: a shrink that would do nothing raises a `ValueError`.
+The shrinkage equations are displayed with the cosine normalization for simplicity; `h` is the `shrink` parameter. Not every type applies to every similarity: a shrink that would do nothing is ignored (the result without shrink), so a hyperparameter search can sample `shrink_type` freely.
 
 | Shrink type | Applies to |
 |-------------|------------|
@@ -119,7 +119,7 @@ $s_{xy} = \frac{\sum_i x_i^\alpha\, y_i^\alpha}{{pop}(y)^\beta}$
 
 - **`α`**: P3α coefficient `> 0`
 - **`β`**: Popularity penalization coefficient `>= 0`
-- **`pop(y)`**: popularity of item y, the column sum of `|x|` in `matrix2` before the row normalization (the number of interactions with `binary=True`)
+- **`pop(y)`**: popularity of item y, `popularity_neighbor`: `'sum'` = the column sum of `|x|` in `matrix2` before the row normalization (the number of interactions with `binary=True`), or a custom array (finite, `>= 0`, `> 0` on columns with entries)
 - `x`, `y_i` as in P3α: L1-normalized rows, each value raised to `α`
 - Penalization is applied before the top k selection
 - Defaults `α = 0.75`, `β = 0.3`: a starting point that held up on movies, music and fashion data (temporal split, recall and NDCG at 10 and 100). The best `β` depends on the data (higher `α` wants lower `β`) and `β` near 1 can collapse accuracy: tune both
@@ -147,4 +147,4 @@ Every similarity above is an `s_plus` setting, with the same results (the tests 
 | `jaccard` | `tversky_weight=1, cosine_weight=0` |
 | `dice` | `tversky_weight=1, cosine_weight=0, tversky_alpha=0.5, tversky_beta=0.5` |
 | `p3alpha(alpha=a)` | `tversky_weight=0, cosine_weight=0, input_row_norm='l1', input_neighbor_norm='l1', input_row_exponent=a, input_neighbor_exponent=a` |
-| `rp3beta(alpha=a, beta=b)` | `p3alpha`'s + `popularity_weight=1, popularity_row_exponent=0, popularity_neighbor_exponent=b` |
+| `rp3beta(alpha=a, beta=b, popularity_neighbor=p)` | `p3alpha`'s + `popularity_weight=1, popularity_neighbor=p, popularity_row_exponent=0, popularity_neighbor_exponent=b` |

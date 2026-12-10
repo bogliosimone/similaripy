@@ -131,7 +131,7 @@ _CASES = [
     ),
 ]
 
-# shrink types that do nothing for a similarity are rejected (tested in test_s_plus_prep)
+# shrink types that do nothing for a similarity are ignored (test_shrink_that_does_nothing_is_ignored)
 _NO_COSINE = {"dot_product", "tversky", "jaccard", "dice", "p3alpha", "rp3beta"}
 _NO_DENOMINATOR = {"dot_product", "p3alpha"}
 _CASE_SHRINKS = [
@@ -197,6 +197,7 @@ def test_exclude_neighbors_matrix():
 # ---- Every similarity is an s_plus setting (docs/similarity.md, the preset table) ----
 
 _WALK = {"tversky_weight": 0, "cosine_weight": 0, "input_row_norm": "l1", "input_neighbor_norm": "l1"}
+_POP = np.random.default_rng(0).uniform(0.5, 2.0, 80)  # one weight per neighbor (m.T's 80 columns)
 _PRESETS = [
     ("dot_product", {}, {"tversky_weight": 0, "cosine_weight": 0}),
     ("cosine", {}, {"tversky_weight": 0, "cosine_weight": 1}),
@@ -238,17 +239,55 @@ _PRESETS = [
             "popularity_neighbor_exponent": 0.6,
         },
     ),
+    (
+        "rp3beta",
+        {"popularity_neighbor": _POP},
+        {
+            **_WALK,
+            "input_row_exponent": 0.75,
+            "input_neighbor_exponent": 0.75,
+            "popularity_weight": 1,
+            "popularity_neighbor": _POP,
+            "popularity_row_exponent": 0,
+            "popularity_neighbor_exponent": 0.3,
+        },
+    ),
 ]
 
 
 @pytest.mark.parametrize("name, kw, preset", _PRESETS, ids=[f"{n}-{i}" for i, (n, _, _) in enumerate(_PRESETS)])
 @pytest.mark.parametrize("binary", [False, True])
-def test_similarity_is_an_s_plus_preset(name, kw, preset, binary):
+@pytest.mark.parametrize("shrink_type", [None, "stabilized", "bayesian", "additive"])
+def test_similarity_is_an_s_plus_preset(name, kw, preset, binary, shrink_type):
     # The same route (the private s_plus) with the same arguments: the same bits.
-    # Pins the docs table and the s_plus defaults the presets rely on.
+    # Pins the docs table and the s_plus defaults the presets rely on; each
+    # shrink_type too (a no-op one ignored on both sides).
     m = random_csr(80, 30, density=0.1).tocsr()
-    a = getattr(sim, name)(m, binary=binary, show_progress=False, **kw)
-    b = sim.s_plus(m, binary=binary, show_progress=False, **preset)
+    shrink = {} if shrink_type is None else {"shrink": 2.0, "shrink_type": shrink_type}
+    a = getattr(sim, name)(m, binary=binary, show_progress=False, **kw, **shrink)
+    b = sim.s_plus(m, binary=binary, show_progress=False, **preset, **shrink)
+    for x, y in ((a.indptr, b.indptr), (a.indices, b.indices), (a.data, b.data)):
+        np.testing.assert_array_equal(x, y)
+
+
+# Shrinks with nothing to shrink (D135): additive without a cosine term, stabilized
+# without a denominator term.
+_IGNORED_SHRINKS = [
+    *((name, {}, t) for name in ("dot_product", "p3alpha") for t in ("stabilized", "additive")),
+    *((name, {}, "additive") for name in ("tversky", "jaccard", "dice", "rp3beta")),
+    ("s_plus", {"cosine_weight": 0}, "additive"),
+    ("s_plus", {"tversky_weight": 0, "cosine_weight": 0}, "stabilized"),
+]
+
+
+@pytest.mark.parametrize("name, kw, shrink_type", _IGNORED_SHRINKS)
+def test_shrink_that_does_nothing_is_ignored(name, kw, shrink_type):
+    # Not an error (a hyperparameter search samples shrink_type and the weights
+    # independently): the no-shrink result, bit for bit.
+    m = random_csr(80, 30, density=0.1).tocsr()
+    f = getattr(sim, name)
+    a = f(m, shrink=5.0, shrink_type=shrink_type, show_progress=False, **kw)
+    b = f(m, show_progress=False, **kw)
     for x, y in ((a.indptr, b.indptr), (a.indices, b.indices), (a.data, b.data)):
         np.testing.assert_array_equal(x, y)
 

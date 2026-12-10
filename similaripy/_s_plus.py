@@ -192,6 +192,24 @@ def _check_scalar(name: str, value, strict: bool = False) -> None:
         raise ValueError(f"{name} must be finite and {'>' if strict else '>='} 0, got {value}")
 
 
+def _shrink_values(shrink: float, shrink_type: str, cosine: bool, denominator: bool) -> tuple[float, float, float]:
+    """
+    (stabilized, bayesian, additive) shrink. A shrink that would do nothing is
+    0 (D135: a hyperparameter search samples knobs independently, so no error):
+    additive is added to the cosine norms only, and stabilized without a
+    denominator term would divide every score by the same constant.
+    """
+    if shrink_type not in ("stabilized", "bayesian", "additive"):
+        raise ValueError("shrink_type must be one of 'stabilized', 'bayesian', or 'additive'")
+    _check_scalar("shrink", shrink)
+    if (shrink_type == "additive" and not cosine) or (shrink_type == "stabilized" and not denominator):
+        shrink = 0.0
+    stabilized, bayesian, additive = (
+        shrink if shrink_type == t else 0.0 for t in ("stabilized", "bayesian", "additive")
+    )
+    return stabilized, bayesian, additive
+
+
 def _ids(name: str, ids) -> np.ndarray:
     """`ids` as a flat int64 array (the core checks the range)."""
     ids = np.asarray(ids)
@@ -292,9 +310,8 @@ def s_plus(
     cosine_row_exponent: float = 0.5,
     cosine_neighbor_exponent: float = 0.5,
     k: int = 100,
-    stabilized_shrink: float = 0,
-    bayesian_shrink: float = 0,
-    additive_shrink: float = 0,
+    shrink: float = 0,
+    shrink_type: str = "stabilized",
     threshold: float = 0,
     binary: bool = False,
     rows: list | np.ndarray | None = None,
@@ -335,9 +352,8 @@ def s_plus(
         cosine_row_exponent: Cosine power exponent for matrix1.
         cosine_neighbor_exponent: Cosine power exponent for matrix2.
         k: Number of top similar items to keep per row.
-        stabilized_shrink: Stabilized shrinkage parameter.
-        bayesian_shrink: Bayesian shrinkage parameter; 0 on signed input.
-        additive_shrink: Additive shrinkage for cosine normalization.
+        shrink: Shrinkage value; ignored where it would do nothing (`_shrink_values`).
+        shrink_type: 'stabilized', 'bayesian' (not on signed input) or 'additive'.
         threshold: Minimum similarity threshold.
         binary: If True, treat all non-zero values as 1.0 (set theory).
         rows: Specific rows to compute (duplicates ignored). If None, compute all rows.
@@ -363,12 +379,18 @@ def s_plus(
     Raises:
         ValueError: invalid shapes or parameters (see `_check_args`),
             a block_size other than 'auto', None or an int > 0, input values
-            not finite in float32, bayesian_shrink on signed input
+            not finite in float32, a bayesian shrink on signed input
             (values < 0, not binary), or tversky_weight != 0 with tversky_alpha, tversky_beta whose tversky
             term can be <= 0 on weighted input, values out of float32 range
             for a score computed from pre-scaled inputs (the core's
             `similarity` rules), ids out of range.
     """
+    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
+        shrink,
+        shrink_type,
+        cosine=cosine_weight != 0,
+        denominator=tversky_weight != 0 or cosine_weight != 0 or popularity_weight != 0,
+    )
     if matrix2 is None:
         matrix2 = matrix1.T
 
@@ -392,9 +414,6 @@ def s_plus(
             "popularity_row_exponent": popularity_row_exponent,
             "popularity_neighbor_exponent (rp3beta beta)": popularity_neighbor_exponent,
             "threshold": threshold,
-            "stabilized_shrink": stabilized_shrink,
-            "bayesian_shrink": bayesian_shrink,
-            "additive_shrink": additive_shrink,
         },
         inputs={
             "row": (input_row_norm, input_row_exponent),
