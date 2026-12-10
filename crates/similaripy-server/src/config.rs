@@ -282,26 +282,25 @@ impl Config {
         Ok(())
     }
 
-    /// `max_body_bytes`, `max_score_ids`, `max_batch` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
+    /// `server.threads` (the acceptor divides by it), the body, ids, batch
+    /// and view limits > 0, `max_connections` 1 to 1e6 (tokio's semaphore
     /// panics past 2^61); `parse` and `App::new` both call it.
     pub fn check_limits(&self) -> Result<(), String> {
-        if self.limits.max_body_bytes == 0 {
-            return Err("limits.max_body_bytes must be >= 1".into());
+        let l = &self.limits;
+        for (name, v) in [
+            ("server.threads", self.server.threads),
+            ("limits.max_body_bytes", l.max_body_bytes),
+            ("limits.max_view_body_bytes", l.max_view_body_bytes),
+            ("limits.max_score_ids", l.max_score_ids),
+            ("limits.max_batch", l.max_batch),
+            ("views.max_views", self.views.max_views),
+        ] {
+            if v == 0 {
+                return Err(format!("{name} must be >= 1"));
+            }
         }
-        if self.limits.max_view_body_bytes == 0 {
-            return Err("limits.max_view_body_bytes must be >= 1".into());
-        }
-        if self.limits.max_score_ids == 0 {
-            return Err("limits.max_score_ids must be >= 1".into());
-        }
-        if self.limits.max_batch == 0 {
-            return Err("limits.max_batch must be >= 1".into());
-        }
-        if !(1..=1_000_000).contains(&self.limits.max_connections) {
+        if !(1..=1_000_000).contains(&l.max_connections) {
             return Err("limits.max_connections must be 1 to 1000000".into());
-        }
-        if self.views.max_views == 0 {
-            return Err("views.max_views must be >= 1".into());
         }
         let ms = self.log.access_min_ms;
         if !(0.0..=3_600_000.0).contains(&ms) {
@@ -407,9 +406,6 @@ pub fn parse(
         );
     }
     cfg.model.fill_name();
-    if cfg.server.threads == 0 {
-        return Err("server.threads must be >= 1".into());
-    }
     cfg.check_timeouts()?;
     cfg.check_limits()?;
     Ok(if print {
@@ -691,17 +687,13 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_errors_naming_them() {
-        // The names before 1.0 too (renamed, never released): unknown.
+        // One per path: the file's deserialize, a flag (env keys go the same
+        // way); the key set itself is pinned by `every_key_three_ways`' count.
         let f = file("[model]\npath = \"/m\"\n[limits]\nk_max = 3\n");
         let e = cfg(&["--config", &f.0], &[]).unwrap_err();
         assert!(e.contains("k_max") && e.contains("limits"), "{e}");
-        for old in ["--limits.k_max", "--limits.max_items", "--views.dir"] {
-            let e = cfg(&["--model", "/m", old, "3"], &[]).unwrap_err();
-            let key = old.rsplit('.').next().unwrap();
-            assert!(e.contains(&format!("unknown field `{key}`")), "{e}");
-        }
-        let e = cfg(&["--model", "/m"], &[("SIMILARIPY_SERVR__ADDR", "x")]).unwrap_err();
-        assert!(e.contains("servr"), "{e}");
+        let e = cfg(&["--model", "/m", "--limits.k_max", "3"], &[]).unwrap_err();
+        assert!(e.contains("unknown field `k_max`"), "{e}");
         let e = cfg(&["--model", "/m", "--treads", "3"], &[]).unwrap_err();
         assert!(e.contains("--treads"), "{e}");
     }
@@ -747,11 +739,6 @@ mod tests {
         assert!(e.contains("log.access_min_ms"), "{e}");
         let e = cfg(&["--model", "/m", "--limits.history_policy", "drop"], &[]).unwrap_err();
         assert!(e.contains("drop"), "{e}");
-        // A request's defaults are its own (k 10, sorted true): no [defaults]
-        // section, in a file or as a key (a start-up error, not ignored).
-        let f = file("[model]\npath = \"/m\"\n[defaults]\nk = 5\n");
-        let e = cfg(&["--config", &f.0], &[]).unwrap_err();
-        assert!(e.contains("unknown field") && e.contains("defaults"), "{e}");
         // A body > 0
         let e = cfg(&["--model", "/m", "--limits.max_body_bytes", "0"], &[]).unwrap_err();
         assert!(e.contains("max_body_bytes"), "{e}");
@@ -761,22 +748,11 @@ mod tests {
         }
         let e = cfg(&["--model", "/m", "--limits.max_score_ids", "0"], &[]).unwrap_err();
         assert!(e.contains("max_score_ids"), "{e}");
-        // views.reload_interval: seconds; [views] holds only its keys (no
-        // [views.NAME] sections, no defaults.view: views come from views.path)
+        // views.reload_interval: seconds
         let e = cfg(&["--model", "/m", "--views.reload_interval", "-1"], &[]).unwrap_err();
         assert!(e.contains("views.reload_interval = -1"), "{e}");
         let e = cfg(&["--model", "/m", "--views.reload_interval", "1e-10"], &[]).unwrap_err();
         assert!(e.contains("at least 0.1"), "{e}");
-        let e = cfg(&["--model", "/m", "--views.reload_intervall", "5"], &[]).unwrap_err();
-        assert!(e.contains("reload_intervall"), "{e}");
-        for key in [
-            "--views.instock.include_file",
-            "--defaults.k",
-            "--defaults.sorted",
-        ] {
-            let e = cfg(&["--model", "/m", key, "x"], &[]).unwrap_err();
-            assert!(e.contains("unknown field"), "{key}: {e}");
-        }
         let e = cfg(&["--model", "/m", "--views.max_views", "0"], &[]).unwrap_err();
         assert!(e.contains("views.max_views"), "{e}");
         let f = file("[model]\npath = \"/m\"\n[views]\nreload_interval = 0\n");

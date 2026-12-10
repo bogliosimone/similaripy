@@ -214,61 +214,43 @@ impl App {
         self.store.as_ref().ok_or_else(e)
     }
 
-    async fn put_view(&self, name: &str, q: SetView) -> Result<(Record, usize, usize), Fail> {
-        let kind = Kind::parse(&q.kind)?;
+    /// One view write under the `reader` lock (one write or check at a
+    /// time): `f` on a copy of the sides, kept after (`keep_sides`),
+    /// whatever `f` returns.
+    async fn write_views<T>(
+        &self,
+        f: impl AsyncFnOnce(&mut views::Write<'_>) -> Result<T, Fail>,
+    ) -> Result<T, Fail> {
         let store = self.writable()?;
         let mut reader = self.reader.lock().await;
         let s = self.state();
-        let mut sides = (*s.sides).clone();
-        let threads = self.cfg.server.threads;
-        let (cfg, table) = (&self.cfg.views, &s.table);
-        let r = views::put_view(
+        let mut w = views::Write {
             store,
-            cfg,
-            table,
-            &mut sides,
-            &mut reader,
-            threads,
-            name,
-            kind,
-            &q.ids,
-        )
-        .await;
-        self.keep_sides(&s, sides);
+            cfg: &self.cfg.views,
+            table: &s.table,
+            sides: (*s.sides).clone(),
+            r: &mut reader,
+            threads: self.cfg.server.threads,
+        };
+        let r = f(&mut w).await;
+        self.keep_sides(&s, w.sides);
         r
+    }
+
+    async fn put_view(&self, name: &str, q: SetView) -> Result<(Record, usize, usize), Fail> {
+        let kind = Kind::parse(&q.kind)?;
+        self.write_views(async |w| w.put_view(name, kind, &q.ids).await)
+            .await
     }
 
     async fn patch_view(&self, name: &str, q: UpdateView) -> Result<(Record, usize, usize), Fail> {
-        let store = self.writable()?;
-        let mut reader = self.reader.lock().await;
-        let s = self.state();
-        let mut sides = (*s.sides).clone();
-        let threads = self.cfg.server.threads;
         let (add, remove) = (q.add.unwrap_or_default(), q.remove.unwrap_or_default());
-        let r = views::patch_view(
-            store,
-            &self.cfg.views,
-            &s.table,
-            &mut sides,
-            &mut reader,
-            threads,
-            name,
-            &add,
-            &remove,
-        )
-        .await;
-        self.keep_sides(&s, sides);
-        r
+        self.write_views(async |w| w.patch_view(name, &add, &remove).await)
+            .await
     }
 
     async fn delete_view(&self, name: &str) -> Result<(), Fail> {
-        let store = self.writable()?;
-        let mut reader = self.reader.lock().await;
-        let s = self.state();
-        let mut sides = (*s.sides).clone();
-        let r = views::delete_view(store, &s.table, &mut sides, &mut reader, name).await;
-        self.keep_sides(&s, sides);
-        r
+        self.write_views(async |w| w.delete_view(name).await).await
     }
 }
 
@@ -282,8 +264,7 @@ async fn put_view(
     let r = async {
         let _slot = start(&app, &name)?;
         let body = body(&app, req).await?;
-        let q: SetView =
-            serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
+        let q: SetView = crate::parse(&body)?;
         app.put_view(&name, q).await
     };
     changed(&app, "PUT", r.await, &id)
@@ -331,8 +312,7 @@ async fn patch_view(
     let r = async {
         let _slot = start(&app, &name)?;
         let body = body(&app, req).await?;
-        let q: UpdateView =
-            serde_json::from_slice(&body).map_err(|e| Fail(Code::BadJson, e.to_string()))?;
+        let q: UpdateView = crate::parse(&body)?;
         app.patch_view(&name, q).await
     };
     changed(&app, "PATCH", r.await, &id)

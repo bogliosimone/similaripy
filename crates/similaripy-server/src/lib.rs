@@ -705,7 +705,7 @@ impl App {
 
     /// One history (whole, with its weights) through the edge checks, the
     /// history cap and the worker (`call`, given the kept ids and weights,
-    /// the call's views and the cleared outputs) over `model`: the answer in
+    /// the call's views and the cleared outputs) over the served model: the answer in
     /// `c.ids` / `c.scores`, its history numbers returned. The worker's time
     /// is added to `spent` whenever it ran (a refused history too: the
     /// compute histogram counts worker calls).
@@ -714,7 +714,6 @@ impl App {
         &self,
         m: &metrics::Thread,
         c: &mut Ctx,
-        model: &Model,
         history: &[i64],
         weights: Option<&[f32]>,
         views: &[String],
@@ -767,6 +766,7 @@ impl App {
         };
         c.ids.clear();
         c.scores.clear();
+        let model = &c.state.model;
         let before = c.worker.stats();
         let t = Instant::now();
         let r = call(
@@ -821,35 +821,32 @@ impl App {
 
     /// `q.k` within `limits.max_k`.
     fn check_k(&self, k: usize) -> Result<(), Fail> {
-        let max_k = self.cfg.limits.max_k;
-        if k > max_k {
-            return Err(Fail(Code::KOverMax, format!("k = {k} > max_k = {max_k}")));
-        }
-        Ok(())
+        let max = self.cfg.limits.max_k;
+        within(k, max, Code::KOverMax, "max_k", format_args!("k = {k}"))
     }
 
     /// A score request's ids within `limits.max_score_ids` (never cut).
     fn check_ids(&self, n: usize) -> Result<(), Fail> {
         let max = self.cfg.limits.max_score_ids;
-        if n > max {
-            return Err(Fail(
-                Code::ScoreIdsOverMax,
-                format!("{n} ids > max_score_ids = {max}"),
-            ));
-        }
-        Ok(())
+        within(
+            n,
+            max,
+            Code::ScoreIdsOverMax,
+            "max_score_ids",
+            format_args!("{n} ids"),
+        )
     }
 
     /// A batch's queries within `limits.max_batch`.
     fn check_batch(&self, n: usize) -> Result<(), Fail> {
         let max = self.cfg.limits.max_batch;
-        if n > max {
-            return Err(Fail(
-                Code::BatchOverMax,
-                format!("{n} queries > max_batch = {max}"),
-            ));
-        }
-        Ok(())
+        within(
+            n,
+            max,
+            Code::BatchOverMax,
+            "max_batch",
+            format_args!("{n} queries"),
+        )
     }
 
     /// The exclude list a recommend with `q`'s options sends the worker for
@@ -872,6 +869,71 @@ impl App {
         })
     }
 
+    /// One query (recommend, score): `query` with `call` over `history`,
+    /// the worker's time recorded under `e`, the answer through `encode`.
+    #[allow(clippy::too_many_arguments)]
+    fn single<T>(
+        &self,
+        m: &metrics::Thread,
+        p: Transport,
+        e: Endpoint,
+        history: &[i64],
+        weights: Option<&[f32]>,
+        views: &[String],
+        call: impl FnOnce(
+            &mut Worker,
+            &Model,
+            &[&Model],
+            Cut,
+            &mut Vec<i64>,
+            &mut Vec<f32>,
+        ) -> Result<(), Error>,
+        encode: impl FnOnce(&Answer) -> T,
+    ) -> Result<T, Fail> {
+        self.with_call(views, |c| {
+            let mut spent = None;
+            let r = self.query(m, c, history, weights, views, call, &mut spent);
+            let compute = spent.unwrap_or_default();
+            if spent.is_some() {
+                m.compute[e as usize][p as usize].record(compute);
+            }
+            let history = r?;
+            if matches!(e, Endpoint::Recommend) && c.ids.is_empty() {
+                m.empty();
+            }
+            Ok(encode(&Answer {
+                ids: &c.ids[..],
+                scores: &c.scores[..],
+                views,
+                history,
+                compute,
+            }))
+        })
+    }
+
+    /// A batch's `n` queries in order on this thread, one picture of the
+    /// views (`one(c, u, spent)` runs query u through `query` and hands its
+    /// answer out), the queries' summed worker time recorded under `e` and
+    /// returned. One bad query fails the call (its message names it).
+    fn batch(
+        &self,
+        m: &metrics::Thread,
+        p: Transport,
+        e: Endpoint,
+        views: &[String],
+        n: usize,
+        mut one: impl FnMut(&mut Ctx, usize, &mut Option<Duration>) -> Result<(), Fail>,
+    ) -> Result<Duration, Fail> {
+        self.with_call(views, |c| {
+            let mut spent = None;
+            let r = (0..n).try_for_each(|u| one(c, u, &mut spent).map_err(|f| f.at(u)));
+            if let Some(d) = spent {
+                m.compute[e as usize][p as usize].record(d);
+            }
+            r.map(|()| spent.unwrap_or_default())
+        })
+    }
+
     /// `q` (the whole history): `k` checked, then `query` with
     /// `Worker::recommend`; cut ids are still seen (excluded with the
     /// request's own: an allocation only for a cut history).
@@ -884,39 +946,12 @@ impl App {
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
         self.check_k(q.k)?;
-        // Built before `query` (outside the compute timer, as before score):
+        // Built before `query` (outside the compute timer, as score's):
         // `query` cuts the same ids (`Limits::history_kept`).
         let exclude = self.cut_exclude(q, q.ids.len(), q.exclude_ids);
         let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
-        self.with_call(views, |c| {
-            let state = c.state;
-            let mut spent = None;
-            let r = self.query(
-                m,
-                c,
-                &state.model,
-                q.ids,
-                q.weights,
-                views,
-                call,
-                &mut spent,
-            );
-            let compute = spent.unwrap_or_default();
-            if spent.is_some() {
-                m.compute[Endpoint::Recommend as usize][p as usize].record(compute);
-            }
-            let history = r?;
-            if c.ids.is_empty() {
-                m.empty();
-            }
-            Ok(encode(&Answer {
-                ids: &c.ids[..],
-                scores: &c.scores[..],
-                views,
-                history,
-                compute,
-            }))
-        })
+        let e = Endpoint::Recommend;
+        self.single(m, p, e, q.ids, q.weights, views, call, encode)
     }
 
     /// The scores of `ids` (at most `limits.max_score_ids`) for a history:
@@ -933,42 +968,15 @@ impl App {
         encode: impl FnOnce(&Answer) -> T,
     ) -> Result<T, Fail> {
         self.check_ids(items.len())?;
-        self.with_call(views, |c| {
-            let state = c.state;
-            let call = score_call(items);
-            let mut spent = None;
-            let r = self.query(
-                m,
-                c,
-                &state.model,
-                history,
-                weights,
-                views,
-                call,
-                &mut spent,
-            );
-            let compute = spent.unwrap_or_default();
-            if spent.is_some() {
-                m.compute[Endpoint::Score as usize][p as usize].record(compute);
-            }
-            let history = r?;
-            Ok(encode(&Answer {
-                ids: &c.ids[..],
-                scores: &c.scores[..],
-                views,
-                history,
-                compute,
-            }))
-        })
+        let call = score_call(items);
+        self.single(m, p, Endpoint::Score, history, weights, views, call, encode)
     }
 
     /// Many histories with `q`'s options (its `ids` / `weights` unused):
-    /// the batch size and `k` checked, one picture of the views, then each
-    /// query in order on this thread through the single call's path (its
-    /// include_ids / exclude_ids per query, as a single call's: no mask of the
-    /// whole catalog; query u's answer = the single call's, bit for bit),
-    /// `each` getting its answer. One bad query fails
-    /// the call (its message names it). The queries' summed worker time.
+    /// the batch size and `k` checked, then each query through the single
+    /// call's path (`batch`; its include_ids / exclude_ids per query, as a
+    /// single call's: no mask of the whole catalog; query u's answer = the
+    /// single call's, bit for bit), `each` getting its answer.
     fn recommend_batch(
         &self,
         m: &metrics::Thread,
@@ -980,41 +988,21 @@ impl App {
     ) -> Result<Duration, Fail> {
         self.check_batch(queries.len())?;
         self.check_k(q.k)?;
-        self.with_call(views, |c| {
-            let state = c.state;
-            let mut spent = None;
-            // ponytail: a large shared include_ids is set per query (O(len) each);
-            // one masked model per batch wins only for a big include_ids x many
-            // queries: add it (by size) if that case is measured.
-            let mut all = || -> Result<(), Fail> {
-                for (u, &(history, weights)) in queries.iter().enumerate() {
-                    let one = Request { ids: history, ..*q };
-                    let exclude = self.cut_exclude(&one, history.len(), q.exclude_ids);
-                    let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
-                    let h = self
-                        .query(
-                            m,
-                            c,
-                            &state.model,
-                            history,
-                            weights,
-                            views,
-                            call,
-                            &mut spent,
-                        )
-                        .map_err(|f| f.at(u))?;
-                    if c.ids.is_empty() {
-                        m.empty();
-                    }
-                    each(&c.ids[..], &c.scores[..], h);
-                }
-                Ok(())
-            };
-            let r = all();
-            if let Some(d) = spent {
-                m.compute[Endpoint::RecommendBatch as usize][p as usize].record(d);
+        // ponytail: a large shared include_ids is set per query (O(len) each);
+        // one masked model per batch wins only for a big include_ids x many
+        // queries: add it (by size) if that case is measured.
+        let e = Endpoint::RecommendBatch;
+        self.batch(m, p, e, views, queries.len(), |c, u, spent| {
+            let (history, weights) = queries[u];
+            let one = Request { ids: history, ..*q };
+            let exclude = self.cut_exclude(&one, history.len(), q.exclude_ids);
+            let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
+            let h = self.query(m, c, history, weights, views, call, spent)?;
+            if c.ids.is_empty() {
+                m.empty();
             }
-            r.map(|()| spent.unwrap_or_default())
+            each(&c.ids[..], &c.scores[..], h);
+            Ok(())
         })
     }
 
@@ -1033,33 +1021,13 @@ impl App {
         for (u, &(_, _, items)) in queries.iter().enumerate() {
             self.check_ids(items.len()).map_err(|f| f.at(u))?;
         }
-        self.with_call(views, |c| {
-            let state = c.state;
-            let mut spent = None;
-            let mut all = || -> Result<(), Fail> {
-                for (u, &(history, weights, items)) in queries.iter().enumerate() {
-                    let call = score_call(items);
-                    let h = self
-                        .query(
-                            m,
-                            c,
-                            &state.model,
-                            history,
-                            weights,
-                            views,
-                            call,
-                            &mut spent,
-                        )
-                        .map_err(|f| f.at(u))?;
-                    each(&c.scores[..], h);
-                }
-                Ok(())
-            };
-            let r = all();
-            if let Some(d) = spent {
-                m.compute[Endpoint::ScoreBatch as usize][p as usize].record(d);
-            }
-            r.map(|()| spent.unwrap_or_default())
+        let e = Endpoint::ScoreBatch;
+        self.batch(m, p, e, views, queries.len(), |c, u, spent| {
+            let (history, weights, items) = queries[u];
+            let call = score_call(items);
+            let h = self.query(m, c, history, weights, views, call, spent)?;
+            each(&c.scores[..], h);
+            Ok(())
         })
     }
 
@@ -1095,7 +1063,7 @@ impl App {
                 views: a.views,
                 history: a.history,
             };
-            timed(reply.response(), a.compute)
+            timed(json_bytes(reply.body()), a.compute)
         })
     }
 
@@ -1780,6 +1748,20 @@ fn push_scores(v: &mut Vec<u8>, scores: &[f32]) {
     }
 }
 
+/// `n` within limit `name` = `max`, else `code`: "`what` > `name` = `max`".
+fn within(
+    n: usize,
+    max: usize,
+    code: Code,
+    name: &str,
+    what: std::fmt::Arguments,
+) -> Result<(), Fail> {
+    if n > max {
+        return Err(Fail(code, format!("{what} > {name} = {max}")));
+    }
+    Ok(())
+}
+
 /// A JSON body already written.
 fn json_bytes(v: Vec<u8>) -> Response {
     (
@@ -1788,6 +1770,14 @@ fn json_bytes(v: Vec<u8>) -> Response {
         v,
     )
         .into_response()
+}
+
+/// `tail`'s fields after the last field of the object `v` is writing (its
+/// closing `}` with them): serde writes `{...}`, its `{` overwritten by `,`.
+fn push_tail(v: &mut Vec<u8>, tail: &impl Serialize) {
+    let at = v.len();
+    serde_json::to_writer(&mut *v, tail).expect("plain numbers and strings serialize");
+    v[at] = b',';
 }
 
 /// A batch's JSON answer: `{"results":[` result by result (`answer` writes
@@ -1819,25 +1809,13 @@ impl BatchBody {
     fn finish(mut self, tail: &impl Serialize) -> Vec<u8> {
         let v = &mut self.0;
         v.push(b']');
-        let at = v.len();
-        serde_json::to_writer(&mut *v, tail).expect("plain numbers and strings serialize");
-        v[at] = b','; // over the tail's own `{`
+        push_tail(v, tail);
         debug_assert!(serde_json::from_slice::<serde::de::IgnoredAny>(v).is_ok());
         self.0
     }
 }
 
 impl Reply<'_> {
-    /// The JSON answer: `body`'s bytes.
-    fn response(&self) -> Response {
-        (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/json")],
-            self.body(),
-        )
-            .into_response()
-    }
-
     /// The same bytes as `serde_json::to_vec(self)`: the two lists written
     /// straight into one reserved buffer, the context through serde. serde's
     /// writer checks the Vec and calls `memmove` per token: at k 2000 20.0 ns
@@ -1873,9 +1851,7 @@ impl Reply<'_> {
             views,
             history: *history,
         };
-        let at = v.len();
-        serde_json::to_writer(&mut v, &tail).expect("plain numbers and strings serialize");
-        v[at] = b','; // over the tail's own `{`
+        push_tail(&mut v, &tail);
         debug_assert_eq!(v, serde_json::to_vec(self).unwrap());
         v
     }

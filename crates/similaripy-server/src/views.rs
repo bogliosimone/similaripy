@@ -506,124 +506,6 @@ async fn stored(store: &Store, name: &str) -> Option<ViewFile> {
     read_file(store, name).await.ok().flatten()
 }
 
-/// `f` written as view `name`'s file, then served here, held as written. A
-/// put that errors is read back: written after all = done (e.g. a failed
-/// folder sync after the rename), else `store_error`, nothing changed.
-async fn write_file(
-    store: &Store,
-    table: &ViewTable,
-    sides: &mut Sides,
-    r: &mut Reader,
-    threads: usize,
-    name: &str,
-    f: &ViewFile,
-) -> Result<Record, Fail> {
-    let bytes = Bytes::from(f.encode());
-    let at = file(name);
-    let held = match store.inner.put(&at, PutPayload::from(bytes.clone())).await {
-        // As a check holds it: the listing's ETag (S3), else the first bytes.
-        Ok(put) if store.by_listing => put.e_tag.map(|t| (bytes.len() as u64, Bytes::from(t))),
-        Ok(_) => Some((
-            bytes.len() as u64,
-            bytes.slice(..bytes.len().min(HEAD as usize)),
-        )),
-        Err(e) => match stored(store, name).await {
-            Some(back) if back == *f => None,
-            _ => return Err(Fail(Code::StoreError, format!("view {name:?}: write: {e}"))),
-        },
-    };
-    serve_file(table, sides, r, threads, name, f, held)
-}
-
-/// The record of `name` served from `f` (installed in `table`, its side's
-/// error cleared, its file held as `held`: the next check doesn't read it
-/// again; None: read it once more).
-#[allow(clippy::too_many_arguments)]
-fn serve_file(
-    table: &ViewTable,
-    sides: &mut Sides,
-    r: &mut Reader,
-    threads: usize,
-    name: &str,
-    f: &ViewFile,
-    held: Option<(u64, Bytes)>,
-) -> Result<Record, Fail> {
-    let (mask, _, _) = table.mask_of_ids(f.kind, &f.ids);
-    let record = table.put(name, View::new(mask, f.version, f.modified))?;
-    sides
-        .entry(name.to_string())
-        .or_insert_with(|| Arc::new(Side::new(threads)))
-        .clear();
-    r.missing.remove(name);
-    match held {
-        Some((size, key)) => r.held.insert(name.to_string(), (size, key, false)),
-        None => r.held.remove(name),
-    };
-    Ok(record)
-}
-
-/// `PUT`: view `name` = `kind` + `ids` in the store, then served here (from
-/// this call on: the writer reads its own writes). The same kind and set as
-/// the stored file: no write, `version` kept. A bad or unreadable file is
-/// replaced (the repair: `version` = the held one + 1, or 1). Under the
-/// caller's `App.reader` lock (one write or check at a time).
-#[allow(clippy::too_many_arguments)]
-pub async fn put_view(
-    store: &Store,
-    cfg: &crate::config::Views,
-    table: &ViewTable,
-    sides: &mut Sides,
-    r: &mut Reader,
-    threads: usize,
-    name: &str,
-    kind: Kind,
-    ids: &[i64],
-) -> Result<(Record, usize, usize), Fail> {
-    if r.skipped.contains(name) {
-        return Err(past_max(name, cfg.max_views));
-    }
-    // The call's counts: ids as passed (duplicates counted), unknown ones.
-    let (_, given, unknown) = table.mask_of_ids(kind, ids);
-    let counts = |rec| (rec, given, unknown);
-    let set = set_of(ids);
-    let old = stored(store, name).await;
-    if let Some(f) = old
-        .as_ref()
-        .filter(|f| f.kind == kind && set_of(&f.ids) == set)
-    {
-        // No change; served as stored (a check may not have read it yet).
-        let same = table
-            .load()
-            .get(name)
-            .map(|v| v.record(name))
-            .filter(|h| (h.version, h.modified) == (f.version, f.modified));
-        return match same {
-            Some(h) => Ok(h),
-            None => serve_file(table, sides, r, threads, name, f, None),
-        }
-        .map(counts);
-    }
-    if !sides.contains_key(name) && sides.len() >= cfg.max_views {
-        let max = cfg.max_views;
-        let e = format!("view {name:?}: a new name past views.max_views = {max}");
-        return Err(Fail(Code::ViewsOverMax, e));
-    }
-    let held = table.load().get(name).map(|v| v.record(name).version);
-    let Some(version) = old.map(|f| f.version).max(held).unwrap_or(0).checked_add(1) else {
-        let e = format!("view {name:?} is at the last version");
-        return Err(Fail(Code::BadViewUpdate, e));
-    };
-    let f = ViewFile {
-        kind,
-        version,
-        modified: table.next_modified()?,
-        ids: set,
-    };
-    write_file(store, table, sides, r, threads, name, &f)
-        .await
-        .map(counts)
-}
-
 /// A name the check skips (past `views.max_views`): a write
 /// would be served here, then dropped by the next check. After a `DELETE`
 /// frees a slot, the next check serves it (its file is there): the message
@@ -636,125 +518,228 @@ fn past_max(name: &str, max: usize) -> Fail {
     Fail(Code::ViewsOverMax, e)
 }
 
-/// `PATCH`: Python's `update_view` through the store: the view's file read,
-/// `add` and `remove` applied to its list (the store keeps ids the model
-/// doesn't know), a whole new file written. No file: `unknown_view`; an id
-/// in both, or a view at the last `version`: `bad_view_update`; the file
-/// unreadable or bad: `store_error`, nothing changed. No change to the
-/// list (empty, ids already in or out): no write, `version` kept.
-#[allow(clippy::too_many_arguments)]
-pub async fn patch_view(
-    store: &Store,
-    cfg: &crate::config::Views,
-    table: &ViewTable,
-    sides: &mut Sides,
-    r: &mut Reader,
-    threads: usize,
-    name: &str,
-    add: &[i64],
-    remove: &[i64],
-) -> Result<(Record, usize, usize), Fail> {
-    if r.skipped.contains(name) {
-        return Err(past_max(name, cfg.max_views));
+/// One view write (`PUT` / `PATCH` / `DELETE`) under the caller's
+/// `App.reader` lock (one write or check at a time): the store, the limits,
+/// the table it serves into, a copy of the sides (the caller keeps it after)
+/// and the reader's state.
+pub struct Write<'a> {
+    pub store: &'a Store,
+    pub cfg: &'a crate::config::Views,
+    pub table: &'a ViewTable,
+    pub sides: Sides,
+    pub r: &'a mut Reader,
+    pub threads: usize,
+}
+
+impl Write<'_> {
+    /// `f` written as view `name`'s file, then served here, held as written. A
+    /// put that errors is read back: written after all = done (e.g. a failed
+    /// folder sync after the rename), else `store_error`, nothing changed.
+    async fn write_file(&mut self, name: &str, f: &ViewFile) -> Result<Record, Fail> {
+        let store = self.store;
+        let bytes = Bytes::from(f.encode());
+        let at = file(name);
+        let held = match store.inner.put(&at, PutPayload::from(bytes.clone())).await {
+            // As a check holds it: the listing's ETag (S3), else the first bytes.
+            Ok(put) if store.by_listing => put.e_tag.map(|t| (bytes.len() as u64, Bytes::from(t))),
+            Ok(_) => Some((
+                bytes.len() as u64,
+                bytes.slice(..bytes.len().min(HEAD as usize)),
+            )),
+            Err(e) => match stored(store, name).await {
+                Some(back) if back == *f => None,
+                _ => return Err(Fail(Code::StoreError, format!("view {name:?}: write: {e}"))),
+            },
+        };
+        self.serve_file(name, f, held)
     }
-    // The call's counts: ids as passed (duplicates counted), unknown ones.
-    let (_, a, unknown_a) = table.mask_of_ids(Kind::Include, add);
-    let (_, b, unknown_b) = table.mask_of_ids(Kind::Include, remove);
-    let counts = |rec| (rec, a + b, unknown_a + unknown_b);
-    let (add, remove) = (set_of(add), set_of(remove));
-    if let Some(id) = add.iter().find(|id| remove.binary_search(id).is_ok()) {
-        let e = format!("id {id} is in both add and remove");
-        return Err(Fail(Code::BadViewUpdate, e));
+
+    /// The record of `name` served from `f` (installed in `table`, its side's
+    /// error cleared, its file held as `held`: the next check doesn't read it
+    /// again; None: read it once more).
+    fn serve_file(
+        &mut self,
+        name: &str,
+        f: &ViewFile,
+        held: Option<(u64, Bytes)>,
+    ) -> Result<Record, Fail> {
+        let (mask, _, _) = self.table.mask_of_ids(f.kind, &f.ids);
+        let record = self
+            .table
+            .put(name, View::new(mask, f.version, f.modified))?;
+        let threads = self.threads;
+        self.sides
+            .entry(name.to_string())
+            .or_insert_with(|| Arc::new(Side::new(threads)))
+            .clear();
+        self.r.missing.remove(name);
+        match held {
+            Some((size, key)) => self.r.held.insert(name.to_string(), (size, key, false)),
+            None => self.r.held.remove(name),
+        };
+        Ok(record)
     }
-    let old = match read_file(store, name).await {
-        Ok(Some(f)) => f,
-        Ok(None) => return Err(Fail(Code::UnknownView, format!("no view named {name:?}"))),
-        Err(e) => return Err(Fail(Code::StoreError, format!("view {name:?}: {e}"))),
-    };
-    let mut list: BTreeSet<i64> = old.ids.iter().copied().collect();
-    list.extend(&add);
-    list.retain(|id| remove.binary_search(id).is_err());
-    let ids: Vec<i64> = list.into_iter().collect();
-    if ids == set_of(&old.ids) {
-        let same = table
+
+    /// The record of `name` as stored in `f`, a write with no change: the
+    /// served view if it is `f`'s state, else served from `f` now (a check may
+    /// not have read it yet).
+    fn as_stored(&mut self, name: &str, f: &ViewFile) -> Result<Record, Fail> {
+        let same = self
+            .table
             .load()
             .get(name)
             .map(|v| v.record(name))
-            .filter(|h| (h.version, h.modified) == (old.version, old.modified));
-        return match same {
+            .filter(|h| (h.version, h.modified) == (f.version, f.modified));
+        match same {
             Some(h) => Ok(h),
-            None => serve_file(table, sides, r, threads, name, &old, None),
+            None => self.serve_file(name, f, None),
         }
-        .map(counts);
     }
-    let Some(version) = old.version.checked_add(1) else {
-        let e = format!("view {name:?} is at the last version");
-        return Err(Fail(Code::BadViewUpdate, e));
-    };
-    let f = ViewFile {
-        kind: old.kind,
-        version,
-        modified: table.next_modified()?,
-        ids,
-    };
-    write_file(store, table, sides, r, threads, name, &f)
-        .await
-        .map(counts)
-}
 
-/// `DELETE`: view `name`'s file removed from the store, then here. No such
-/// view (served or listed with an error) is `unknown_view`; a file already
-/// gone is not an error. A delete that errors is read back as `put_view`.
-pub async fn delete_view(
-    store: &Store,
-    table: &ViewTable,
-    sides: &mut Sides,
-    r: &mut Reader,
-    name: &str,
-) -> Result<(), Fail> {
-    let at = file(name);
-    // Known here, or a file this instance hasn't listed yet (S3 deletes a
-    // missing key without an error: ask first).
-    let known = table.load().get(name).is_some() || sides.contains_key(name);
-    if !known {
-        match store.inner.head(&at).await {
-            Ok(_) => {}
-            Err(object_store::Error::NotFound { .. }) => {
-                let e = format!("no view named {name:?}");
-                return Err(Fail(Code::UnknownView, e));
-            }
-            Err(e) => {
-                let e = format!("view {name:?}: delete: {e}");
-                return Err(Fail(Code::StoreError, e));
+    /// `PUT`: view `name` = `kind` + `ids` in the store, then served here (from
+    /// this call on: the writer reads its own writes). The same kind and set as
+    /// the stored file: no write, `version` kept. A bad or unreadable file is
+    /// replaced (the repair: `version` = the held one + 1, or 1). Under the
+    /// caller's `App.reader` lock (one write or check at a time).
+    pub async fn put_view(
+        &mut self,
+        name: &str,
+        kind: Kind,
+        ids: &[i64],
+    ) -> Result<(Record, usize, usize), Fail> {
+        let (store, cfg, table) = (self.store, self.cfg, self.table);
+        if self.r.skipped.contains(name) {
+            return Err(past_max(name, cfg.max_views));
+        }
+        // The call's counts: ids as passed (duplicates counted), unknown ones.
+        let (_, given, unknown) = table.mask_of_ids(kind, ids);
+        let counts = |rec| (rec, given, unknown);
+        let set = set_of(ids);
+        let old = stored(store, name).await;
+        if let Some(f) = old
+            .as_ref()
+            .filter(|f| f.kind == kind && set_of(&f.ids) == set)
+        {
+            return self.as_stored(name, f).map(counts);
+        }
+        if !self.sides.contains_key(name) && self.sides.len() >= cfg.max_views {
+            let max = cfg.max_views;
+            let e = format!("view {name:?}: a new name past views.max_views = {max}");
+            return Err(Fail(Code::ViewsOverMax, e));
+        }
+        let held = table.load().get(name).map(|v| v.record(name).version);
+        let Some(version) = old.map(|f| f.version).max(held).unwrap_or(0).checked_add(1) else {
+            let e = format!("view {name:?} is at the last version");
+            return Err(Fail(Code::BadViewUpdate, e));
+        };
+        let f = ViewFile {
+            kind,
+            version,
+            modified: table.next_modified()?,
+            ids: set,
+        };
+        self.write_file(name, &f).await.map(counts)
+    }
+
+    /// `PATCH`: Python's `update_view` through the store: the view's file read,
+    /// `add` and `remove` applied to its list (the store keeps ids the model
+    /// doesn't know), a whole new file written. No file: `unknown_view`; an id
+    /// in both, or a view at the last `version`: `bad_view_update`; the file
+    /// unreadable or bad: `store_error`, nothing changed. No change to the
+    /// list (empty, ids already in or out): no write, `version` kept.
+    pub async fn patch_view(
+        &mut self,
+        name: &str,
+        add: &[i64],
+        remove: &[i64],
+    ) -> Result<(Record, usize, usize), Fail> {
+        let (store, cfg, table) = (self.store, self.cfg, self.table);
+        if self.r.skipped.contains(name) {
+            return Err(past_max(name, cfg.max_views));
+        }
+        // The call's counts: ids as passed (duplicates counted), unknown ones.
+        let (_, a, unknown_a) = table.mask_of_ids(Kind::Include, add);
+        let (_, b, unknown_b) = table.mask_of_ids(Kind::Include, remove);
+        let counts = |rec| (rec, a + b, unknown_a + unknown_b);
+        let (add, remove) = (set_of(add), set_of(remove));
+        if let Some(id) = add.iter().find(|id| remove.binary_search(id).is_ok()) {
+            let e = format!("id {id} is in both add and remove");
+            return Err(Fail(Code::BadViewUpdate, e));
+        }
+        let old = match read_file(store, name).await {
+            Ok(Some(f)) => f,
+            Ok(None) => return Err(Fail(Code::UnknownView, format!("no view named {name:?}"))),
+            Err(e) => return Err(Fail(Code::StoreError, format!("view {name:?}: {e}"))),
+        };
+        let mut list: BTreeSet<i64> = old.ids.iter().copied().collect();
+        list.extend(&add);
+        list.retain(|id| remove.binary_search(id).is_err());
+        let ids: Vec<i64> = list.into_iter().collect();
+        if ids == set_of(&old.ids) {
+            return self.as_stored(name, &old).map(counts);
+        }
+        let Some(version) = old.version.checked_add(1) else {
+            let e = format!("view {name:?} is at the last version");
+            return Err(Fail(Code::BadViewUpdate, e));
+        };
+        let f = ViewFile {
+            kind: old.kind,
+            version,
+            modified: table.next_modified()?,
+            ids,
+        };
+        self.write_file(name, &f).await.map(counts)
+    }
+
+    /// `DELETE`: view `name`'s file removed from the store, then here. No such
+    /// view (served or listed with an error) is `unknown_view`; a file already
+    /// gone is not an error. A delete that errors is read back as `put_view`.
+    pub async fn delete_view(&mut self, name: &str) -> Result<(), Fail> {
+        let (store, table) = (self.store, self.table);
+        let at = file(name);
+        // Known here, or a file this instance hasn't listed yet (S3 deletes a
+        // missing key without an error: ask first).
+        let known = table.load().get(name).is_some() || self.sides.contains_key(name);
+        if !known {
+            match store.inner.head(&at).await {
+                Ok(_) => {}
+                Err(object_store::Error::NotFound { .. }) => {
+                    let e = format!("no view named {name:?}");
+                    return Err(Fail(Code::UnknownView, e));
+                }
+                Err(e) => {
+                    let e = format!("view {name:?}: delete: {e}");
+                    return Err(Fail(Code::StoreError, e));
+                }
             }
         }
+        match store.inner.delete(&at).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
+            Err(e) => match store.inner.head(&at).await {
+                Err(object_store::Error::NotFound { .. }) => {}
+                _ => {
+                    return Err(Fail(
+                        Code::StoreError,
+                        format!("view {name:?}: delete: {e}"),
+                    ));
+                }
+            },
+        }
+        // The removal durable (object_store syncs puts only); it happened
+        // either way: logged, not an error.
+        if let Some(dir) = &store.dir
+            && let Err(e) = sync_dir(dir)
+        {
+            log::warning(format_args!(
+                "view {name:?}: deleted, folder sync failed: {e}"
+            ));
+        }
+        let _ = table.delete(name);
+        self.sides.remove(name);
+        self.r.held.remove(name);
+        self.r.missing.remove(name);
+        Ok(())
     }
-    match store.inner.delete(&at).await {
-        Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
-        Err(e) => match store.inner.head(&at).await {
-            Err(object_store::Error::NotFound { .. }) => {}
-            _ => {
-                return Err(Fail(
-                    Code::StoreError,
-                    format!("view {name:?}: delete: {e}"),
-                ));
-            }
-        },
-    }
-    // The removal durable (object_store syncs puts only); it happened
-    // either way: logged, not an error.
-    if let Some(dir) = &store.dir
-        && let Err(e) = sync_dir(dir)
-    {
-        log::warning(format_args!(
-            "view {name:?}: deleted, folder sync failed: {e}"
-        ));
-    }
-    let _ = table.delete(name);
-    sides.remove(name);
-    r.held.remove(name);
-    r.missing.remove(name);
-    Ok(())
 }
 
 #[cfg(unix)]
