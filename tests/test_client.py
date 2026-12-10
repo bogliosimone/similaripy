@@ -168,7 +168,7 @@ def test_return_info_and_request_id(client):
     "call, code, value_error",
     [
         (lambda c: c.recommend([20], k=5000), "k_over_max", False),
-        (lambda c: c.score([20], list(range(100_000))), "ids_over_max", False),
+        (lambda c: c.score([20], list(range(100_000))), "score_ids_over_max", False),
         (lambda c: c.recommend([20], views=["nope"]), "unknown_view", True),
         (lambda c: c.score([20], [30], views=["nope"]), "unknown_view", True),
         (lambda c: c.recommend([20], views=["a"] * 9), "too_many_views", True),

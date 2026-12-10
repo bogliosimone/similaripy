@@ -361,7 +361,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max(similaripy_server_connections{instance=~\"$instance\"} / on (instance) similaripy_server_max_connections{instance=~\"$instance\"})",
+          "expr": "max(similaripy_server_open_connections{instance=~\"$instance\"} / on (instance) similaripy_server_max_connections{instance=~\"$instance\"})",
           "refId": "A"
         }
       ],
@@ -489,7 +489,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (similaripy_server_active_items{instance=~\"$instance\"})",
+          "expr": "max by (instance) (similaripy_server_recommendable_items{instance=~\"$instance\"})",
           "refId": "F",
           "format": "table",
           "instant": true
@@ -522,7 +522,7 @@
               "Value #C": "Threads",
               "Value #D": "Block size (0 = one block)",
               "Value #E": "Items",
-              "Value #F": "Active items",
+              "Value #F": "Recommendable items",
               "Value #G": "Max connections"
             },
             "indexByName": {
@@ -564,7 +564,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Requests/s per endpoint and proto",
+      "title": "Requests/s per endpoint and transport",
       "description": "Handled requests (edge 400s included), from the request_seconds histogram count.",
       "datasource": {
         "type": "prometheus",
@@ -604,8 +604,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (endpoint, proto) (rate(similaripy_server_request_seconds_count{instance=~\"$instance\"}[$__rate_interval]))",
-          "legendFormat": "{{endpoint}} {{proto}}",
+          "expr": "sum by (endpoint, transport) (rate(similaripy_server_request_seconds_count{instance=~\"$instance\"}[$__rate_interval]))",
+          "legendFormat": "{{endpoint}} {{transport}}",
           "refId": "A"
         }
       ],
@@ -743,18 +743,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "expr": "histogram_quantile(0.5, sum by (le, endpoint, transport) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
           "refId": "A",
-          "legendFormat": "p50 {{endpoint}} {{proto}}"
+          "legendFormat": "p50 {{endpoint}} {{transport}}"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, endpoint, proto) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "expr": "histogram_quantile(0.99, sum by (le, endpoint, transport) (rate(similaripy_server_request_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
           "refId": "B",
-          "legendFormat": "p99 {{endpoint}} {{proto}}"
+          "legendFormat": "p99 {{endpoint}} {{transport}}"
         }
       ],
       "id": 7
@@ -817,18 +817,18 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "expr": "histogram_quantile(0.5, sum by (le, endpoint, transport) (rate(similaripy_server_compute_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
           "refId": "A",
-          "legendFormat": "p50 {{endpoint}} {{proto}}"
+          "legendFormat": "p50 {{endpoint}} {{transport}}"
         },
         {
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.99, sum by (le, endpoint, proto) (rate(similaripy_server_compute_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
+          "expr": "histogram_quantile(0.99, sum by (le, endpoint, transport) (rate(similaripy_server_compute_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) > 0",
           "refId": "B",
-          "legendFormat": "p99 {{endpoint}} {{proto}}"
+          "legendFormat": "p99 {{endpoint}} {{transport}}"
         }
       ],
       "id": 8
@@ -1048,7 +1048,7 @@
     {
       "type": "timeseries",
       "title": "Connections: open, and new per second",
-      "description": "Open connections on server.addr, and new ones per second (connections_total). New/s near the request rate = clients opening a connection per request (each pays the setup: use keep-alive or a pool). At limits.max_connections (in the Instances table) new ones wait in the OS backlog with no error anywhere; the health tile shows the share of the cap.",
+      "description": "Open connections on server.addr, and new ones per second (accepted_connections_total). New/s near the request rate = clients opening a connection per request (each pays the setup: use keep-alive or a pool). At limits.max_connections (in the Instances table) new ones wait in the OS backlog with no error anywhere; the health tile shows the share of the cap.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1087,7 +1087,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "similaripy_server_connections{instance=~\"$instance\"}",
+          "expr": "similaripy_server_open_connections{instance=~\"$instance\"}",
           "legendFormat": "{{instance}}",
           "refId": "A"
         },
@@ -1096,7 +1096,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "rate(similaripy_server_connections_total{instance=~\"$instance\"}[$__rate_interval])",
+          "expr": "rate(similaripy_server_accepted_connections_total{instance=~\"$instance\"}[$__rate_interval])",
           "legendFormat": "{{instance}} new/s",
           "refId": "B"
         }
@@ -1206,7 +1206,7 @@
     {
       "type": "timeseries",
       "title": "History: unknown ids, truncated, empty answers (share)",
-      "description": "Unknown: history ids (after the max_history cut) the model doesn't have, ignored; high = stale model or id mismatch. Truncated: queries whose history was cut to max_history. Empty answers: recommend queries answered with no items (cold users, all ids unknown, a view that allows nothing), over every query (score included): a 200 nobody alerts on.",
+      "description": "Unknown: history ids (after the max_history_ids cut) the model doesn't have, ignored; high = stale model or id mismatch. Truncated: queries whose history was cut to max_history_ids. Empty answers: recommend queries answered with no items (cold users, all ids unknown, a view that allows nothing), over every query (score included): a 200 nobody alerts on.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1263,7 +1263,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(similaripy_server_empty_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval]))",
+          "expr": "sum(rate(similaripy_server_empty_results_total{instance=~\"$instance\"}[$__rate_interval])) / sum(rate(similaripy_server_queries_total{instance=~\"$instance\"}[$__rate_interval]))",
           "legendFormat": "empty answers",
           "refId": "C"
         }

@@ -48,7 +48,7 @@ containers share its network.
 ## The demo data
 
 The default model is the committed `tests/data/sparseknn-format1` (ids 10..70)
-with `demo/server.toml` (max_k 50, max_history 8, the views store at
+with `demo/server.toml` (max_k 50, max_history_ids 8, the views store at
 `/views`) and `demo/requests.jsonl`, whose 21 lines are mostly valid but include one
 `k: 100` (a 400), one 10-id history (truncated), unknown ids 99 and 1000, and
 requests naming the views `in_stock` and `blocked`, so every panel has data
@@ -114,18 +114,18 @@ cost and saturation, balance, views.
 
 | Panel | Query (simplified) |
 |---|---|
-| Instances | per instance: `similaripy_server_info` (version, model: a rolling update shows both), uptime (`time() - process_start_time_seconds`: a restart or deploy resets it), threads, block size, items, active items, `max_connections` |
-| Requests/s per endpoint and proto | `rate(request_seconds_count)` by endpoint, proto |
+| Instances | per instance: `similaripy_server_info` (version, model: a rolling update shows both), uptime (`time() - process_start_time_seconds`: a restart or deploy resets it), threads, block size, items, recommendable items, `max_connections` |
+| Requests/s per endpoint and transport | `rate(request_seconds_count)` by endpoint, transport |
 | Errors/s by code | `errors_total` by code; server errors (`internal`, `store_error`) on their own red line |
-| Request / compute latency | `histogram_quantile(0.5 / 0.99, ...)` by endpoint, proto; red line = 10 ms budget |
+| Request / compute latency | `histogram_quantile(0.5 / 0.99, ...)` by endpoint, transport; red line = 10 ms budget |
 | p99 handler latency per instance | `histogram_quantile(0.99, ...)` by instance: the slow instance |
 | CPU per query | `rate(process_cpu_seconds_total) / rate(queries_total)`: did a deploy make each answer costlier |
 | CPU use | `rate(process_cpu_seconds_total) / threads` per instance: 100% = every serving thread busy |
 | Resident memory | `process_resident_memory_bytes` per instance (with mmap: the model pages read so far, growing towards the model's size, not a leak) |
-| Connections: open, new/s | `connections` per instance and `rate(connections_total)`: new/s near the request rate = a connection per request (the cap is in the Instances table, the share in the health row) |
+| Connections: open, new/s | `open_connections` per instance and `rate(accepted_connections_total)`: new/s near the request rate = a connection per request (the cap is in the Instances table, the share in the health row) |
 | Queries/s per thread | `queries_total` by instance and thread (round-robin balance) |
 | Queries/s per view | `view_queries_total` by instance and view |
-| History: unknown ids, truncated, empty answers | `1 - rate(known_ids_total) / rate(history_ids_total)`; `truncated_total` and `empty_total` over `queries_total` |
+| History: unknown ids, truncated, empty answers | `1 - rate(known_ids_total) / rate(history_ids_total)`; `truncated_total` and `empty_results_total` over `queries_total` |
 | Views: items allowed, version | `view_allowed`, `view_version` by instance and view: equal everywhere = a change is live on every instance |
 | Views: since last check | `time() - view_last_check_timestamp_seconds` per instance (no line without `views.path`): climbing past a few `reload_interval` = the store doesn't list |
 | Views: reload errors | `increase(view_reload_errors_total)` by instance and view (the reason is an `error:` log line) |

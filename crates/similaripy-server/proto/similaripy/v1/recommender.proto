@@ -37,7 +37,7 @@ message RecommendRequest {
   reserved 8;
   reserved "view";
   // The user's history. Order doesn't change the scores; with a server cap
-  // (limits.max_history), history_policy says which end is kept. Unknown ids
+  // (limits.max_history_ids), history_policy says which end is kept. Unknown ids
   // are ignored.
   repeated int64 history = 1;
   // One per history id; empty = unweighted (proto3 can't tell empty from absent).
@@ -82,7 +82,7 @@ message ModelInfo {
 }
 
 // The request's history ids: `given` = as sent; `truncated` = cut past
-// `limits.max_history` (`history_policy`); `unknown` = ids the model
+// `limits.max_history_ids` (`history_policy`); `unknown` = ids the model
 // doesn't have among the rest (per occurrence; ignored).
 message History {
   uint64 given = 1;
@@ -94,12 +94,12 @@ message History {
 message ScoreRequest {
   reserved 4;
   reserved "view";
-  // As RecommendRequest's (cut past `limits.max_history` the same way).
+  // As RecommendRequest's (cut past `limits.max_history_ids` the same way).
   repeated int64 history = 1;
   // One per history id; empty = unweighted.
   repeated float weights = 2;
-  // The ids to score, at most `limits.max_ids` (more = INVALID_ARGUMENT,
-  // ids_over_max, never cut); duplicates are scored again.
+  // The ids to score, at most `limits.max_score_ids` (more = INVALID_ARGUMENT,
+  // score_ids_over_max, never cut); duplicates are scored again.
   repeated int64 ids = 3;
   // As RecommendRequest's: an id any of them excludes scores 0.
   repeated string views = 5;

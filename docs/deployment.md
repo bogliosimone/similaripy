@@ -78,7 +78,7 @@ network, sizing, shutdown, Kubernetes and new models.
   `msg`), a panic included.
 - **Access log.** Off by default: metrics, the `x-request-id` header and
   the client's own logs cover a call. `log.access = true` writes one line
-  per call (request id, endpoint, format, `ok` or the error code,
+  per call (request id, endpoint, transport, `ok` or the error code,
   milliseconds: JSON from the headers to the answer, body read included, so
   a slow upload shows; gRPC the handler, tonic's decode and encode outside).
   Each line is a blocking write on a server thread: every call
@@ -99,12 +99,12 @@ traffic.
 | Instance down | `up{job="similaripy-server"} == 0` for 1m | page |
 | Server errors | <code>sum by (instance) (rate(similaripy_server_errors_total{code=~"internal&#124;store_error"}[5m])) > 0</code> | page |
 | p99 over budget | `histogram_quantile(0.99, sum by (le, instance) (rate(similaripy_server_request_seconds_bucket[5m]))) > 0.01` for 10m | page |
-| Connections near the cap | `similaripy_server_connections / on (instance) similaripy_server_max_connections > 0.9` for 5m | ticket |
+| Connections near the cap | `similaripy_server_open_connections / on (instance) similaripy_server_max_connections > 0.9` for 5m | ticket |
 | Views check stale | `time() - (similaripy_server_view_last_check_timestamp_seconds > 0) > 30` (3 x `views.reload_interval`; only with a views store and `reload_interval > 0`) | ticket |
 | A view not read | `increase(similaripy_server_view_reload_errors_total[10m]) > 0` | ticket |
 | A view that shrank | `similaripy_server_view_allowed < 0.5 * (similaripy_server_view_allowed offset 1h)` | ticket |
 | Calls past their deadline | `sum by (instance) (rate(similaripy_server_errors_total{code="deadline_exceeded"}[5m])) > 0` (gRPC: calls queued past their clients' deadlines; scale) | ticket |
-| Empty answers up | `sum(rate(similaripy_server_empty_total[10m])) / sum(rate(similaripy_server_queries_total[10m]))` above your usual share | ticket |
+| Empty answers up | `sum(rate(similaripy_server_empty_results_total[10m])) / sum(rate(similaripy_server_queries_total[10m]))` above your usual share | ticket |
 
 - **p99 over budget** with low CPU: each answer got more expensive (a
   larger `k`, longer histories, a new model); with high CPU: scale.
@@ -126,7 +126,7 @@ traffic.
   ordinary memory: a limit under the model's size kills the process.
   With `mmap`, `process_resident_memory_bytes` grows towards the model's
   size as items are first read: not a leak.
-- **Per thread:** at most 4 bytes x active items (the score accumulator;
+- **Per thread:** at most 4 bytes x recommendable items (the score accumulator;
   less with column blocks). **Per view:** items / 8 bytes (one bit per
   item).
 - **Network volumes.** With `mmap`, a page not in memory is a network read

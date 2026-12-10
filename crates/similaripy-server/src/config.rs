@@ -54,13 +54,13 @@ pub struct Limits {
     pub max_k: usize,
     /// History ids a request uses; a longer history follows `history_policy`.
     /// 0 (the default) = no cap, as Python: a protection to opt into.
-    pub max_history: usize,
+    pub max_history_ids: usize,
     pub history_policy: HistoryPolicy,
     /// A larger request body is rejected (JSON 413, gRPC OUT_OF_RANGE).
     pub max_body_bytes: usize,
     /// A score request with more ids is rejected (400 / INVALID_ARGUMENT),
     /// never cut: a ranker would get features for some candidates only.
-    pub max_ids: usize,
+    pub max_score_ids: usize,
     /// A batch request with more queries is rejected (400 / INVALID_ARGUMENT).
     pub max_batch: usize,
     /// Open connections; at the cap new ones wait in the OS backlog until one
@@ -70,18 +70,18 @@ pub struct Limits {
     pub max_view_body_bytes: usize,
 }
 
-/// A history longer than `limits.max_history`: which end is kept (the
+/// A history longer than `limits.max_history_ids`: which end is kept (the
 /// cut ids stay excluded under `exclude_history`), or a 400. The client's
 /// order decides: newest first (an event store read newest first with a
 /// limit) = `KeepFirst`; appended, oldest first = `KeepLast`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryPolicy {
-    /// Keep the first `max_history` ids.
+    /// Keep the first `max_history_ids`.
     KeepFirst,
-    /// Keep the last `max_history` ids.
+    /// Keep the last `max_history_ids`.
     KeepLast,
-    /// 400 / INVALID_ARGUMENT (`history_over_max`).
+    /// 400 / INVALID_ARGUMENT (`history_ids_over_max`).
     Reject,
 }
 
@@ -174,14 +174,14 @@ impl Default for ServerConfig {
 impl Limits {
     /// The ids cut from a history of `n` ids: none without a cap.
     pub fn history_cut(&self, n: usize) -> usize {
-        match self.max_history {
+        match self.max_history_ids {
             0 => 0,
             m => n.saturating_sub(m),
         }
     }
 
     /// The ids a history of `n` ids keeps: all without a cap, else the
-    /// first or the last `max_history` (`Reject` refuses a longer one before
+    /// first or the last `max_history_ids` (`Reject` refuses a longer one before
     /// using it).
     pub fn history_kept(&self, n: usize) -> std::ops::Range<usize> {
         let cut = self.history_cut(n);
@@ -196,10 +196,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_k: 2000,
-            max_history: 0,
+            max_history_ids: 0,
             history_policy: HistoryPolicy::KeepFirst,
             max_body_bytes: crate::BODY_LIMIT,
-            max_ids: 10_000,
+            max_score_ids: 10_000,
             max_batch: 64,
             max_connections: 1024,
             max_view_body_bytes: 64 << 20,
@@ -282,7 +282,7 @@ impl Config {
         Ok(())
     }
 
-    /// `max_body_bytes`, `max_ids`, `max_batch` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
+    /// `max_body_bytes`, `max_score_ids`, `max_batch` and `views.max_views` > 0, `max_connections` 1 to 1e6 (tokio's semaphore
     /// panics past 2^61); `parse` and `App::new` both call it.
     pub fn check_limits(&self) -> Result<(), String> {
         if self.limits.max_body_bytes == 0 {
@@ -291,8 +291,8 @@ impl Config {
         if self.limits.max_view_body_bytes == 0 {
             return Err("limits.max_view_body_bytes must be >= 1".into());
         }
-        if self.limits.max_ids == 0 {
-            return Err("limits.max_ids must be >= 1".into());
+        if self.limits.max_score_ids == 0 {
+            return Err("limits.max_score_ids must be >= 1".into());
         }
         if self.limits.max_batch == 0 {
             return Err("limits.max_batch must be >= 1".into());
@@ -330,14 +330,8 @@ pub fn version() -> String {
     )
 }
 
-/// Short flags from before the config file, kept for scripts.
-const ALIASES: [(&str, &str); 5] = [
-    ("--model", "model.path"),
-    ("--addr", "server.addr"),
-    ("--threads", "server.threads"),
-    ("--block-size", "server.block_size"),
-    ("--max-history", "limits.max_history"),
-];
+/// The only short flags: `--model DIR` = `--model.path`, `--addr` = `--server.addr`.
+const ALIASES: [(&str, &str); 2] = [("--model", "model.path"), ("--addr", "server.addr")];
 
 /// The config from `args` (without the program name) and `env` (only
 /// `SIMILARIPY_*` names containing `__` are config: `SIMILARIPY_BENCH_DATA`,
@@ -365,7 +359,6 @@ pub fn parse(
             "-V" | "--version" => return Ok(Cli::Version),
             "--print-config" => print = true,
             "--config" => file = Some(value()?),
-            "--no-mmap" => flags.push(("model.mmap".to_string(), "false".to_string())),
             _ => {
                 let key = match ALIASES.iter().find(|(f, _)| *f == a) {
                     Some((_, key)) => key.to_string(),
@@ -564,22 +557,25 @@ mod tests {
     #[test]
     fn defaults_then_file_then_env_then_flags() {
         let f = file(
-            "[model]\npath = \"/m\"\n[limits]\nmax_k = 1\nmax_history = 1\nmax_body_bytes = 1\n",
+            "[model]\npath = \"/m\"\n[limits]\nmax_k = 1\nmax_history_ids = 1\nmax_body_bytes = 1\n",
         );
         let env = [
-            ("SIMILARIPY_LIMITS__MAX_HISTORY", "2"),
+            ("SIMILARIPY_LIMITS__MAX_HISTORY_IDS", "2"),
             ("SIMILARIPY_LIMITS__MAX_BODY_BYTES", "2"),
         ];
         let flags = ["--config", &f.0, "--limits.max_body_bytes", "3"];
         let c = cfg(&flags, &env).unwrap();
         assert_eq!(c.limits.max_k, 1); // file over default
-        assert_eq!(c.limits.max_history, 2); // env over file
+        assert_eq!(c.limits.max_history_ids, 2); // env over file
         assert_eq!(c.limits.max_body_bytes, 3); // flag over env over file
         assert_eq!(c.limits.history_policy, HistoryPolicy::KeepFirst); // default
         assert_eq!(c.server, ServerConfig::default());
         // Without the file: the default under env.
         assert_eq!(cfg(&["--model", "/m"], &env).unwrap().limits.max_k, 2000);
-        assert_eq!(cfg(&["--model", "/m"], &[]).unwrap().limits.max_history, 0);
+        assert_eq!(
+            cfg(&["--model", "/m"], &[]).unwrap().limits.max_history_ids,
+            0
+        );
     }
 
     #[test]
@@ -597,10 +593,10 @@ mod tests {
             },
             limits: Limits {
                 max_k: 7,
-                max_history: 8,
+                max_history_ids: 8,
                 history_policy: HistoryPolicy::Reject,
                 max_body_bytes: 4096,
-                max_ids: 9,
+                max_score_ids: 9,
                 max_batch: 10,
                 max_connections: 11,
                 max_view_body_bytes: 13,
@@ -631,10 +627,10 @@ mod tests {
             ("server.threads", "3"),
             ("server.block_size", "64"),
             ("limits.max_k", "7"),
-            ("limits.max_history", "8"),
+            ("limits.max_history_ids", "8"),
             ("limits.history_policy", "reject"),
             ("limits.max_body_bytes", "4096"),
-            ("limits.max_ids", "9"),
+            ("limits.max_score_ids", "9"),
             ("limits.max_batch", "10"),
             ("limits.max_connections", "11"),
             ("limits.max_view_body_bytes", "13"),
@@ -679,8 +675,8 @@ mod tests {
     #[test]
     fn history_cap_zero_is_none() {
         let mut l = Limits::default();
-        assert_eq!((l.max_history, l.history_cut(1_000_000)), (0, 0));
-        l.max_history = 3;
+        assert_eq!((l.max_history_ids, l.history_cut(1_000_000)), (0, 0));
+        l.max_history_ids = 3;
         assert_eq!(
             (l.history_cut(5), l.history_cut(3), l.history_cut(0)),
             (2, 0, 0)
@@ -689,7 +685,7 @@ mod tests {
         assert_eq!((l.history_kept(5), l.history_kept(2)), (0..3, 0..2));
         l.history_policy = HistoryPolicy::KeepLast;
         assert_eq!((l.history_kept(5), l.history_kept(2)), (2..5, 0..2));
-        l.max_history = 0;
+        l.max_history_ids = 0;
         assert_eq!(l.history_kept(5), 0..5);
     }
 
@@ -725,12 +721,12 @@ mod tests {
             ("off", BlockSize::Off),
             ("16", BlockSize::Size(16)),
         ] {
-            let c = cfg(&["--model", "/m", "--block-size", v], &[]).unwrap();
+            let c = cfg(&["--model", "/m", "--server.block_size", v], &[]).unwrap();
             assert_eq!(c.server.block_size, want);
         }
         for v in ["0", "big"] {
             assert!(
-                cfg(&["--model", "/m", "--block-size", v], &[]).is_err(),
+                cfg(&["--model", "/m", "--server.block_size", v], &[]).is_err(),
                 "{v}"
             );
         }
@@ -763,8 +759,8 @@ mod tests {
             let e = cfg(&["--model", "/m", "--limits.max_connections", v], &[]).unwrap_err();
             assert!(e.contains("max_connections"), "{e}");
         }
-        let e = cfg(&["--model", "/m", "--limits.max_ids", "0"], &[]).unwrap_err();
-        assert!(e.contains("max_ids"), "{e}");
+        let e = cfg(&["--model", "/m", "--limits.max_score_ids", "0"], &[]).unwrap_err();
+        assert!(e.contains("max_score_ids"), "{e}");
         // views.reload_interval: seconds; [views] holds only its keys (no
         // [views.NAME] sections, no defaults.view: views come from views.path)
         let e = cfg(&["--model", "/m", "--views.reload_interval", "-1"], &[]).unwrap_err();
@@ -815,7 +811,7 @@ mod tests {
             ("auto", BlockSize::Auto),
             ("8", BlockSize::Size(8)),
         ] {
-            let c = cfg(&["--config", &f.0, "--block-size", v], &[]).unwrap();
+            let c = cfg(&["--config", &f.0, "--server.block_size", v], &[]).unwrap();
             assert_eq!(c.server.block_size, want, "{v}");
         }
         let f = file("[model]\npath = \"/m\"\n[server]\nblock_size = -3\n");
@@ -876,35 +872,24 @@ mod tests {
     #[test]
     fn aliases_and_cli_actions() {
         let c = cfg(
-            &[
-                "--model",
-                "/m",
-                "--addr",
-                "a:1",
-                "--threads",
-                "2",
-                "--block-size",
-                "off",
-                "--max-history",
-                "5",
-                "--limits.max_k",
-                "6",
-                "--no-mmap",
-            ],
+            &["--model", "/m", "--addr", "a:1", "--limits.max_k", "6"],
             &[],
         )
         .unwrap();
         assert_eq!(
             (
-                c.server.threads,
-                c.limits.max_history,
-                c.limits.max_k,
-                c.model.mmap
+                c.model.path.to_str(),
+                c.server.addr.as_str(),
+                c.limits.max_k
             ),
-            (2, 5, 6, false)
+            (Some("/m"), "a:1", 6)
         );
-        // Renamed keys keep no short form (never released): `--k-max` is gone.
-        assert!(cfg(&["--model", "/m", "--k-max", "6"], &[]).is_err());
+        // Only --model and --addr have a short form (never released, so the
+        // others are gone, not aliased).
+        for gone in ["--threads", "--block-size", "--max-history", "--k-max"] {
+            assert!(cfg(&["--model", "/m", gone, "6"], &[]).is_err(), "{gone}");
+        }
+        assert!(cfg(&["--model", "/m", "--no-mmap"], &[]).is_err());
         let none = std::iter::empty();
         assert!(matches!(
             parse(["--version".into()], none),
@@ -923,7 +908,7 @@ mod tests {
                 .unwrap_err()
                 .contains("model.path is required")
         );
-        assert!(cfg(&["--model", "/m", "--threads", "0"], &[]).is_err());
+        assert!(cfg(&["--model", "/m", "--server.threads", "0"], &[]).is_err());
         assert!(
             cfg(&["--model"], &[])
                 .unwrap_err()

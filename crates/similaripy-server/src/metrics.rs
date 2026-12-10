@@ -27,14 +27,14 @@ fn add(a: &AtomicU64, v: u64) {
     a.store(a.load(Relaxed).wrapping_add(v), Relaxed);
 }
 
-/// The request's format: the `proto` label of the request histograms.
+/// The request's transport: the `transport` label of the request histograms.
 #[derive(Clone, Copy)]
-pub enum Proto {
-    Json,
+pub enum Transport {
+    Http,
     Grpc,
 }
 
-pub const PROTOS: [&str; 2] = ["json", "grpc"];
+pub const TRANSPORTS: [&str; 2] = ["http", "grpc"];
 
 /// The request's endpoint: the `endpoint` label of the request histograms.
 #[derive(Clone, Copy)]
@@ -91,14 +91,14 @@ pub struct Thread {
     requests: AtomicU64,
     ids: AtomicU64,
     known_ids: AtomicU64,
-    /// Histories cut to `max_history` ids.
+    /// Histories cut to `max_history_ids`.
     pub truncated: AtomicU64,
     /// Recommend queries answered with no items.
     pub empty: AtomicU64,
     /// The worker's call alone (a batch: its queries' summed), per
-    /// `Endpoint` and `Proto`.
+    /// `Endpoint` and `Transport`.
     pub compute: [[Histogram; 2]; 4],
-    /// The handler, per `Endpoint` and `Proto`: JSON body parsed → response serialized;
+    /// The handler, per `Endpoint` and `Transport`: JSON body parsed → response serialized;
     /// gRPC message decoded → answer copied (tonic's decode and encode are
     /// outside). Queue wait and HTTP reads are not in it.
     pub total: [[Histogram; 2]; 4],
@@ -160,7 +160,7 @@ pub struct Info<'a> {
     pub threads: usize,
     pub block: usize,
     pub items: usize,
-    pub active_items: usize,
+    pub recommendable_items: usize,
     /// Per view; names need no escaping (`view_file::valid_name`).
     pub views: Vec<ViewLine>,
     /// View checks that added, rebuilt or removed a view and the last one
@@ -201,12 +201,12 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         ),
         ("items", "Items in the model.", info.items),
         (
-            "active_items",
+            "recommendable_items",
             "Items with a column (can be recommended).",
-            info.active_items,
+            info.recommendable_items,
         ),
         (
-            "connections",
+            "open_connections",
             "Open connections on server.addr (at max_connections, new ones wait in the OS backlog).",
             info.connections,
         ),
@@ -222,8 +222,12 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
     }
     let help = "Connections accepted on server.addr: its rate is the churn (clients opening a \
         connection per request pay its setup each time).";
-    head(&mut o, "connections_total", "counter", help);
-    let _ = writeln!(o, "similaripy_server_connections_total {}", info.accepted);
+    head(&mut o, "accepted_connections_total", "counter", help);
+    let _ = writeln!(
+        o,
+        "similaripy_server_accepted_connections_total {}",
+        info.accepted
+    );
     let start = START
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -279,11 +283,11 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
     let totals: [(&str, &str, Field); 4] = [
         (
             "truncated_total",
-            "Queries whose history was cut to max_history ids.",
+            "Queries whose history was cut to max_history_ids.",
             |t| &t.truncated,
         ),
         (
-            "empty_total",
+            "empty_results_total",
             "Recommend queries answered with no items (an empty or all-unknown history, a view that allows nothing): a 200 with no items. Counted per query as computed, like queries_total (a batch that fails later included).",
             |t| &t.empty,
         ),
@@ -377,9 +381,9 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         info.last_view_check
     );
     let help = "Worker time (recommend or score; a batch: its queries' sum), per endpoint and \
-        request format.";
+        transport.";
     histogram(&mut o, "compute_seconds", help, threads, |t| &t.compute);
-    let help = "Handler time, per endpoint and request format: JSON parsed, computed, \
+    let help = "Handler time, per endpoint and transport: JSON parsed, computed, \
         serialized; gRPC computed, answer copied (decode and encode outside).";
     histogram(&mut o, "request_seconds", help, threads, |t| &t.total);
     o
@@ -460,8 +464,8 @@ fn histogram(
     head(o, name, "histogram", help);
     let name = format!("similaripy_server_{name}");
     for (e, endpoint) in ENDPOINTS.iter().enumerate() {
-        for (p, proto) in PROTOS.iter().enumerate() {
-            let labels = format!("endpoint=\"{endpoint}\",proto=\"{proto}\"");
+        for (p, transport) in TRANSPORTS.iter().enumerate() {
+            let labels = format!("endpoint=\"{endpoint}\",transport=\"{transport}\"");
             let mut cum = 0;
             for b in 0..=BUCKETS_US.len() {
                 cum += threads

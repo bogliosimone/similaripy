@@ -435,7 +435,7 @@ class SparseKNN:
 
         Args:
             history: item ids. Order doesn't change the scores; with a server
-                cap (`limits.max_history`), `history_policy` says which end
+                cap (`limits.max_history_ids`), `history_policy` says which end
                 is kept. A duplicate adds its weight.
             weights: one finite weight per id (None = all 1.0).
             k: results wanted; fewer when fewer items score > 0.

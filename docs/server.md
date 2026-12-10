@@ -136,7 +136,7 @@ path = "models/v3"
 name = "itemknn-v3"
 
 [limits]
-max_history = 500
+max_history_ids = 500
 
 [views]
 path = "views"    # the views store (written through the writer)
@@ -165,10 +165,10 @@ and meaning: copy it and edit.
 | `server.threads` | P-cores (macOS), available CPUs (Linux, container CPU limit included) | Server threads, one request at a time each. |
 | `server.block_size` | `auto` | `auto`, `off` or entries per block, as in [Serving](serving.md#parameters). |
 | `limits.max_k` | `2000` | A larger `k` is rejected. |
-| `limits.max_history` | `0` | History ids a request uses; 0 = no cap (as Python). |
-| `limits.history_policy` | `keep_first` | A longer history: `keep_first` or `keep_last` (the `max_history` ids kept) or `reject` ([History](#history)). |
+| `limits.max_history_ids` | `0` | History ids a request uses; 0 = no cap (as Python). |
+| `limits.history_policy` | `keep_first` | A longer history: `keep_first` or `keep_last` (the `max_history_ids` kept) or `reject` ([History](#history)). |
 | `limits.max_body_bytes` | `1048576` (1 MiB) | A larger request body is rejected (JSON 413, gRPC `OUT_OF_RANGE`). Raise it for a large `include_ids` (about 100k ids per MiB in JSON). |
-| `limits.max_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
+| `limits.max_score_ids` | `10000` | A score request with more `ids` is rejected, never cut ([`POST /v1/score`](#post-v1score-json)). |
 | `limits.max_batch` | `64` | A batch request with more queries is rejected (400 `batch_over_max`); a batch's body is still under `limits.max_body_bytes`. |
 | `limits.max_connections` | `1024` | Open connections (1 to 1000000). At the cap, new ones wait in the OS backlog until one closes (the open ones keep their file descriptors). An idle gRPC channel keeps its slot: size it for your clients' channels plus probes. |
 | `limits.max_view_body_bytes` | `67108864` (64 MiB) | A larger view write body is rejected (413), on `views.write_addr` (about 8M ids as JSON). |
@@ -181,13 +181,12 @@ and meaning: copy it and edit.
 | `views.max_views` | `1024` | Views served at most (each holds one bit per item). More views in the store at start is a start error: delete views on the writer before lowering it. |
 | `views.write_addr` | `""` (not a writer) | The writer's own address: the view writes (JSON; the `SIMILARIPY_VIEWS_TOKEN` bearer token when set). One writer per store; every instance reads it. |
 | `log.format` | `text` | `text` (`similaripy-server: message`, problems prefixed `warning:` or `error:`) or `json` (one object per line: `ts`, `level`, `msg`), for a log pipeline ([Deploying: Logs](deployment.md#in-production)). |
-| `log.access` | `false` | One line per call on `server.addr`: request id, endpoint, format, outcome (`ok` or the [error code](#errors)), milliseconds. |
+| `log.access` | `false` | One line per call on `server.addr`: request id, endpoint, transport (`http` or `grpc`), outcome (`ok` or the [error code](#errors)), milliseconds. |
 | `log.access_min_ms` | `0` | With `log.access`: only calls at least this slow (`0` = every call; e.g. `50` = a slow log). |
 
 Relative file paths are relative to the server's working directory.
 
-Short flags kept for scripts: `--model DIR` (= `--model.path`), `--addr`,
-`--threads`, `--block-size`, `--max-history`, `--no-mmap`.
+Short flags: `--model DIR` (= `--model.path`) and `--addr`.
 
 ## API
 
@@ -207,7 +206,7 @@ a deployment):
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `history` | (required) | The user's history. Order doesn't change the scores; with a server cap (`limits.max_history`), `history_policy` says which end is kept. Ids the model doesn't have are ignored. |
+| `history` | (required) | The user's history. Order doesn't change the scores; with a server cap (`limits.max_history_ids`), `history_policy` says which end is kept. Ids the model doesn't have are ignored. |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
 | `k` | `10` | Items to return (at most `limits.max_k`); `null` = the default. |
 | `exclude_history` | `true` | Never return the history's items. |
@@ -238,9 +237,9 @@ included.
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `history` | (required) | As `/v1/recommend`'s (cut past `limits.max_history` the same way). |
+| `history` | (required) | As `/v1/recommend`'s (cut past `limits.max_history_ids` the same way). |
 | `weights` | all 1.0 | One per id; a negative weight is a dislike ([Dislikes](#dislikes)). |
-| `ids` | (required) | The ids to score, at most `limits.max_ids`; duplicates are scored again. |
+| `ids` | (required) | The ids to score, at most `limits.max_score_ids`; duplicates are scored again. |
 | `views` | none | Named views, as `/v1/recommend`'s: an id any of them excludes scores 0. |
 
 ```bash
@@ -251,7 +250,7 @@ The answer: `scores`, one per id in the request's order (0 for an id the
 model doesn't have, has no column for, e.g. outside a trimmed build's
 candidates, or a view excludes), then the request's context:
 `model`, `request_id`, `views` and `history` counts, as `/v1/recommend`'s. The
-same headers and errors as `/v1/recommend`, plus `ids_over_max`.
+same headers and errors as `/v1/recommend`, plus `score_ids_over_max`.
 
 ### `POST /v1/recommend_batch` and `/v1/score_batch` (JSON)
 
@@ -296,9 +295,9 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 |--------|--------|------|
 | 400 | `bad_json` | Not valid JSON, an unknown or missing field, a wrong type |
 | 400 | `k_over_max` | `k` > `limits.max_k` |
-| 400 | `ids_over_max` | More score `ids` than `limits.max_ids` |
+| 400 | `score_ids_over_max` | More score `ids` than `limits.max_score_ids` |
 | 400 | `batch_over_max` | More batch `queries` than `limits.max_batch` |
-| 400 | `history_over_max` | A history over `max_history` with `history_policy = reject` |
+| 400 | `history_ids_over_max` | A history over `max_history_ids` with `history_policy = reject` |
 | 400 | `unknown_view` | A name in `views` with no such view, or a view that failed to load (the message has its error) |
 | 400 | `too_many_views` | More than 8 names in `views` |
 | 400 | `bad_weights` | Weights of the wrong length, or not finite |
@@ -416,12 +415,12 @@ the answer. Same in Python's `recommend` (`weights=[1, -1]`) and in
 ### History
 
 Order doesn't change the scores; the history is used whole by default (as
-Python). With `limits.max_history` set (e.g. 500), at most that many ids:
+Python). With `limits.max_history_ids` set (e.g. 500), at most that many ids:
 
-- `keep_first` (default): the first `max_history` ids are kept, the rest cut.
+- `keep_first` (default): the first `max_history_ids` are kept, the rest cut.
   For clients that send newest first, e.g. an event store read with
   `ORDER BY ts DESC LIMIT n`.
-- `keep_last`: the last `max_history` ids are kept. For clients that append,
+- `keep_last`: the last `max_history_ids` are kept. For clients that append,
   oldest first (`interactions_to_histories` keeps the log's order: oldest
   first for a time-ordered log).
 - `reject`: a longer history is a 400 / `INVALID_ARGUMENT`.
@@ -623,13 +622,13 @@ histories is 1 call and 64 queries.
 | Metric | Meaning |
 |--------|---------|
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
-| `threads`, `block_size`, `items`, `active_items`, `max_connections` | Gauges: the setup |
-| `connections` | Open connections on `server.addr`; at `max_connections` new ones wait in the OS backlog, with no error anywhere |
-| `connections_total` | Connections accepted on `server.addr`: its rate is the churn (a client opening a connection per request pays its setup each time) |
+| `threads`, `block_size`, `items`, `recommendable_items`, `max_connections` | Gauges: the setup |
+| `open_connections` | Open connections on `server.addr`; at `max_connections` new ones wait in the OS backlog, with no error anywhere |
+| `accepted_connections_total` | Connections accepted on `server.addr`: its rate is the churn (a client opening a connection per request pays its setup each time) |
 | `queries_total{thread}` | Queries that reached the worker, per thread: one it rejects (weights of another length) included, a call rejected before it (bad JSON, `k` over `max_k`, see `errors_total`) not. A call is 1 query, a batch its queries (`request_seconds_count` counts calls) |
 | `errors_total{code}` | Calls with no answer, per [error code](#errors) (a batch counts once; the write address's too): alert on `internal` and `store_error`. Not counted: answers with no code (an unknown route or method on `server.addr`), gRPC messages tonic rejects before the handler (over `max_body_bytes`, not decodable) |
-| `truncated_total` | Queries whose history was cut to `max_history` |
-| `empty_total` | Recommend queries answered with no items (an empty history, ids the model doesn't have, a view that allows nothing): a 200 with `"ids": []`, the failure no error shows |
+| `truncated_total` | Queries whose history was cut to `max_history_ids` |
+| `empty_results_total` | Recommend queries answered with no items (an empty history, ids the model doesn't have, a view that allows nothing): a 200 with `"ids": []`, the failure no error shows |
 | `history_ids_total`, `known_ids_total` | History ids used, and those the model has |
 | `view_queries_total{view}` | Queries per named view: each name in `views` (one series per view in the folder: a removed view's series disappear, a re-added one restarts at 0) |
 | `view_reloads_total` | Store checks that added, rebuilt or removed a view ([How changes reach the instances](#how-changes-reach-the-instances)) |
@@ -637,8 +636,8 @@ histories is 1 call and 64 queries.
 | `view_last_reload_timestamp_seconds` | Unix time of the last check that changed a view, 0 = none since start |
 | `view_last_check_timestamp_seconds` | Unix time of the last check that listed the store, changed or not (the start read included), 0 = no `views.path`: with `reload_interval > 0`, alert when `time() -` it passes a few `reload_interval` (the store doesn't list) |
 | `view_allowed{view}`, `view_version{view}`, `view_modified_microseconds{view}` | Gauges per served view: the items it lets through, and its state (`version`, `modified` as Unix microseconds: exact, compare it to the writer's) |
-| `compute_seconds{endpoint, proto}` | Histogram (10 µs to 1 s): the model's compute, per endpoint (`recommend`, `score`, `recommend_batch`, `score_batch`: a batch's queries' sum) and format (`json`, `grpc`) |
-| `request_seconds{endpoint, proto}` | Histogram (10 µs to 1 s): the handler (JSON: parse + compute + serialize) |
+| `compute_seconds{endpoint, transport}` | Histogram (10 µs to 1 s): the model's compute, per endpoint (`recommend`, `score`, `recommend_batch`, `score_batch`: a batch's queries' sum) and transport (`http`, `grpc`) |
+| `request_seconds{endpoint, transport}` | Histogram (10 µs to 1 s): the handler (JSON: parse + compute + serialize) |
 
 Plus the standard `process_cpu_seconds_total`, `process_start_time_seconds`
 and `process_resident_memory_bytes` (Linux and macOS; it includes the pages

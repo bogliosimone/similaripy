@@ -21,7 +21,7 @@
       "post": {
         "operationId": "recommend",
         "summary": "Top-k items for one history",
-        "description": "Fields and defaults as Python's `SparseKNN.recommend`. A history over `limits.max_history` follows `limits.history_policy`.",
+        "description": "Fields and defaults as Python's `SparseKNN.recommend`. A history over `limits.max_history_ids` follows `limits.history_policy`.",
         "parameters": [
           {
             "$ref": "#/components/parameters/RequestId"
@@ -65,7 +65,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`).",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `k_over_max`, `history_ids_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`).",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -131,7 +131,7 @@
       "post": {
         "operationId": "score",
         "summary": "Scores of given ids for one history",
-        "description": "The item-KNN score of each id for the history (e.g. a ranker's feature for other retrievers' candidates): the same bits as `/v1/recommend`'s score of that id and as Python's `SparseKNN.score`. No top-k, no threshold, history ids included. 0 for an id the model doesn't have (or has no column for, e.g. outside a trimmed build's candidates) or a view excludes. The history is cut as `/v1/recommend`'s; more `ids` than `limits.max_ids` is an error (`ids_over_max`), never cut.",
+        "description": "The item-KNN score of each id for the history (e.g. a ranker's feature for other retrievers' candidates): the same bits as `/v1/recommend`'s score of that id and as Python's `SparseKNN.score`. No top-k, no threshold, history ids included. 0 for an id the model doesn't have (or has no column for, e.g. outside a trimmed build's candidates) or a view excludes. The history is cut as `/v1/recommend`'s; more `ids` than `limits.max_score_ids` is an error (`score_ids_over_max`), never cut.",
         "parameters": [
           {
             "$ref": "#/components/parameters/RequestId"
@@ -179,7 +179,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`).",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `score_ids_over_max`, `history_ids_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`).",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -302,7 +302,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `k_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`); one bad query fails the whole call.",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `k_over_max`, `history_ids_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`); one bad query fails the whole call.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -427,7 +427,7 @@
             }
           },
           "400": {
-            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `ids_over_max`, `history_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`); one bad query fails the whole call.",
+            "description": "A client error: `error.code` says which (`bad_json`, `bad_body`, `batch_over_max`, `score_ids_over_max`, `history_ids_over_max`, `unknown_view`, `too_many_views`, `bad_weights`, `weight_over_max`); one bad query fails the whole call.",
             "headers": {
               "x-request-id": {
                 "$ref": "#/components/headers/RequestId"
@@ -951,7 +951,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The user's history. Order doesn't change the scores; with a server cap (limits.max_history), history_policy says which end is kept. Ids the model doesn't have are ignored."
+            "description": "The user's history. Order doesn't change the scores; with a server cap (limits.max_history_ids), history_policy says which end is kept. Ids the model doesn't have are ignored."
           },
           "weights": {
             "type": [
@@ -1052,7 +1052,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The ids to score, at most `limits.max_ids` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
+            "description": "The ids to score, at most `limits.max_score_ids` (more = 400 `score_ids_over_max`, never cut); duplicates are scored again."
           },
           "views": {
             "type": [
@@ -1185,7 +1185,7 @@
           },
           "truncated": {
             "type": "integer",
-            "description": "Cut past `limits.max_history` (`history_policy` says which end is kept)."
+            "description": "Cut past `limits.max_history_ids` (`history_policy` says which end is kept)."
           },
           "unknown": {
             "type": "integer",
@@ -1295,10 +1295,10 @@
             "type": "object",
             "required": [
               "max_k",
-              "max_history",
+              "max_history_ids",
               "history_policy",
               "max_body_bytes",
-              "max_ids",
+              "max_score_ids",
               "max_batch",
               "max_connections",
               "max_view_body_bytes"
@@ -1307,7 +1307,7 @@
               "max_k": {
                 "type": "integer"
               },
-              "max_history": {
+              "max_history_ids": {
                 "type": "integer"
               },
               "history_policy": {
@@ -1321,7 +1321,7 @@
               "max_body_bytes": {
                 "type": "integer"
               },
-              "max_ids": {
+              "max_score_ids": {
                 "type": "integer"
               },
               "max_connections": {
@@ -1426,7 +1426,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The user's history. Order doesn't change the scores; with a server cap (limits.max_history), history_policy says which end is kept. Ids the model doesn't have are ignored."
+            "description": "The user's history. Order doesn't change the scores; with a server cap (limits.max_history_ids), history_policy says which end is kept. Ids the model doesn't have are ignored."
           },
           "weights": {
             "type": [
@@ -1614,7 +1614,7 @@
               "type": "integer",
               "format": "int64"
             },
-            "description": "The ids to score, at most `limits.max_ids` (more = 400 `ids_over_max`, never cut); duplicates are scored again."
+            "description": "The ids to score, at most `limits.max_score_ids` (more = 400 `score_ids_over_max`, never cut); duplicates are scored again."
           }
         }
       },

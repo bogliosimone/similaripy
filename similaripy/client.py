@@ -279,7 +279,7 @@ class Client:
 
         Args:
             history: item ids. Order doesn't change the scores; with a server
-                cap (`limits.max_history`), `history_policy` says which end
+                cap (`limits.max_history_ids`), `history_policy` says which end
                 is kept.
             weights: one finite weight per id (None = all 1.0).
             k: results wanted; fewer when fewer items score > 0.
@@ -352,7 +352,7 @@ class Client:
         Args:
             history: item ids, as `recommend`'s.
             ids: the item ids to score (at most the server's
-                `limits.max_ids`).
+                `limits.max_score_ids`).
             weights: one finite weight per history id (None = all 1.0).
             views: names of the server's views, as `recommend`'s.
             request_id: the call's id, as `recommend`'s.
@@ -370,7 +370,7 @@ class Client:
                 id, a bad `request_id`, more than 8 `views` or a name with
                 no view.
             ServerError: on another refusal of the server (e.g. more `ids`
-                than its `limits.max_ids`).
+                than its `limits.max_score_ids`).
             ConnectionError: on no answer.
             TimeoutError: on no answer within `timeout`.
         """
