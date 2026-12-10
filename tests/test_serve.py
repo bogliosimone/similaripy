@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import scipy.sparse as sp
+from _helpers import raw_csr, same_answer, same_answer_set
 
 from similaripy import _core
 from similaripy.serving import SparseKNN
@@ -53,22 +54,11 @@ def _reference(S, ext, history, weights, k, exclude_history, include=None, exclu
     return ext[cols[order]], scores[cols[order]]
 
 
-def _same(a, b):
-    """Same ids and the same score bits."""
-    return np.array_equal(a[0], b[0]) and np.array_equal(a[1].view(np.int32), b[1].view(np.int32))
-
-
 def _same_parts(rec, want, n=None):
     """`rec`'s model parts == `want`'s (a model or its parts), the first `n`."""
     want = want._model.parts() if isinstance(want, SparseKNN) else want
     for a, b in zip(rec._model.parts()[:-1][:n], want[:-1][:n]):  # not the views: list_views()
         assert np.array_equal(a, b) if isinstance(a, np.ndarray) else a == b
-
-
-def _same_set(a, b):
-    """`_same` up to order (sorted=False: the order can differ between calls)."""
-    ia, ib = np.argsort(a[0], kind="stable"), np.argsort(b[0], kind="stable")
-    return _same((a[0][ia], a[1][ia]), (b[0][ib], b[1][ib]))
 
 
 @pytest.mark.parametrize("signed", [False, True])
@@ -102,13 +92,15 @@ def test_matches_dense_reference(signed, external, n):
             assert sorted(zip(unsorted[0], unsorted[1].view(np.int32))) == sorted(zip(got[0], got[1].view(np.int32)))
             if include is not None:  # trimmed S == a view == the per-call include (small integers under the head: bits)
                 trimmed = SparseKNN(S, ids=ext if external else None, candidate_ids=include)
-                assert _same(trimmed.recommend(hist, weights=weights, **opts), got)
+                assert same_answer(trimmed.recommend(hist, weights=weights, **opts), got)
                 rec.set_view("inc", include, kind="include")
-                assert _same(rec.recommend(hist, weights=weights, views=["inc"], **opts), got)
+                assert same_answer(rec.recommend(hist, weights=weights, views=["inc"], **opts), got)
             if exclude is not None:  # an exclude view == the per-call exclude
                 rec.set_view("exc", exclude, kind="exclude")
                 opts["exclude_ids"] = None
-                assert _same(rec.recommend(hist, weights=weights, include_ids=include, views=["exc"], **opts), got)
+                assert same_answer(
+                    rec.recommend(hist, weights=weights, include_ids=include, views=["exc"], **opts), got
+                )
 
 
 def test_default_path_and_dtypes():
@@ -155,7 +147,7 @@ def test_unknown_ids_are_ignored():
     # 100 has no similarities (dropped internally), 7 is no item: both ignored, never an error
     rec = SparseKNN(_S(20, False, seed=2), ids=np.arange(100, 120))
     # (in a history, an exclude and a view: test_matches_dense_reference)
-    assert _same(rec.recommend([105], include_ids=[7, 100], k=3), rec.recommend([105], include_ids=[], k=3))
+    assert same_answer(rec.recommend([105], include_ids=[7, 100], k=3), rec.recommend([105], include_ids=[], k=3))
     assert rec.recommend([105], include_ids=[], k=3)[0].size == 0
 
 
@@ -168,10 +160,10 @@ def test_float_bits_independent_of_order_and_duplicates():
         rec.recommend(hist[::-1], k=20),
         rec.recommend(np.concatenate([hist, hist[:5]]), weights=np.r_[np.full(30, 1.0), np.zeros(5)], k=20),
     ):
-        assert _same(other, (ids, scores))
+        assert same_answer(other, (ids, scores))
     w = np.ones(30)
     w[0] = 2.0  # [a, a] == [a] with weight 2.0
-    assert _same(rec.recommend(np.r_[hist, hist[:1]], k=20), rec.recommend(hist, weights=w, k=20))
+    assert same_answer(rec.recommend(np.r_[hist, hist[:1]], k=20), rec.recommend(hist, weights=w, k=20))
 
 
 @pytest.mark.parametrize("block", [7, None])
@@ -205,9 +197,9 @@ def test_batch_matches_single_bits(block):
         for u in range(users):
             single = {key: (v[u] if key == "weights" else v) for key, v in opts.items()}
             want = rec.recommend(hists[u], **single)
-            assert (_same if opts.get("sorted", True) else _same_set)((got_ids[u], got_scores[u]), want)
+            assert (same_answer if opts.get("sorted", True) else same_answer_set)((got_ids[u], got_scores[u]), want)
             if len(opts) == 1:  # blocking never changes bits
-                assert _same(one_block.recommend(hists[u], k=10), want)
+                assert same_answer(one_block.recommend(hists[u], k=10), want)
             if "include_ids" in opts:
                 assert np.isin(got_ids[u], opts["include_ids"]).all()
 
@@ -286,10 +278,10 @@ def test_views_per_call():
         for h in hists:
             got = rec.recommend(h, k=60, include_ids=range(30), views=views)
             want = rec.recommend(h, k=60, include_ids=range(30), views=same)
-            assert _same(got, want)
+            assert same_answer(got, want)
         ids, scores = rec.recommend_batch(hists, k=60, views=views)
         for u, h in enumerate(hists):
-            assert _same((ids[u], scores[u]), rec.recommend(h, k=60, views=same))
+            assert same_answer((ids[u], scores[u]), rec.recommend(h, k=60, views=same))
         items = list(range(60))
         np.testing.assert_array_equal(rec.score(hists[0], items, views=views), rec.score(hists[0], items, views=same))
         got_b = rec.score_batch(hists, [items] * 3, views=views)
@@ -374,7 +366,7 @@ def test_view_changes_records_and_versions():
     assert got["kind"] == "exclude" and got["ids"].tolist() == [120, 129] and got["ids"].dtype == np.int64
     copy = rec.set_view("copy", **got)
     assert (copy["kind"], copy["known"], copy["allowed"]) == ("exclude", 2, 26)  # 129 has no column
-    assert _same(rec.recommend([110, 111], views=["copy"]), rec.recommend([110, 111], views=["blocked"]))
+    assert same_answer(rec.recommend([110, 111], views=["copy"]), rec.recommend([110, 111], views=["blocked"]))
 
 
 def test_view_changes_errors():
@@ -472,7 +464,7 @@ def test_layouts_same_scores_ties_by_internal_order(tmp_path):
                     keep &= np.isin(np.arange(n), cand)
                 cols = np.flatnonzero(keep)
                 best = cols[np.lexsort((internal[cols], -scores[cols]))[:k]]
-                assert _same(rec.recommend(h, k=k), (best, scores[best].astype(np.float32))), (order, trim)
+                assert same_answer(rec.recommend(h, k=k), (best, scores[best].astype(np.float32))), (order, trim)
     pop, orig = layout["popularity"], layout["original"]
     assert np.all(np.diff(counts[pop]) <= 0)
     n_col = np.count_nonzero(counts)  # 'original': S's order, items with no column last
@@ -496,7 +488,7 @@ def test_pickle_round_trip_keeps_layout_and_views():
     for _ in range(20):
         hist = rng.choice(ext, size=6)
         for views in (None, ["stock"], ["stock", "blocked"]):
-            assert _same(rec.recommend(hist, k=15, views=views), back.recommend(hist, k=15, views=views))
+            assert same_answer(rec.recommend(hist, k=15, views=views), back.recommend(hist, k=15, views=views))
     # a copy: changes on one don't reach the other; the copy's next change is later than the original's last
     last = max(_micros(r["modified"]) for r in rec.list_views())
     r = back.update_view("stock", add=ext[[10]])
@@ -581,7 +573,7 @@ def test_rejects_bad_input():
     # one flat list, whatever its elements: numpy scalars, 0-d arrays, a tuple, a range
     want = rec.recommend_batch([[5], [6]], include_ids=[1, 7])
     for rule in ([np.int64(1), np.int64(7)], [np.array(1), np.array(7)], (1, 7)):
-        assert all(map(_same, zip(*rec.recommend_batch([[5], [6]], include_ids=rule)), zip(*want)))
+        assert all(map(same_answer, zip(*rec.recommend_batch([[5], [6]], include_ids=rule)), zip(*want)))
     with pytest.raises(ValueError, match=r"len\(weights\) != len\(history\) for user 1"):
         rec.recommend_batch([[5, 6], [6]], weights=[[1.0, 2.0], [1.0, 2.0]])
     with pytest.raises(ValueError, match="finite"):
@@ -698,13 +690,11 @@ def test_any_input_form_same_model():
     rows = np.concatenate([coo.row, coo.row, [0, 3]])
     cols = np.concatenate([coo.col, coo.col, [1, 2]])
     vals = np.concatenate([coo.data / 2, coo.data / 2, [0.0, 0.0]])
-    order = np.random.default_rng(1).permutation(rows.size)
-    order = order[np.argsort(rows[order], kind="stable")]  # rows grouped, columns shuffled
-    indptr = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=40))])
-    raw_csr = sp.csr_array((vals[order], cols[order], indptr), shape=S.shape)  # scipy keeps duplicates as given
-    assert not raw_csr.has_canonical_format
+    p = np.random.default_rng(1).permutation(rows.size)
+    raw = raw_csr(rows[p], cols[p], vals[p], S.shape)  # rows grouped, columns shuffled, duplicates kept
+    assert not raw.has_canonical_format
     raw_coo = sp.coo_array((vals, (rows, cols)), shape=S.shape)
-    for m in (raw_csr, raw_coo, S.tocsc(), S.astype(np.float64), sp.csr_matrix(S)):
+    for m in (raw, raw_coo, S.tocsc(), S.astype(np.float64), sp.csr_matrix(S)):
         _same_parts(SparseKNN(m), want, 5)
 
 
@@ -737,7 +727,7 @@ def test_concurrent_calls_identical(tmp_path, mapped):
     with ThreadPoolExecutor(8) as ex:
         got = list(ex.map(lambda hi: rec.recommend(hi[0], k=10, include_ids=hi[1]), list(zip(hists, incs)) * 4))
     for g, w in zip(got, want * 4):
-        assert _same(g, w)
+        assert same_answer(g, w)
 
 
 def test_empty_models():
@@ -769,7 +759,7 @@ def test_reuse_after_an_error():
     want = rec.recommend([5, 6], k=5, include_ids=list(range(30)))
     with pytest.raises(ValueError, match="finite"):
         rec.recommend([5, 6], weights=[1.0, np.nan], k=5, include_ids=[3])
-    assert _same(rec.recommend([5, 6], k=5, include_ids=list(range(30))), want)
+    assert same_answer(rec.recommend([5, 6], k=5, include_ids=list(range(30))), want)
 
 
 def test_boundary_types():
@@ -814,10 +804,10 @@ def test_save_load_round_trip(tmp_path, mmap, block_size):
     for _ in range(20):
         hist = rng.choice(ext, size=8)
         a, b = rec.recommend(hist, k=15), back.recommend(hist, k=15)
-        assert _same(a, b)
+        assert same_answer(a, b)
     hists = [rng.choice(ext, size=8) for _ in range(6)]
     got, want = back.recommend_batch(hists, k=5), rec.recommend_batch(hists, k=5)
-    assert all(_same((gi, gs), (wi, ws)) for gi, gs, wi, ws in zip(*got, *want))
+    assert all(same_answer((gi, gs), (wi, ws)) for gi, gs, wi, ws in zip(*got, *want))
     assert np.array_equal(back.ids, ext)
     # plain .npy + JSON: inspectable without similaripy
     meta = json.loads((tmp_path / "m" / "meta.json").read_text())
@@ -857,8 +847,8 @@ def test_save_only_into_a_new_or_empty_directory(tmp_path):
     want = mapped.recommend([1, 2], k=5)
     with pytest.raises(FileExistsError, match="new directory"):
         b.save_model(tmp_path / "m")  # a saved model is never replaced
-    assert _same(mapped.recommend([1, 2], k=5), want)
-    assert _same(SparseKNN.load_model(tmp_path / "m").recommend([1, 2], k=5), want)
+    assert same_answer(mapped.recommend([1, 2], k=5), want)
+    assert same_answer(SparseKNN.load_model(tmp_path / "m").recommend([1, 2], k=5), want)
     (tmp_path / "other").mkdir()
     (tmp_path / "other" / "keep.txt").write_text("x")
     with pytest.raises(FileExistsError, match="new directory"):
@@ -867,7 +857,7 @@ def test_save_only_into_a_new_or_empty_directory(tmp_path):
     (tmp_path / "empty").mkdir()
     a.save_model(tmp_path / "empty")  # an empty directory is fine
     a.save_model(tmp_path / "new" / "v1")  # parents are created
-    assert _same(SparseKNN.load_model(tmp_path / "new" / "v1").recommend([1, 2], k=5), want)
+    assert same_answer(SparseKNN.load_model(tmp_path / "new" / "v1").recommend([1, 2], k=5), want)
 
 
 def test_concurrent_saves_to_one_path_keep_one_model(tmp_path):
@@ -883,7 +873,7 @@ def test_concurrent_saves_to_one_path_keep_one_model(tmp_path):
 
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(lambda _: save(), range(16)))
-    assert _same(SparseKNN.load_model(tmp_path / "m").recommend([1, 2], k=5), a.recommend([1, 2], k=5))
+    assert same_answer(SparseKNN.load_model(tmp_path / "m").recommend([1, 2], k=5), a.recommend([1, 2], k=5))
 
 
 def _corrupt(d, name, fn):
@@ -975,7 +965,7 @@ def test_load_ignores_unknown_keys_and_files(tmp_path):
     (d / "README.txt").write_text("notes")
     np.save(d / "extra.npy", np.arange(3))
     back = SparseKNN.load_model(d)
-    assert _same(back.recommend([4, 7, 10], k=5), rec.recommend([4, 7, 10], k=5))
+    assert same_answer(back.recommend([4, 7, 10], k=5), rec.recommend([4, 7, 10], k=5))
 
 
 @pytest.mark.parametrize("mmap", [True, False])
@@ -985,9 +975,9 @@ def test_loads_a_committed_format_1_model(mmap):
     model = SparseKNN.load_model(Path(__file__).parent / "data" / "sparseknn-format1", mmap=mmap)
     assert np.array_equal(model.ids, [10, 20, 30, 40, 50, 60, 70])
     f32 = lambda x: np.array(x, dtype=np.float32)
-    assert _same(model.recommend([20, 40], k=3), ([30, 10, 50], f32([1.75, 0.75, 0.5])))
+    assert same_answer(model.recommend([20, 40], k=3), ([30, 10, 50], f32([1.75, 0.75, 0.5])))
     got = model.recommend([10, 50, 70], weights=[1.0, 0.5, 3.0], k=3)
-    assert _same(got, ([60, 40, 20], f32([1.0, 0.5, 0.5])))
+    assert same_answer(got, ([60, 40, 20], f32([1.0, 0.5, 0.5])))
 
 
 def test_strided_and_float64_coo_input():
@@ -996,12 +986,10 @@ def test_strided_and_float64_coo_input():
     rng = np.random.default_rng(3)
     rows, cols = rng.integers(0, 30, 400), rng.integers(0, 30, 400)
     vals = rng.random(400) * 1e3  # not exact in float32
-    order = np.argsort(rows, kind="stable")
-    indptr = np.r_[0, np.cumsum(np.bincount(rows, minlength=30))]
-    raw_csr = sp.csr_array((vals[order], cols[order], indptr), shape=(30, 30))  # duplicates kept
-    want = SparseKNN(raw_csr)._model.parts()
+    raw = raw_csr(rows, cols, vals, (30, 30))  # duplicates kept
+    want = SparseKNN(raw)._model.parts()
     coo = sp.coo_array((vals, (rows, cols)), shape=(30, 30))
-    d2, i2 = np.repeat(vals[order], 2), np.repeat(cols[order], 2)
-    strided = sp.csr_array((d2[::2], i2[::2], indptr), shape=(30, 30))
+    d2, i2 = np.repeat(raw.data, 2), np.repeat(raw.indices, 2)
+    strided = sp.csr_array((d2[::2], i2[::2], raw.indptr), shape=(30, 30))
     for m in (coo, strided):
         _same_parts(SparseKNN(m), want, 5)

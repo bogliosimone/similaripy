@@ -8,7 +8,7 @@ import numpy as np
 import scipy.sparse as sps
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
-from ._s_plus import Csr, SparseInput, _canonical_csr, _indptr_dtype
+from ._s_plus import Csr, SparseInput, _canonical_csr, _csr_output
 
 __all__ = ["binarize", "bm25", "bm25plus", "normalize", "tfidf"]
 
@@ -49,17 +49,8 @@ def _transformed(X: SparseInput, axis: int, op, name: str | None = None, **kwarg
     _check_finite(X)
     if name is not None:
         _check_non_negative(X, name)
-    op(data=X.data, indices=X.indices, indptr=X.indptr, shape=X.shape, axis=axis, **kwargs)
-    return _to_scipy(X)
-
-
-def _to_scipy(X: Csr) -> sps.csr_array:
-    """The canonical arrays as a scipy CSR, indptr by `_indptr_dtype` (past
-    2^31 - 1 entries scipy makes the indices int64 too)."""
-    indptr = X.indptr.astype(_indptr_dtype(len(X.data)), copy=False)
-    out = sps.csr_array((X.data, X.indices, indptr), shape=X.shape)
-    out.has_canonical_format = True  # sorted, summed: skips scipy's re-checks
-    return out
+    op(data=X.data, indices=X.indices, indptr=X.indptr, n_cols=X.n_cols, axis=axis, **kwargs)
+    return _csr_output(X.data, X.indices, X.indptr, X.shape)
 
 
 def _check_finite(X: Csr) -> None:
@@ -169,7 +160,7 @@ def binarize(X: sps.sparray | sps.spmatrix) -> sps.csr_array:
     C = _canonical(X)
     _check_finite(C)  # before the values become 1
     C.data[:] = 1
-    return _to_scipy(C)
+    return _csr_output(C.data, C.indices, C.indptr, C.shape)
 
 
 def bm25(

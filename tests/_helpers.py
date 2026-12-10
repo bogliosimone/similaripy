@@ -15,8 +15,19 @@ def raw_csr(rows, cols, vals, shape):
     column order and stored zeros kept, where scipy's (vals, (rows, cols)) form sums and sorts."""
     rows = np.asarray(rows)
     order = np.argsort(rows, kind="stable")
-    indptr = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=shape[0]))])
+    indptr = np.concatenate([[0], np.cumsum(np.bincount(rows, minlength=shape[0]))]).astype(rows.dtype)
     return sp.csr_array((np.asarray(vals)[order], np.asarray(cols)[order], indptr), shape=shape)
+
+
+def same_answer(a, b):
+    """Two (ids, scores) answers: the same ids and the same score bits."""
+    return np.array_equal(a[0], b[0]) and np.array_equal(a[1].view(np.int32), b[1].view(np.int32))
+
+
+def same_answer_set(a, b):
+    """`same_answer` up to order (sorted=False: the order can differ between calls)."""
+    ia, ib = np.argsort(a[0], kind="stable"), np.argsort(b[0], kind="stable")
+    return same_answer((a[0][ia], a[1][ia]), (b[0][ib], b[1][ib]))
 
 
 def assert_same_csr(a, b):

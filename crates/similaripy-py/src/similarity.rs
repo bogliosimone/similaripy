@@ -64,15 +64,8 @@ pub(crate) struct SparseArg<'py> {
 }
 
 impl<'py> Input<'py> {
-    fn new(
-        format: &str,
-        shape: (usize, usize),
-        major: &Bound<'py, PyAny>,
-        minor: &Bound<'py, PyAny>,
-        data: &Bound<'py, PyAny>,
-        canonical: bool,
-    ) -> PyResult<Self> {
-        let format = match format {
+    fn from_arg(m: &SparseArg<'py>) -> PyResult<Self> {
+        let format = match m.format.as_str() {
             "csr" => Format::Csr,
             "csc" => Format::Csc,
             "coo" => Format::Coo,
@@ -82,9 +75,9 @@ impl<'py> Input<'py> {
                 )));
             }
         };
-        let i32_index = major.extract::<Ro<i32>>().is_ok();
-        let f32_data = data.extract::<Ro<f32>>().is_ok();
-        let (a, b, c) = (major, minor, data);
+        let i32_index = m.major.extract::<Ro<i32>>().is_ok();
+        let f32_data = m.data.extract::<Ro<f32>>().is_ok();
+        let (a, b, c) = (&m.major, &m.minor, &m.data);
         let arrays = match (i32_index, f32_data) {
             (true, true) => Arrays::I32F32(a.extract()?, b.extract()?, c.extract()?),
             (true, false) => Arrays::I32F64(a.extract()?, b.extract()?, c.extract()?),
@@ -93,14 +86,10 @@ impl<'py> Input<'py> {
         };
         Ok(Self {
             format,
-            shape,
-            canonical,
+            shape: m.shape,
+            canonical: m.canonical,
             arrays,
         })
-    }
-
-    fn from_arg(m: &SparseArg<'py>) -> PyResult<Self> {
-        Self::new(&m.format, m.shape, &m.major, &m.minor, &m.data, m.canonical)
     }
 
     fn slices(&self) -> PyResult<Slices<'_>> {
@@ -164,26 +153,22 @@ impl Slices<'_> {
     }
 }
 
-/// `prep::canonical`: a caller's matrix (see `Input`) copied once into an
-/// owned canonical CSR. Returns (indptr int64, indices int32, data float32).
+/// `prep::canonical`: a caller's matrix (`m`, see `SparseArg`) copied once
+/// into an owned canonical CSR. Returns (indptr int64, indices int32, data
+/// float32).
 #[pyfunction]
-#[pyo3(signature = (*, format, shape, major, minor, data, canonical, num_threads))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[pyo3(signature = (*, m, num_threads))]
+#[allow(clippy::type_complexity)]
 pub(crate) fn canonical<'py>(
     py: Python<'py>,
-    format: &str,
-    shape: (usize, usize),
-    major: &Bound<'py, PyAny>,
-    minor: &Bound<'py, PyAny>,
-    data: &Bound<'py, PyAny>,
-    canonical: bool,
+    m: SparseArg<'py>,
     num_threads: usize,
 ) -> PyResult<(
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<f32>>,
 )> {
-    let input = Input::new(format, shape, major, minor, data, canonical)?;
+    let input = Input::from_arg(&m)?;
     let s = input.slices()?;
     let m = py
         .detach(|| with_pool(num_threads, || s.copy()))

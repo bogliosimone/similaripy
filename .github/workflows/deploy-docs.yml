@@ -19,19 +19,13 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.11'
+          python-version: '3.14'
 
       - name: Install uv
-        run: |
-          pip install uv
-
-      - name: Install the docs tools
-        # mkdocstrings reads the sources statically: no package build, no Rust
-        run: |
-          uv pip install --system --group docs
+        run: pip install uv
 
       - name: Deploy documentation
-        # Pages serves the gh-pages branch: build, then push site/ there
-        run: |
-          zensical build --strict
-          ghp-import -n -p -f site
+        # The docs group only, as CI's docs job (mkdocstrings reads the sources
+        # statically: no package build, no Rust). Pages serves the gh-pages
+        # branch: build, then push site/ there
+        run: uv run --only-group docs sh -c 'zensical build --strict && ghp-import -n -p -f site'

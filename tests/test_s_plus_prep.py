@@ -473,18 +473,6 @@ def test_canonical_coo_with_zeros():
     _same(sim.cosine(coo, **kw), sim.cosine(clean, **kw))
 
 
-@pytest.mark.parametrize("fmt", ["csr", "coo", "coo_unsorted"])
-def test_float64_underflow_dropped(fmt):
-    # Regression: canonical input dropped zeros before the float32 cast, so a
-    # float64 value below float32's range stayed as an explicit 0.0 (binary: 1).
-    d = np.array([[1e-50, 1.0], [1.0, 1.0]])
-    m = sp.csr_array(d) if fmt == "csr" else sp.coo_array(d)
-    if fmt == "coo_unsorted":
-        m = sp.coo_array((m.data[::-1], (m.row[::-1], m.col[::-1])), shape=m.shape)
-    out = sim.dot_product(m, binary=True, show_progress=False)
-    np.testing.assert_array_equal(out.toarray(), [[1, 1], [1, 2]])
-
-
 def _assert_canonical(out):
     """No padding or zeros, rows sorted with unique columns (scipy re-checks a fresh copy)."""
     assert out.has_canonical_format
@@ -747,25 +735,15 @@ def _entries(n_rows=30, n_cols=20, nnz=400, seed=0):
     return rows, cols, vals, (n_rows, n_cols)
 
 
-def _compressed(major, minor, vals, n_major, cls, shape):
-    """A CSR/CSC with every entry kept (scipy's own conversions sum duplicates), stable by `major`."""
-    order = np.argsort(major, kind="stable")
-    indptr = np.r_[0, np.cumsum(np.bincount(major, minlength=n_major))].astype(major.dtype)
-    return cls((vals[order], minor[order], indptr), shape=shape)
-
-
 def _forms(rows, cols, vals, shape):
     """The same entries in every form `_canonical_csr` reads, duplicates kept (lil: summed by scipy)."""
     shuffled = np.random.default_rng(1).permutation(len(vals))
-    csr = _compressed(rows, cols, vals, shape[0], sp.csr_array, shape)
+    csr = raw_csr(rows, cols, vals, shape)
     return {
         "coo": sp.coo_array((vals, (rows, cols)), shape=shape),
         "coo_shuffled": sp.coo_array((vals[shuffled], (rows[shuffled], cols[shuffled])), shape=shape),
         "csr": csr,
-        "csc": _compressed(cols, rows, vals, shape[1], sp.csc_array, shape),
-        "csc_view": _compressed(
-            cols, rows, vals, shape[1], sp.csr_array, shape[::-1]
-        ).T,  # matrix2 of a self-similarity
+        "csc": raw_csr(cols, rows, vals, shape[::-1]).T,  # also matrix2 of a self-similarity
         "lil": csr.copy().tolil(),  # tolil sums the duplicates of its source in place
     }
 
@@ -830,6 +808,10 @@ def test_canonical_csr_float64_overflow_and_underflow():
         assert c.indptr.tolist() == [0, 1, 2] and c.data.tolist() == [np.inf, 1.0]
     with pytest.raises(ValueError, match="must be finite"):
         sim.cosine(m.tocsr(), k=5, show_progress=False)
+    # Regression: canonical input dropped zeros before the cast, so the
+    # underflow stayed as an explicit 0.0 (binary: 1)
+    out = sim.dot_product(sp.csr_array([[1e-50, 1.0], [1.0, 1.0]]), binary=True, show_progress=False)
+    np.testing.assert_array_equal(out.toarray(), [[1, 1], [1, 2]])
 
 
 @pytest.mark.parametrize("shape", [(0, 0), (0, 4), (4, 0), (5, 3)])
@@ -864,18 +846,11 @@ def test_canonical_csr_unusual_arrays():
 def test_core_canonical_rejects_bad_inputs():
     # the core's checks on arrays scipy would not build (the Python side passes scipy's)
     from similaripy import _core
+    from similaripy._s_plus import Sparse
 
     def run(**kw):
-        args = {
-            "format": "csr",
-            "shape": (1, 2),
-            "major": np.array([0, 2]),
-            "minor": np.array([0, 1]),
-            "data": np.ones(2, np.float32),
-            "canonical": False,
-            "num_threads": 0,
-        }
-        return _core.canonical(**args | kw)
+        m = Sparse("csr", (1, 2), np.array([0, 2]), np.array([0, 1]), np.ones(2, np.float32), False)
+        return _core.canonical(m=m._replace(**kw), num_threads=0)
 
     assert run()[1].tolist() == [0, 1]
     with pytest.raises(ValueError, match="column index out of range"):

@@ -15,7 +15,7 @@ struct Args<'py> {
     data: PyReadwriteArray1<'py, f32>,
     indices: PyReadonlyArray1<'py, i32>,
     indptr: PyReadonlyArray1<'py, i64>,
-    shape: (usize, usize),
+    n_cols: usize,
     axis: Axis,
 }
 
@@ -24,7 +24,7 @@ impl<'py> Args<'py> {
         data: PyReadwriteArray1<'py, f32>,
         indices: PyReadonlyArray1<'py, i32>,
         indptr: PyReadonlyArray1<'py, i64>,
-        shape: (usize, usize),
+        n_cols: usize,
         axis: usize,
     ) -> PyResult<Self> {
         let axis = match axis {
@@ -36,14 +36,11 @@ impl<'py> Args<'py> {
                 )));
             }
         };
-        if indptr.len()? != shape.0 + 1 {
-            return Err(PyValueError::new_err("len(indptr) != n_rows + 1"));
-        }
         Ok(Args {
             data,
             indices,
             indptr,
-            shape,
+            n_cols,
             axis,
         })
     }
@@ -54,7 +51,7 @@ impl<'py> Args<'py> {
         py: Python<'_>,
         op: impl FnOnce(Axis, &mut [f32], &[i32], &[i64], usize) -> Result<(), Error> + Send,
     ) -> PyResult<()> {
-        let (axis, n_cols) = (self.axis, self.shape.1);
+        let (axis, n_cols) = (self.axis, self.n_cols);
         let (data, indices, indptr) = (
             self.data.as_slice_mut()?,
             self.indices.as_slice()?,
@@ -67,13 +64,13 @@ impl<'py> Args<'py> {
 
 /// In-place l1 / l2 / max normalization of each row (axis 1) or column (axis 0).
 #[pyfunction]
-#[pyo3(signature = (*, data, indices, indptr, shape, axis, norm))]
+#[pyo3(signature = (*, data, indices, indptr, n_cols, axis, norm))]
 pub fn normalize<'py>(
     py: Python<'py>,
     data: PyReadwriteArray1<'py, f32>,
     indices: PyReadonlyArray1<'py, i32>,
     indptr: PyReadonlyArray1<'py, i64>,
-    shape: (usize, usize),
+    n_cols: usize,
     axis: usize,
     norm: &str,
 ) -> PyResult<()> {
@@ -83,20 +80,20 @@ pub fn normalize<'py>(
         "max" => Norm::Max,
         _ => return Err(PyValueError::new_err(format!("unknown norm '{norm}'"))),
     };
-    Args::new(data, indices, indptr, shape, axis)?
+    Args::new(data, indices, indptr, n_cols, axis)?
         .run(py, |a, d, i, p, n| core::normalize(norm, a, d, i, p, n))
 }
 
 /// In-place TF-IDF (documents = rows for axis 1, columns for axis 0).
 #[pyfunction]
-#[pyo3(signature = (*, data, indices, indptr, shape, axis, tf_mode, idf_mode, logbase))]
+#[pyo3(signature = (*, data, indices, indptr, n_cols, axis, tf_mode, idf_mode, logbase))]
 #[allow(clippy::too_many_arguments)]
 pub fn tfidf<'py>(
     py: Python<'py>,
     data: PyReadwriteArray1<'py, f32>,
     indices: PyReadonlyArray1<'py, i32>,
     indptr: PyReadonlyArray1<'py, i64>,
-    shape: (usize, usize),
+    n_cols: usize,
     axis: usize,
     tf_mode: &str,
     idf_mode: &str,
@@ -104,21 +101,21 @@ pub fn tfidf<'py>(
 ) -> PyResult<()> {
     let tf = TfMode::parse(tf_mode).map_err(to_py)?;
     let idf = IdfMode::parse(idf_mode).map_err(to_py)?;
-    Args::new(data, indices, indptr, shape, axis)?.run(py, |a, d, i, p, n| {
+    Args::new(data, indices, indptr, n_cols, axis)?.run(py, |a, d, i, p, n| {
         core::tfidf(a, d, i, p, n, tf, idf, logbase)
     })
 }
 
 /// In-place BM25+ (documents = rows for axis 1, columns for axis 0); `delta = 0` is BM25.
 #[pyfunction]
-#[pyo3(signature = (*, data, indices, indptr, shape, axis, k1, b, delta, tf_mode, idf_mode, logbase))]
+#[pyo3(signature = (*, data, indices, indptr, n_cols, axis, k1, b, delta, tf_mode, idf_mode, logbase))]
 #[allow(clippy::too_many_arguments)]
 pub fn bm25plus<'py>(
     py: Python<'py>,
     data: PyReadwriteArray1<'py, f32>,
     indices: PyReadonlyArray1<'py, i32>,
     indptr: PyReadonlyArray1<'py, i64>,
-    shape: (usize, usize),
+    n_cols: usize,
     axis: usize,
     k1: f64,
     b: f64,
@@ -129,7 +126,7 @@ pub fn bm25plus<'py>(
 ) -> PyResult<()> {
     let tf = TfMode::parse(tf_mode).map_err(to_py)?;
     let idf = IdfMode::parse(idf_mode).map_err(to_py)?;
-    Args::new(data, indices, indptr, shape, axis)?.run(py, |a, d, i, p, n| {
+    Args::new(data, indices, indptr, n_cols, axis)?.run(py, |a, d, i, p, n| {
         core::bm25plus(a, d, i, p, n, k1, b, delta, tf, idf, logbase)
     })
 }

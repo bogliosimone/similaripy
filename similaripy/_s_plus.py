@@ -46,6 +46,16 @@ def _indptr_dtype(nnz: int) -> type[np.signedinteger]:
     return np.int32 if nnz <= _MAX_INT32_NNZ else np.int64
 
 
+def _csr_output(data, indices, indptr, shape) -> sp.csr_array:
+    """The core's canonical CSR (sorted, summed, no zeros) wrapped without a
+    copy: indptr by `_indptr_dtype` (past 2^31 - 1 entries scipy makes the
+    indices int64 too), flagged canonical (skips scipy's re-checks)."""
+    indptr = indptr.astype(_indptr_dtype(len(data)), copy=False)
+    out = sp.csr_array((data, indices, indptr), shape=shape)
+    out.has_canonical_format = True
+    return out
+
+
 class Sparse(NamedTuple):
     """A caller's matrix as scipy stores it, for `_core.canonical` /
     `_core.similarity` (read by attribute): `major` = indptr (COO: rows),
@@ -275,8 +285,7 @@ def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
     temp). Canonical input (scipy's `has_canonical_format`, e.g. our own output
     fed back) only drops zeros.
     """
-    s = _sparse(matrix)
-    indptr, indices, data = _core.canonical(**s._asdict(), num_threads=num_threads)
+    indptr, indices, data = _core.canonical(m=_sparse(matrix), num_threads=num_threads)
     return Csr(data, indices, indptr, matrix.shape[1])
 
 
@@ -496,13 +505,9 @@ def _build_output(indptr, cols, vals, shape, format):
     duplicates, no zeros) wrapped without a copy: indptr narrowed to int32
     while it fits; COO rows from the indptr.
     """
-    if format == "coo":
-        rows = np.repeat(np.arange(shape[0], dtype=np.int32), np.diff(indptr))
-        out = sp.coo_array((vals, (rows, cols)), shape=shape)
-    else:
-        indptr = indptr.astype(_indptr_dtype(indptr[-1]), copy=False)
-        if indptr.dtype == np.int64:  # scipy wants one index dtype: it would upcast cols anyway
-            cols = cols.astype(np.int64)
-        out = sp.csr_array((vals, cols, indptr), shape=shape)
+    if format != "coo":
+        return _csr_output(vals, cols, indptr, shape)
+    rows = np.repeat(np.arange(shape[0], dtype=np.int32), np.diff(indptr))
+    out = sp.coo_array((vals, (rows, cols)), shape=shape)
     out.has_canonical_format = True
     return out
