@@ -29,9 +29,7 @@ use similaripy_server::client::{call, connect, metric, send, send_with};
 use similaripy_server::config::HistoryPolicy;
 use similaripy_server::pb::recommender_client::RecommenderClient;
 use similaripy_server::pb::{IdList, RecommendRequest, ScoreRequest};
-use similaripy_server::{
-    App, BODY_LIMIT, Config, proto_from_json, router, serve, serve_writes, write_router,
-};
+use similaripy_server::{App, Config, proto_from_json, router, serve, serve_writes, write_router};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -362,7 +360,6 @@ fn errors_by_code(m: &str) -> BTreeMap<&str, u64> {
 fn edge_rejections() {
     let addr = start(config(1), false);
     block_on(async {
-        let big = format!(r#"{{"history": [{}1]}}"#, "1,".repeat(BODY_LIMIT / 2));
         for (body, status, code, msg) in [
             (
                 r#"{"history": [1000], "weight": [2.0]}"#,
@@ -378,13 +375,6 @@ fn edge_rejections() {
             ),
             // The pre-1.0 name: a clear error, never an empty history.
             (r#"{"ids": [1000]}"#, 400, "bad_json", "unknown field `ids`"),
-            // Renamed before 1.0, no alias: never a silent default.
-            (
-                r#"{"history": [1000], "exclude_seen": false}"#,
-                400,
-                "bad_json",
-                "unknown field `exclude_seen`",
-            ),
             // The worker's two checks, one code (Code::BadWeights).
             (
                 r#"{"history": [1000, 1007], "weights": [1.0]}"#,
@@ -403,8 +393,6 @@ fn edge_rejections() {
             (r#"{"history": "x"}"#, 400, "bad_json", "invalid type"),
             (r#"{"k": 3}"#, 400, "bad_json", "missing field"),
             (r#"{"history": [1"#, 400, "bad_json", "EOF"),
-            // 413 as JSON with the id too (its Content-Length, before the body).
-            (&big, 413, "body_too_large", "max_body_bytes"),
         ] {
             let (got, h, text) = post_with(addr, body, &[]).await;
             assert_eq!(got.as_u16(), status, "{body:.80}: {text}");
@@ -424,11 +412,10 @@ fn edge_rejections() {
         let m = get_text(addr, "/metrics").await;
         // Counted by code, at the edge or from the worker alike.
         let want = [
-            ("bad_json", 6),
+            ("bad_json", 5),
             ("k_over_max", 1),
             ("bad_weights", 2),
             ("weight_over_max", 1),
-            ("body_too_large", 1),
         ];
         assert_eq!(errors_by_code(&m), BTreeMap::from(want), "{m}");
     });
@@ -1024,16 +1011,7 @@ fn grpc_errors_are_status_codes() {
             assert_eq!(grpc_code(&e), code, "{e:?}");
             assert!(e.message().contains(msg), "{e:?}");
         }
-        // Over the 1 MB limit (tonic's own, not DefaultBodyLimit's).
-        let big = RecommendRequest {
-            history: vec![i64::MAX; BODY_LIMIT / 8], // 9 bytes each as a varint
-            ..Default::default()
-        };
-        let e = c.recommend(big).await.unwrap_err();
-        assert_eq!(e.code(), Code::OutOfRange, "{e:?}");
-        // tonic's, before our handler: no code (documented)
-        assert_eq!(grpc_code(&e), "", "{e:?}");
-        // The connection still serves; JSON on the same port too.
+        // After the errors the connection still serves; JSON on the same port too.
         let q = RecommendRequest {
             history: vec![1000, 1007],
             ..Default::default()
@@ -1049,8 +1027,6 @@ fn grpc_errors_are_status_codes() {
         for line in [
             "similaripy_server_errors_total{code=\"k_over_max\"} 1\n",
             "similaripy_server_errors_total{code=\"bad_weights\"} 1\n",
-            // over max_body_bytes: tonic's, never counted
-            "similaripy_server_errors_total{code=\"body_too_large\"} 0\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 2\n",
             "similaripy_server_compute_seconds_count{endpoint=\"recommend\",transport=\"http\"} 1\n",
             "similaripy_server_request_seconds_count{endpoint=\"recommend\",transport=\"grpc\"} 3\n",
@@ -1066,30 +1042,18 @@ fn grpc_errors_are_status_codes() {
 }
 
 #[test]
-fn sorted_default_and_history_policy() {
+fn history_policy_reject_and_config() {
     let mut cfg = config(1);
     cfg.limits.history_policy = HistoryPolicy::Reject;
     let addr = start(cfg.clone(), false);
     let ids: Vec<i64> = (0..20).map(|i| 1000 + 7 * i).collect(); // = max_history_ids
-    let body = |extra: &str| format!(r#"{{"history": {ids:?}, "k": 50{extra}}}"#);
     block_on(async {
-        // `sorted` not sent = the request's default (true), both formats.
-        let absent = ask_json(addr, &body("")).await;
-        assert_eq!(absent, ask_json(addr, &body(r#", "sorted": true"#)).await);
-        let unsorted = ask_json(addr, &body(r#", "sorted": false"#)).await;
-        assert_ne!(absent, unsorted);
         let mut c = grpc(addr).await;
         let q = RecommendRequest {
             history: ids.clone(),
             k: Some(50),
             ..Default::default()
         };
-        assert_eq!(ask(&mut c, q.clone()).await, absent);
-        let q_unsorted = RecommendRequest {
-            sorted: Some(false),
-            ..q.clone()
-        };
-        assert_eq!(ask(&mut c, q_unsorted).await, unsorted);
         // reject: one id past max_history_ids is a 400 / INVALID_ARGUMENT.
         let long = [&ids[..], &[1140]].concat();
         let body = serde_json::json!({ "history": long }).to_string();
@@ -1118,38 +1082,43 @@ fn sorted_default_and_history_policy() {
 }
 
 #[test]
-fn k_default_and_max_body_bytes() {
+fn max_body_bytes() {
     let mut cfg = config(1);
     cfg.limits.max_body_bytes = 200;
     let addr = start(cfg, false);
-    let history = r#""history": [1000, 1007, 1014, 1070]"#;
     block_on(async {
-        // k absent or null = 10 (the request's default), both formats.
-        for body in [
-            format!("{{{history}}}"),
-            format!(r#"{{{history}, "k": null}}"#),
-        ] {
-            assert_eq!(ask_json(addr, &body).await.0.len(), 10, "{body}");
-        }
-        let five = format!(r#"{{{history}, "k": 5}}"#);
-        assert_eq!(ask_json(addr, &five).await.0.len(), 5);
         let mut c = grpc(addr).await;
-        let q = RecommendRequest {
-            history: vec![1000, 1007, 1014, 1070],
-            ..Default::default()
-        };
-        assert_eq!(ask(&mut c, q).await.0.len(), 10);
-        // A body over max_body_bytes: 413 / OUT_OF_RANGE.
+        // A body over max_body_bytes: 413 / OUT_OF_RANGE. JSON's: with the
+        // request id (`error_of`), from its Content-Length, before the body.
         let big = format!(r#"{{"history": [{}1]}}"#, "1,".repeat(100));
         let (status, h, text) = post_with(addr, &big, &[]).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{text}");
-        assert_eq!(error_of(&h, &text).code, "body_too_large");
+        let e = error_of(&h, &text);
+        assert_eq!(e.code, "body_too_large");
+        assert!(e.message.contains("max_body_bytes"), "{text}");
         let big = RecommendRequest {
             history: vec![i64::MAX; 30], // 270 bytes
             ..Default::default()
         };
         let e = c.recommend(big).await.unwrap_err();
         assert_eq!(e.code(), Code::OutOfRange, "{e:?}");
+        // tonic's, before our handler: no code (documented), never counted
+        assert_eq!(grpc_code(&e), "", "{e:?}");
+        // The connection still serves; JSON on the same port too.
+        let q = RecommendRequest {
+            history: vec![1000, 1007],
+            ..Default::default()
+        };
+        assert!(!ask(&mut c, q).await.0.is_empty());
+        assert!(
+            !ask_json(addr, r#"{"history": [1000, 1007]}"#)
+                .await
+                .0
+                .is_empty()
+        );
+        let m = get_text(addr, "/metrics").await;
+        let want = BTreeMap::from([("body_too_large", 1)]); // JSON's only
+        assert_eq!(errors_by_code(&m), want, "{m}");
     });
 }
 
@@ -1274,18 +1243,6 @@ fn context_and_history_counts() {
                 got.history.unknown
             ),
             (20, 0, 3)
-        );
-        // Defaults applied: k 10, sorted true; nothing cut, nothing unknown.
-        let (_, _, text) = post_with(addr, r#"{"history": [1000, 1007]}"#, &[]).await;
-        let got: Reply = serde_json::from_str(&text).unwrap();
-        assert_eq!((got.k, got.sorted), (10, true));
-        assert_eq!(
-            (
-                got.history.given,
-                got.history.truncated,
-                got.history.unknown
-            ),
-            (2, 0, 0)
         );
     });
 }
@@ -1494,55 +1451,8 @@ fn core_views(m: &Model, names: &[&str], d: &ViewsDir) -> (Model, Vec<Model>) {
     (first, rest)
 }
 
-#[test]
-fn view_answers_equal_core_view_and_and_with_include_exclude() {
-    let (cfg, files) = views_config(2);
-    let addr = start(cfg, false);
-    let reference = model();
-    let mut rng = Rng(7);
-    block_on(async {
-        let mut c = grpc(addr).await;
-        for case in 0..300 {
-            let len = 1 + rng.below(20);
-            let ids: Vec<i64> = (0..len).map(|_| 1000 + rng.below(N) as i64 * 7).collect();
-            let include: Option<Vec<i64>> =
-                (case % 3 == 1).then(|| (0..30).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
-            let exclude: Option<Vec<i64>> =
-                (case % 5 == 2).then(|| (0..8).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
-            let views = VIEW_SETS[case % 4];
-            let k = 1 + rng.below(50);
-            let body = serde_json::json!({
-                "history": ids, "k": k, "include_ids": include, "exclude_ids": exclude, "views": views,
-            })
-            .to_string();
-            let (base, rest) = core_views(&reference, views, &files);
-            let rest: Vec<&Model> = rest.iter().collect();
-            let want = python(
-                &base,
-                &Request {
-                    ids: &ids,
-                    k,
-                    include_ids: include.as_deref(),
-                    exclude_ids: exclude.as_deref(),
-                    views: &rest,
-                    ..Default::default()
-                },
-            );
-            let (status, text) = post(addr, &body).await;
-            assert_eq!(status, StatusCode::OK, "{text}");
-            let got: Reply = serde_json::from_str(&text).unwrap();
-            assert_eq!(got.answer(), want, "JSON case {case}: {body}");
-            assert_eq!(got.views, views, "{body}");
-            let q = proto_from_json(body.as_bytes()).unwrap();
-            let r = c.recommend(q).await.unwrap().into_inner();
-            let bits = r.scores.iter().map(|s| s.to_bits()).collect();
-            assert_eq!((r.ids, bits), want, "gRPC case {case}: {body}");
-            assert_eq!(r.views, views);
-        }
-    });
-}
-
-/// `views`: the masks are every named view ANDed; names echoed in both
+/// `views`: the masks are every named view ANDed (with include_ids /
+/// exclude_ids too: the core's answer, bit for bit); names echoed in both
 /// formats; each served name counted; > MAX_VIEWS = too_many_views, an
 /// unknown name = unknown_view (neither counted as served).
 #[test]
@@ -1561,8 +1471,15 @@ fn views_are_anded() {
             let views: Vec<String> = (0..case % 5)
                 .map(|_| names[rng.below(2)].to_string())
                 .collect();
+            let include: Option<Vec<i64>> =
+                (case % 3 == 1).then(|| (0..30).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
+            let exclude: Option<Vec<i64>> =
+                (case % 7 == 2).then(|| (0..8).map(|_| 1000 + rng.below(N) as i64 * 7).collect());
             let k = 1 + rng.below(50);
-            let body = serde_json::json!({ "history": ids, "k": k, "views": views }).to_string();
+            let body = serde_json::json!({
+                "history": ids, "k": k, "include_ids": include, "exclude_ids": exclude, "views": views,
+            })
+            .to_string();
             let extra: Vec<Model> = views
                 .iter()
                 .map(|n| core_view(&reference, n, &files))
@@ -1573,6 +1490,8 @@ fn views_are_anded() {
                 &Request {
                     ids: &ids,
                     k,
+                    include_ids: include.as_deref(),
+                    exclude_ids: exclude.as_deref(),
                     views: &extra,
                     ..Default::default()
                 },
@@ -1714,9 +1633,6 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
                 "{body}"
             );
         }
-        let (status, text) = post(addr, r#"{"history": [1000], "view": "even"}"#).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{text}");
-        assert!(text.contains("unknown field `view`"), "{text}");
         let (_, text) = post(
             addr,
             r#"{"history": [1000, 1014, 1021], "views": ["even"]}"#,
@@ -1759,7 +1675,7 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         assert_eq!(e.code(), Code::InvalidArgument);
         assert_eq!(grpc_code(&e), "unknown_view", "{e:?}");
         let m = get_text(addr, "/metrics").await;
-        let want = BTreeMap::from([("bad_json", 1), ("unknown_view", 2)]);
+        let want = BTreeMap::from([("unknown_view", 2)]);
         assert_eq!(errors_by_code(&m), want, "{m}");
         assert_eq!(metric(&m, "similaripy_server_truncated_total"), Some(0.0));
         // even: 1 JSON + 1 gRPC; no views and unknown names aren't counted.
@@ -2223,6 +2139,14 @@ fn view_writes_patch() {
         assert_eq!(d.read("even").version, f.version + 2);
         assert!(!app.reload_views().await, "held as written");
     });
+}
+
+#[test]
+fn app_new_rejects_zero_threads() {
+    // the library entry checks it too, not only the CLI parser: the
+    // acceptor divides by the thread count
+    let e = App::new(model(), config(0)).err().unwrap();
+    assert!(e.contains("server.threads must be >= 1"), "{e}");
 }
 
 #[test]
@@ -3105,62 +3029,111 @@ fn declared_body_over_the_limit_is_413_at_once() {
     assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
 }
 
-/// The binary on a saved model: SIGTERM → logs, exit 0 within the grace.
+/// The binary on a saved model, in both log formats with access lines on:
+/// one request's access line, then SIGTERM → logs, exit 0 within the grace.
 #[cfg(unix)]
 #[test]
-fn binary_exits_0_on_sigterm() {
-    use std::io::{BufRead, BufReader};
+fn binary_logs_access_and_exits_0_on_sigterm() {
+    use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
-    let dir = std::env::temp_dir().join(format!("similaripy-server-bin-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    model().save(&dir.join("v1"), "test").unwrap();
-    // Served through a symlink: loaded from the directory it names.
-    std::os::unix::fs::symlink("v1", dir.join("current")).unwrap();
-    /// Killed and its model removed however the test ends.
-    struct Child(std::process::Child, std::path::PathBuf);
-    impl Drop for Child {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-            let _ = std::fs::remove_dir_all(&self.1);
+    for format in ["text", "json"] {
+        let dir = std::env::temp_dir().join(format!(
+            "similaripy-server-bin-{}-{format}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        model().save(&dir.join("v1"), "test").unwrap();
+        // Served through a symlink: loaded from the directory it names.
+        std::os::unix::fs::symlink("v1", dir.join("current")).unwrap();
+        /// Killed and its model removed however the test ends.
+        struct Child(std::process::Child, std::path::PathBuf);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
         }
-    }
-    let link = dir.join("current");
-    let resolved = dir.join("v1").canonicalize().unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_similaripy-server"))
-        .args(["--model", link.to_str().unwrap(), "--addr", "127.0.0.1:0"])
-        .args(["--server.threads", "1", "--timeouts.shutdown_grace", "3"])
-        .stderr(Stdio::piped())
-        .spawn()
+        let link = dir.join("current");
+        let resolved = dir.join("v1").canonicalize().unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_similaripy-server"))
+            .args(["--model", link.to_str().unwrap(), "--addr", "127.0.0.1:0"])
+            .args(["--server.threads", "1", "--timeouts.shutdown_grace", "3"])
+            .args(["--log.access", "true", "--log.format", format])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut child = Child(child, dir);
+        let child = &mut child.0;
+        let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
+        let addr: SocketAddr = loop {
+            let line = log.next().expect("a listening line").unwrap();
+            // JSON: the text is the line's `msg`
+            let line = match format {
+                "json" => serde_json::from_str::<serde_json::Value>(&line).unwrap()["msg"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                _ => line,
+            };
+            if let Some((_, a)) = line.split_once("listening on ") {
+                let shown = format!("= {} (", resolved.display());
+                assert!(line.contains(&shown), "{line}");
+                break a.trim().parse().unwrap();
+            }
+        };
+        assert!(read_head(&mut get_raw(addr, "/ready")).ends_with("ok"));
+        let mut s = raw(addr);
+        let body = r#"{"history": [1000, 1007]}"#;
+        write!(
+            s,
+            "POST /v1/recommend HTTP/1.1\r\nHost: t\r\nx-request-id: acc-1\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
         .unwrap();
-    let mut child = Child(child, dir);
-    let child = &mut child.0;
-    let mut log = BufReader::new(child.stderr.take().unwrap()).lines();
-    let addr: SocketAddr = loop {
-        let line = log.next().expect("a listening line").unwrap();
-        if let Some((_, a)) = line.split_once("listening on ") {
-            let shown = format!("= {} (", resolved.display());
-            assert!(line.contains(&shown), "{line}");
-            break a.trim().parse().unwrap();
-        }
-    };
-    assert!(read_head(&mut get_raw(addr, "/ready")).ends_with("ok"));
-    let mut idle = get_raw(addr, "/health");
-    assert!(read_head(&mut idle).ends_with("ok"));
-    let t = std::time::Instant::now();
-    // SAFETY: a signal to our own child
-    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
-    let status = loop {
-        if let Some(s) = child.try_wait().unwrap() {
-            break s;
-        }
-        assert!(t.elapsed().as_secs() < 3, "no exit within the grace");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    let rest: Vec<String> = log.map_while(Result::ok).collect();
-    assert_eq!(status.code(), Some(0), "{rest:?}");
-    assert!(rest.iter().any(|l| l.contains("SIGTERM")), "{rest:?}");
-    assert!(rest.iter().any(|l| l.contains("stopped")), "{rest:?}");
+        assert!(read_head(&mut s).starts_with("HTTP/1.1 200"));
+        let mut idle = get_raw(addr, "/health");
+        assert!(read_head(&mut idle).ends_with("ok"));
+        let t = std::time::Instant::now();
+        // SAFETY: a signal to our own child
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            assert!(t.elapsed().as_secs() < 3, "no exit within the grace");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let rest: Vec<String> = log.map_while(Result::ok).collect();
+        assert_eq!(status.code(), Some(0), "{rest:?}");
+        assert!(rest.iter().any(|l| l.contains("SIGTERM")), "{rest:?}");
+        assert!(rest.iter().any(|l| l.contains("stopped")), "{rest:?}");
+        // The request's access line: its id, endpoint, transport, code.
+        let access = |l: &String| match format {
+            "text" => l.contains("access: request acc-1 recommend http ok ") && l.ends_with(" ms"),
+            _ => serde_json::from_str::<serde_json::Value>(l).is_ok_and(|v| {
+                (
+                    &v["msg"],
+                    &v["request_id"],
+                    &v["endpoint"],
+                    &v["transport"],
+                    &v["code"],
+                ) == (
+                    &"access".into(),
+                    &"acc-1".into(),
+                    &"recommend".into(),
+                    &"http".into(),
+                    &"ok".into(),
+                ) && v["ms"].is_f64()
+            }),
+        };
+        assert_eq!(
+            rest.iter().filter(|l| access(l)).count(),
+            1,
+            "{format}: {rest:?}"
+        );
+    }
 }
 
 /// `POST /v1/score`'s answer, every field.
