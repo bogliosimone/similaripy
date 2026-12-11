@@ -1,9 +1,8 @@
 //! `ViewFile`: the views store's file format (encode / decode, strict).
 
 use proptest::prelude::*;
-use similaripy_core::serving::ViewFile;
 use similaripy_core::serving::{Kind, Modified};
-use similaripy_core::{Error, Reason};
+use similaripy_server::view_file::ViewFile;
 
 fn file(kind: Kind, ids: Vec<i64>) -> ViewFile {
     ViewFile {
@@ -16,7 +15,7 @@ fn file(kind: Kind, ids: Vec<i64>) -> ViewFile {
 
 fn refused(bytes: &[u8]) -> String {
     match ViewFile::decode(bytes) {
-        Err(Error::Request(Reason::ViewFile, m)) => m,
+        Err(m) => m,
         other => panic!("{:?}: {other:?}", String::from_utf8_lossy(bytes)),
     }
 }

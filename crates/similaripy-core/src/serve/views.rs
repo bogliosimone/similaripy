@@ -25,7 +25,6 @@ use arc_swap::ArcSwap;
 
 use super::model::{Model, count};
 use super::request::{MAX_VIEWS, caller_id};
-use super::view_file::valid_name;
 use super::{invalid, refused, words};
 use crate::{Error, Reason};
 
@@ -373,6 +372,13 @@ fn no_view<T>(name: &str) -> Result<T, Error> {
     refused(Reason::UnknownView, format!("no view named {name:?}"))
 }
 
+/// A view name: 1-64 of `a-z 0-9 _ -` (Prometheus labels and URLs without
+/// escaping, settable as a flag value, no path separator).
+pub fn valid_name(name: &str) -> bool {
+    let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b);
+    (1..=64).contains(&name.len()) && name.bytes().all(ok)
+}
+
 fn check_name(name: &str) -> Result<(), Error> {
     if valid_name(name) {
         return Ok(());
@@ -659,6 +665,24 @@ fn first_common(a: &[i64], b: &[i64]) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names() {
+        for ok in ["a", "in_stock", "eu-2026", &"x".repeat(64)] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "InStock",
+            "in.stock",
+            "a b",
+            "../x",
+            "a/b",
+            &"x".repeat(65),
+        ] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn modified_text() {

@@ -1,6 +1,6 @@
 //! Named views: the core `ViewTable` of the served model, filled from the
 //! views store (`views.path`, design rule 14): one file per view,
-//! `NAME.view` (the core's `ViewFile`), in a folder or under an S3 prefix.
+//! `NAME.view` (`view_file::ViewFile`), in a folder or under an S3 prefix.
 //! Each check lists the store once. A folder: the first `HEAD` bytes of
 //! every view file are read; equal to the bytes held (and the same size) =
 //! unchanged (the header names the view's state: rule 18). S3: the
@@ -22,11 +22,12 @@ use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
 use object_store::prefix::PrefixStore;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
+use similaripy_core::serving::valid_name;
 use similaripy_core::serving::{Kind, Record, View, ViewTable};
-use similaripy_core::serving::{ViewFile, valid_name};
 
 use crate::log::{self, Level};
 use crate::metrics::Counter;
+use crate::view_file::ViewFile;
 use crate::{Code, Fail};
 
 /// A view file's name: `NAME.view`.
@@ -310,7 +311,9 @@ pub async fn check(
         // the writes thread's (`put_view` / `patch_view`); never a serving one.
         let put = ViewFile::decode(&bytes).and_then(|f| {
             let (mask, _, _) = table.mask_of_ids(f.kind, &f.ids);
-            table.put(name, View::new(mask, f.version, f.modified))
+            table
+                .put(name, View::new(mask, f.version, f.modified))
+                .map_err(|e| e.to_string())
         });
         match put {
             Ok(rec) => {
@@ -334,8 +337,8 @@ pub async fn check(
             Err(e) => {
                 // Held: counted and logged once until the file changes.
                 r.held.insert(name.clone(), (meta.size, head, true));
-                if side.fail(e.to_string()) {
-                    out.lines.push(failed(name, &e.to_string(), table));
+                if side.fail(e.clone()) {
+                    out.lines.push(failed(name, &e, table));
                 }
             }
         }
@@ -494,7 +497,7 @@ fn set_of(ids: &[i64]) -> Vec<i64> {
 async fn read_file(store: &Store, name: &str) -> Result<Option<ViewFile>, String> {
     let at = file(name);
     match twice(|| async { store.inner.get(&at).await?.bytes().await }).await {
-        Ok(b) => ViewFile::decode(&b).map(Some).map_err(|e| e.to_string()),
+        Ok(b) => ViewFile::decode(&b).map(Some),
         Err(object_store::Error::NotFound { .. }) => Ok(None),
         Err(e) => Err(format!("read: {e}")),
     }

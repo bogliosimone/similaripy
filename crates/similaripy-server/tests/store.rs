@@ -23,10 +23,10 @@ use object_store::prefix::PrefixStore;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use serde_json::Value;
 use similaripy_core::CsrView;
-use similaripy_core::serving::ViewFile;
 use similaripy_core::serving::{Kind, Modified};
 use similaripy_core::serving::{Layout, Model};
 use similaripy_server::log::Level;
+use similaripy_server::view_file::ViewFile;
 use similaripy_server::{App, Config, client, router, serve, serve_writes, write_router};
 
 const N: usize = 40;
