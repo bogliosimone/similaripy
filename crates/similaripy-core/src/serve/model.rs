@@ -52,7 +52,7 @@ fn check_square(s: &CsrView) -> Result<(), Error> {
 /// validated once, shared by every `view` of it (no copy of S). Built only by
 /// `Core::from_arrays` (the one check): the unchecked reads in `request`
 /// rely on it, so the fields are visible inside `serve` only.
-pub struct Core {
+pub(crate) struct Core {
     pub(super) indptr: Buf<i64>,
     pub(super) pairs: Buf<Entry>,
     pub(super) n_active: usize,
@@ -81,9 +81,9 @@ pub struct Model {
 impl std::fmt::Debug for Core {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Core")
-            .field("n_items", &self.n_items())
-            .field("n_cols", &self.n_cols())
-            .field("n_active", &self.n_active)
+            .field("n_ids", &self.n_cols())
+            .field("n_recommendable", &self.n_active)
+            .field("n_kept", &self.n_items())
             .field("nnz", &self.pairs.len())
             .field("ids", &self.ext.is_some())
             .finish_non_exhaustive()
@@ -101,11 +101,30 @@ impl std::fmt::Debug for Model {
     }
 }
 
-impl std::ops::Deref for Model {
-    type Target = Core;
+impl Model {
+    /// The caller's ids: S's columns, the model's catalog (items dropped at
+    /// the build included: they are known, and score nothing).
+    pub fn n_ids(&self) -> usize {
+        self.core.n_cols()
+    }
 
-    fn deref(&self) -> &Core {
-        &self.core
+    /// The ids a request can return (an entry in their column of S, after
+    /// the `candidate_ids` trim), views aside.
+    pub fn n_recommendable(&self) -> usize {
+        self.core.n_active
+    }
+
+    /// The external id per column of S; None: the ids are S's column
+    /// indices.
+    pub fn ids(&self) -> Option<&[i64]> {
+        self.core.ids()
+    }
+
+    /// Items with an internal id (the catalog minus those dropped at build):
+    /// the server's warm-up walks them.
+    #[doc(hidden)]
+    pub fn n_kept(&self) -> usize {
+        self.core.n_items()
     }
 }
 
@@ -426,15 +445,29 @@ impl Model {
         })
     }
 
-    /// A model saved by `save` (this format version or an older one),
-    /// mapped (`mmap`: the arrays stay in the page cache, shared by every
-    /// process that maps them; the files must not change meanwhile) or read
-    /// into memory, and checked as a build's output (O(nnz), which also pages
-    /// in a mapped S). A corrupted file is an error, never an out-of-bounds
-    /// read; a mapped file changed after the load is undefined behaviour.
-    /// Resource exhaustion (a `meta.json` asking for billions of items) is
-    /// not guarded: load files you trust.
-    pub fn load(dir: &Path, mmap: bool) -> Result<Self, Error> {
+    /// A model saved by `save` (this format version or an older one), read
+    /// into memory and checked as a build's output (O(nnz)). A corrupted
+    /// file is an error, never an out-of-bounds read. Resource exhaustion (a
+    /// `meta.json` asking for billions of items) is not guarded: load files
+    /// you trust.
+    pub fn load(dir: &Path) -> Result<Self, Error> {
+        Self::load_from(dir, false)
+    }
+
+    /// As `load`, with the arrays mapped (`mmap`): they stay in the page
+    /// cache, shared by every process that maps them, and the check pages S
+    /// in.
+    ///
+    /// # Safety
+    /// The saved files must not change while the model (or any view of it)
+    /// is alive: a mapped file changed after the load is undefined
+    /// behaviour (the check ran on the old bytes). Save a new version to a
+    /// new directory instead (`save` never replaces one).
+    pub unsafe fn load_mapped(dir: &Path) -> Result<Self, Error> {
+        Self::load_from(dir, true)
+    }
+
+    fn load_from(dir: &Path, mmap: bool) -> Result<Self, Error> {
         let path = dir.join("meta.json");
         let text = std::fs::read_to_string(&path).map_err(store::io(&path))?;
         let bad = |m: String| Error::InvalidInput(format!("{}: {m}", path.display()));
@@ -490,12 +523,12 @@ impl Model {
             self.allowed.clone()
         } else {
             let mut bits = match include_ids {
-                Some(ids) => self.bits_of(ids).0,
-                None => vec![u64::MAX; words(self.n_items())],
+                Some(ids) => self.core.bits_of(ids).0,
+                None => vec![u64::MAX; words(self.core.n_items())],
             };
             for (b, x) in bits
                 .iter_mut()
-                .zip(self.bits_of(exclude_ids.unwrap_or(&[])).0)
+                .zip(self.core.bits_of(exclude_ids.unwrap_or(&[])).0)
             {
                 *b &= !x;
             }
@@ -523,10 +556,10 @@ impl Model {
     #[doc(hidden)] // the binding's pickles
     pub fn parts(&self) -> Parts<'_> {
         Parts {
-            indptr: &self.indptr,
-            pairs: &self.pairs,
-            new_to_old: &self.new_to_old,
-            n_cols: self.n_cols(),
+            indptr: &self.core.indptr,
+            pairs: &self.core.pairs,
+            new_to_old: &self.core.new_to_old,
+            n_cols: self.core.n_cols(),
             ext: self.ids(),
         }
     }

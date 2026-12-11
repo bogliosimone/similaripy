@@ -41,7 +41,7 @@ and meaning: copy it and edit.
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `model.path` | (required) | A `SparseKNN.save_model` directory. A symlink is resolved once at start (set `model.name`, else it is the link's name). |
-| `model.mmap` | `true` | Map the model's files instead of reading them into memory (one copy shared by every process on the machine). |
+| `model.mmap` | `true` | Map the model's files instead of reading them into memory (one copy shared by every process on the machine). The files must not change while the server runs: save a new version to a new directory (`save_model` never replaces one). |
 | `model.name` | the directory's name | Returned in every answer: tells model versions apart (e.g. `itemknn-2026-11-16`). |
 | `server.addr` | `127.0.0.1:8080` | `host:port` to listen on. |
 | `server.threads` | P-cores (macOS), available CPUs (Linux, container CPU limit included) | Server threads, one request at a time each. |

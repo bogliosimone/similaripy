@@ -47,7 +47,7 @@ Item-item cosine on a 3 users x 3 items matrix, then the top items for a user
 who saw item 0:
 
 ```rust
-use similaripy_core::preprocessing::{Sparse, canonical};
+use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{Layout, Model, Request, Worker};
 use similaripy_core::similarity::{Options, similarity};
 use similaripy_core::{BlockSize, CsrView, Error};
@@ -56,16 +56,14 @@ fn main() -> Result<(), Error> {
     // The user-item matrix (URM) as CSR arrays: user 0 saw items 0 and 1, ...
     let (indptr, indices, data) = ([0i64, 2, 5, 7], [0i64, 1, 0, 1, 2, 1, 2], [1.0f32; 7]);
     let (n_users, n_items) = (3, 3);
-    let urm = Sparse::Csr { indptr: &indptr, indices: &indices, data: &data };
+    let urm = Sparse::csr((n_users, n_items), &indptr, &indices, &data);
     // The same arrays read as CSC are URM.T: items x users.
-    let urm_t = Sparse::Csc { indptr: &indptr, indices: &indices, data: &data };
+    let urm_t = Sparse::csc((n_items, n_users), &indptr, &indices, &data);
 
-    // Similarity: S = top-k of URM.T · URM, cosine-normalized. `true`: the
-    // arrays are already sorted with no duplicates (scipy's canonical format).
-    let m1 = canonical(urm_t, (n_items, n_users), true)?;
-    let m2 = canonical(urm, (n_users, n_items), true)?;
+    // Similarity: S = top-k of URM.T · URM, cosine-normalized. Inputs are
+    // copied and made canonical inside (any order, duplicates summed).
     let options = Options { k: 3, ..Options::cosine() };
-    let s = similarity(m1, m2, n_items, options, &|| {}, |_| {})?.csr;
+    let s = similarity(urm_t, urm, options, &|| {}, |_| {})?.csr;
 
     // Serving: build the model once, then answer requests with a worker.
     let s = CsrView::new("S", &s.indptr, &s.indices, &s.data, n_items)?;

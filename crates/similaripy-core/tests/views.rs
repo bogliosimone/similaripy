@@ -127,22 +127,37 @@ fn reason<T: std::fmt::Debug>(r: Result<T, Error>) -> Reason {
     }
 }
 
+fn fields(r: &Record) -> (String, Kind, u64, Modified, usize, usize) {
+    (
+        r.name.clone(),
+        r.kind,
+        r.version,
+        r.modified,
+        r.known,
+        r.allowed,
+    )
+}
+
 fn run(c: &Case) -> Result<(), TestCaseError> {
     let m = model(c);
     let table = ViewTable::new(&m);
     let (known, served) = reference_items(c);
     let mut r: BTreeMap<&str, RefView> = BTreeMap::new();
     let mut last: Option<Modified> = None;
-    let record = |name: &str, v: &RefView| Record {
-        name: name.to_string(),
-        kind: v.kind,
-        version: v.version,
-        modified: v.modified,
-        known: v.list.len(),
-        allowed: match v.kind {
+    // A record's fields (Record is non_exhaustive: compared as a tuple).
+    let record = |name: &str, v: &RefView| {
+        let allowed = match v.kind {
             Kind::Include => v.list.intersection(&served).count(),
             Kind::Exclude => served.difference(&v.list).count(),
-        },
+        };
+        (
+            name.to_string(),
+            v.kind,
+            v.version,
+            v.modified,
+            v.list.len(),
+            allowed,
+        )
     };
     for op in &c.ops {
         match op {
@@ -173,7 +188,7 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                         },
                     );
                 }
-                prop_assert_eq!(&ch.record, &record(name, &r[name]));
+                prop_assert_eq!(fields(&ch.record), record(name, &r[name]));
             }
             Op::Update(i, add, remove) => {
                 let name = NAMES[*i];
@@ -202,7 +217,7 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                     last = Some(ch.record.modified);
                     (v.list, v.version, v.modified) = (list, v.version + 1, ch.record.modified);
                 }
-                prop_assert_eq!(&ch.record, &record(name, &r[name]));
+                prop_assert_eq!(fields(&ch.record), record(name, &r[name]));
             }
             Op::Delete(i) => {
                 let name = NAMES[*i];
@@ -281,8 +296,8 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                 );
             }
         }
-        let want: Vec<Record> = r.iter().map(|(n, v)| record(n, v)).collect();
-        prop_assert_eq!(table.list(), want);
+        let want: Vec<_> = r.iter().map(|(n, v)| record(n, v)).collect();
+        prop_assert_eq!(table.list().iter().map(fields).collect::<Vec<_>>(), want);
     }
     Ok(())
 }

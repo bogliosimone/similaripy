@@ -4,8 +4,7 @@
 
 use super::Selector;
 use crate::Error;
-use crate::csr::check_structure;
-use crate::prep::Csr;
+use crate::prep::{Csr, canonical};
 
 fn bad<T>(msg: String) -> Result<T, Error> {
     Err(Error::InvalidInput(msg))
@@ -79,18 +78,21 @@ impl<'a> Sel<'a> {
                 }
             }
             Some(Selector::Matrix(m)) => {
-                check_structure(name, &m.indptr, &m.indices, n_cols)?;
-                let rows = m.indptr.len() - 1;
-                if rows != n_rows {
-                    return bad(format!("{name} must have {n_rows} rows, got {rows}"));
+                if m.shape() != (n_rows, n_cols) {
+                    return bad(format!(
+                        "{name} must have shape ({n_rows}, {n_cols}), got {:?}",
+                        m.shape()
+                    ));
                 }
+                let m = canonical(m)?;
                 if m.indices.is_empty() {
                     return empty();
                 }
-                let Csr {
-                    indptr, indices, ..
-                } = m; // values dropped
-                Ok(Sel::Matrix(Pattern { indptr, indices }))
+                // values dropped
+                Ok(Sel::Matrix(Pattern {
+                    indptr: m.indptr,
+                    indices: m.indices,
+                }))
             }
         }
     }
@@ -134,7 +136,7 @@ pub(crate) fn keep(filter: &Sel, target: &Sel, n_cols: usize) -> Option<Vec<bool
 /// Drops the entries of columns not kept, in place (column ids and row order
 /// unchanged; the arrays shrink to the new nnz).
 // ponytail: one serial pass over nnz (cold); fuse with the layout's remap if a profile asks
-pub(crate) fn drop_columns(m: &mut Csr<f32>, keep: &[bool]) {
+pub(crate) fn drop_columns(m: &mut Csr, keep: &[bool]) {
     let mut out = 0;
     let mut start = 0;
     for r in 0..m.indptr.len() - 1 {
@@ -157,14 +159,7 @@ pub(crate) fn drop_columns(m: &mut Csr<f32>, keep: &[bool]) {
 mod tests {
     use super::*;
 
-    fn csr(indptr: Vec<i64>, indices: Vec<i32>) -> Csr<f32> {
-        let data = vec![1.0; indices.len()];
-        Csr {
-            indptr,
-            indices,
-            data,
-        }
-    }
+    use crate::prep::Sparse;
 
     fn err<T>(r: Result<T, Error>) -> String {
         match r {
@@ -204,23 +199,32 @@ mod tests {
             err(new("exclude_neighbors", Selector::Ids(&[4])))
                 .contains("exclude_neighbors must be positions in [0, 4)")
         );
-        let empty = || Selector::Matrix(csr(vec![0, 0, 0], vec![]));
+        let ones = [1.0f32; 3];
+        let m = |rows, indptr: &'static [i64], indices: &'static [i32]| {
+            Selector::Matrix(Sparse::csr(
+                (rows, 4),
+                indptr,
+                indices,
+                &ones[..indices.len()],
+            ))
+        };
+        let empty = || m(2, &[0, 0, 0], &[]);
         assert!(matches!(
             new("exclude_neighbors", empty()).unwrap(),
             Sel::None
         ));
         assert!(err(new("include_neighbors", empty())).contains("include_neighbors is empty"));
-        let short = Selector::Matrix(csr(vec![0, 1], vec![0]));
-        assert!(err(new("include_neighbors", short)).contains("must have 2 rows, got 1"));
-        let wide = Selector::Matrix(csr(vec![0, 1, 1], vec![4]));
+        let short = m(1, &[0, 1], &[0]);
+        assert!(
+            err(new("include_neighbors", short))
+                .contains("include_neighbors must have shape (2, 4), got (1, 4)")
+        );
+        let wide = m(2, &[0, 1, 1], &[4]);
         assert!(err(new("exclude_neighbors", wide)).contains("column index out of range"));
-        let ok = new(
-            "include_neighbors",
-            Selector::Matrix(csr(vec![0, 1, 2], vec![3, 0])),
-        )
-        .unwrap();
+        // Copied canonical: an unsorted row comes out sorted.
+        let ok = new("include_neighbors", m(2, &[0, 1, 3], &[3, 2, 0])).unwrap();
         let p = ok.into_pattern().unwrap();
-        assert_eq!((p.indptr, p.indices), (vec![0, 1, 2], vec![3, 0]));
+        assert_eq!((p.indptr, p.indices), (vec![0, 1, 3], vec![3, 0, 2]));
     }
 
     #[test]
@@ -242,6 +246,7 @@ mod tests {
             indptr: vec![0, 3, 3, 5],
             indices: vec![0, 1, 3, 1, 2],
             data: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+            n_cols: 4,
         };
         drop_columns(&mut m, &k);
         assert_eq!(m.indptr, [0, 2, 2, 2]);

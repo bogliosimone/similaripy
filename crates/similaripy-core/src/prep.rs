@@ -233,7 +233,7 @@ pub fn group_interactions(
     n_rows: usize,
     n_cols: usize,
     duplicates: Duplicates,
-) -> Result<Csr<f32>, Error> {
+) -> Result<Csr, Error> {
     let bad = |m: &str| Err(Error::InvalidInput(format!("group_interactions: {m}")));
     let n = rows.len();
     if cols.len() != n || values.is_some_and(|v| v.len() != n) || t.is_some_and(|t| t.len() != n) {
@@ -325,6 +325,7 @@ pub fn group_interactions(
         indptr: Vec::with_capacity(n_rows + 1),
         indices: Vec::with_capacity(nnz),
         data: Vec::with_capacity(nnz),
+        n_cols,
     };
     out.indptr.push(0);
     for (oc, ov) in row_out {
@@ -335,98 +336,292 @@ pub fn group_interactions(
     Ok(out)
 }
 
-/// A caller's sparse matrix, borrowed (scipy's arrays): `indptr` + `indices`,
-/// or COO `rows` + `cols`, of one index type `I` (i32 | i64: scipy never mixes
-/// them), values `V` (f32 | f64).
-pub enum Sparse<'a, I, V> {
-    /// Compressed rows: row `r`'s entries are `indptr[r]..indptr[r + 1]`.
-    Csr {
-        /// Row offsets, length n_rows + 1.
-        indptr: &'a [I],
-        /// The column of each entry.
-        indices: &'a [I],
-        /// The value of each entry.
-        data: &'a [V],
-    },
-    /// Compressed columns: column `c`'s entries are `indptr[c]..indptr[c + 1]`.
-    Csc {
-        /// Column offsets, length n_cols + 1.
-        indptr: &'a [I],
-        /// The row of each entry.
-        indices: &'a [I],
-        /// The value of each entry.
-        data: &'a [V],
-    },
-    /// Coordinates: one (row, col, value) per entry, any order, duplicates allowed.
-    Coo {
-        /// The row of each entry.
-        rows: &'a [I],
-        /// The column of each entry.
-        cols: &'a [I],
-        /// The value of each entry.
-        data: &'a [V],
-    },
+/// A caller's index array: int32 or int64 (scipy's two widths).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum Indices<'a> {
+    /// int32 indices.
+    I32(&'a [i32]),
+    /// int64 indices.
+    I64(&'a [i64]),
 }
 
-/// An owned canonical CSR: rows sorted by column, duplicates summed, no
-/// stored zeros. `indices`/`data` may have spare capacity past `indptr[-1]`.
-pub struct Csr<T> {
+/// A caller's values: float32 or float64 (cast to float32 on the copy).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum Values<'a> {
+    /// float32 values.
+    F32(&'a [f32]),
+    /// float64 values.
+    F64(&'a [f64]),
+}
+
+macro_rules! from_slices {
+    ($t:ident, $v:ident, $x:ty) => {
+        impl<'a> From<&'a [$x]> for $t<'a> {
+            fn from(s: &'a [$x]) -> Self {
+                Self::$v(s)
+            }
+        }
+        impl<'a> From<&'a Vec<$x>> for $t<'a> {
+            fn from(s: &'a Vec<$x>) -> Self {
+                Self::$v(s)
+            }
+        }
+        impl<'a, const N: usize> From<&'a [$x; N]> for $t<'a> {
+            fn from(s: &'a [$x; N]) -> Self {
+                Self::$v(s)
+            }
+        }
+    };
+}
+from_slices!(Indices, I32, i32);
+from_slices!(Indices, I64, i64);
+from_slices!(Values, F32, f32);
+from_slices!(Values, F64, f64);
+
+impl Indices<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::I32(s) => s.len(),
+            Self::I64(s) => s.len(),
+        }
+    }
+}
+
+impl Values<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::F32(s) => s.len(),
+            Self::F64(s) => s.len(),
+        }
+    }
+}
+
+/// Width and length only (a matrix can be gigabytes).
+impl std::fmt::Debug for Indices<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let w = if matches!(self, Self::I32(_)) {
+            "i32"
+        } else {
+            "i64"
+        };
+        write!(f, "{w}[{}]", self.len())
+    }
+}
+
+/// Width and length only (a matrix can be gigabytes).
+impl std::fmt::Debug for Values<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let w = if matches!(self, Self::F32(_)) {
+            "f32"
+        } else {
+            "f64"
+        };
+        write!(f, "{w}[{}]", self.len())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Format {
+    Csr,
+    Csc,
+    Coo,
+}
+
+/// A caller's sparse matrix, borrowed and never trusted: CSR, CSC or COO
+/// arrays of int32 or int64 indices and float32 or float64 values, any order,
+/// duplicates and zeros allowed. Every function that reads one copies it into
+/// canonical form first (`canonical`); a result `Csr` goes back in with
+/// `Csr::as_sparse`.
+///
+/// ```
+/// use similaripy_core::preprocessing::Sparse;
+/// let (indptr, indices, data) = ([0i32, 2, 3], [0i32, 2, 1], [1.0f64, 2.0, 3.0]);
+/// let m = Sparse::csr((2, 3), &indptr, &indices, &data);
+/// assert_eq!(m.shape(), (2, 3));
+/// ```
+#[derive(Clone, Copy)]
+pub struct Sparse<'a> {
+    format: Format,
+    shape: (usize, usize),
+    major: Indices<'a>,
+    minor: Indices<'a>,
+    data: Values<'a>,
+}
+
+impl<'a> Sparse<'a> {
+    /// Compressed rows: row `r`'s entries are `indptr[r]..indptr[r + 1]`,
+    /// `indices` their columns.
+    pub fn csr(
+        shape: (usize, usize),
+        indptr: impl Into<Indices<'a>>,
+        indices: impl Into<Indices<'a>>,
+        data: impl Into<Values<'a>>,
+    ) -> Self {
+        Self::new(
+            Format::Csr,
+            shape,
+            indptr.into(),
+            indices.into(),
+            data.into(),
+        )
+    }
+
+    /// Compressed columns: column `c`'s entries are `indptr[c]..indptr[c + 1]`,
+    /// `indices` their rows.
+    pub fn csc(
+        shape: (usize, usize),
+        indptr: impl Into<Indices<'a>>,
+        indices: impl Into<Indices<'a>>,
+        data: impl Into<Values<'a>>,
+    ) -> Self {
+        Self::new(
+            Format::Csc,
+            shape,
+            indptr.into(),
+            indices.into(),
+            data.into(),
+        )
+    }
+
+    /// Coordinates: one (row, col, value) per entry.
+    pub fn coo(
+        shape: (usize, usize),
+        rows: impl Into<Indices<'a>>,
+        cols: impl Into<Indices<'a>>,
+        data: impl Into<Values<'a>>,
+    ) -> Self {
+        Self::new(Format::Coo, shape, rows.into(), cols.into(), data.into())
+    }
+
+    fn new(
+        format: Format,
+        shape: (usize, usize),
+        major: Indices<'a>,
+        minor: Indices<'a>,
+        data: Values<'a>,
+    ) -> Self {
+        Self {
+            format,
+            shape,
+            major,
+            minor,
+            data,
+        }
+    }
+
+    /// `(n_rows, n_cols)`.
+    pub fn shape(&self) -> (usize, usize) {
+        self.shape
+    }
+}
+
+/// Format, shape and sizes only (a matrix can be gigabytes).
+impl std::fmt::Debug for Sparse<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sparse")
+            .field("format", &self.format)
+            .field("shape", &self.shape)
+            .field("nnz", &self.data.len())
+            .finish()
+    }
+}
+
+/// A canonical CSR, as the core returns it: rows sorted by column, no
+/// duplicate columns, no stored zeros, float32 values. A result only: every
+/// function takes its input as a `Sparse` (`as_sparse`) and checks it again.
+#[non_exhaustive]
+pub struct Csr {
     /// Row offsets, length n_rows + 1, from 0 to nnz.
     pub indptr: Vec<i64>,
     /// The column of each entry, sorted within each row.
     pub indices: Vec<i32>,
     /// The value of each entry.
-    pub data: Vec<T>,
+    pub data: Vec<f32>,
+    /// The number of columns.
+    pub n_cols: usize,
 }
 
-/// Sizes only (a matrix can be gigabytes).
-impl<I, V> std::fmt::Debug for Sparse<'_, I, V> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let lines = |p: &[I]| p.len().saturating_sub(1);
-        match self {
-            Self::Csr { indptr, data, .. } => f
-                .debug_struct("Csr")
-                .field("n_rows", &lines(indptr))
-                .field("nnz", &data.len())
-                .finish(),
-            Self::Csc { indptr, data, .. } => f
-                .debug_struct("Csc")
-                .field("n_cols", &lines(indptr))
-                .field("nnz", &data.len())
-                .finish(),
-            Self::Coo { data, .. } => f.debug_struct("Coo").field("nnz", &data.len()).finish(),
-        }
+impl Csr {
+    /// The number of rows.
+    pub fn n_rows(&self) -> usize {
+        self.indptr.len() - 1
+    }
+
+    /// `(n_rows, n_cols)`.
+    pub fn shape(&self) -> (usize, usize) {
+        (self.n_rows(), self.n_cols)
+    }
+
+    /// This matrix as an input, borrowed (no copy).
+    pub fn as_sparse(&self) -> Sparse<'_> {
+        Sparse::csr(self.shape(), &self.indptr, &self.indices, &self.data)
     }
 }
 
 /// Sizes only (a matrix can be gigabytes).
-impl<T> std::fmt::Debug for Csr<T> {
+impl std::fmt::Debug for Csr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Csr")
-            .field("n_rows", &self.indptr.len().saturating_sub(1))
+            .field("shape", &self.shape())
             .field("nnz", &self.indptr.last().copied().unwrap_or(0))
             .finish()
     }
 }
 
-/// The one door in: a caller's `n_rows x n_cols` matrix copied once into an
-/// owned canonical CSR of f32 values. The cast comes before duplicates are
-/// summed (a float64 value past float32's range becomes inf, a tiny one 0 and
-/// is dropped). `canonical`: the caller's hint that the input is sorted with
-/// no duplicates (scipy's `has_canonical_format`); zeros are dropped either way.
+/// The one door in: a caller's matrix copied once into an owned canonical
+/// CSR of f32 values. The cast comes before duplicates are summed (a float64
+/// value past float32's range becomes inf, a tiny one 0 and is dropped).
 ///
 /// CSR: a cast copy. CSC and COO: one serial, stable counting sort by row (as
 /// scipy's `tocsr`): CSC rows come out sorted with duplicates in stored order,
-/// COO rows keep their stored order. Then `canonicalize_rows` (on the current
-/// rayon pool) unless the hint is true and no value is 0. Peak: the output +
-/// O(rows + cols). The bindings call it with the GIL released: under
+/// COO rows keep their stored order. Then the copy is checked (rows strictly
+/// increasing, no zeros: one parallel pass) and made canonical
+/// (`canonicalize_rows`, on the current rayon pool) when it is not. Peak: the
+/// output + O(rows + cols). The bindings call it with the GIL released: under
 /// free-threading, a concurrent write to the input arrays races the copy.
-pub fn canonical<I, V>(
-    m: Sparse<'_, I, V>,
-    (n_rows, n_cols): (usize, usize),
-    canonical: bool,
-) -> Result<Csr<f32>, Error>
+///
+/// Errors: lengths or offsets that don't match the shape, an index out of
+/// range, more than 2^31 columns.
+pub fn canonical(m: Sparse) -> Result<Csr, Error> {
+    match m.major {
+        Indices::I32(p) => with_minor(&m, p),
+        Indices::I64(p) => with_minor(&m, p),
+    }
+}
+
+fn with_minor<P: Copy + Into<i64>>(m: &Sparse, major: &[P]) -> Result<Csr, Error> {
+    match m.minor {
+        Indices::I32(i) => with_data(m, major, i),
+        Indices::I64(i) => with_data(m, major, i),
+    }
+}
+
+fn with_data<P, I>(m: &Sparse, major: &[P], minor: &[I]) -> Result<Csr, Error>
 where
+    P: Copy + Into<i64>,
+    I: Copy + Into<i64>,
+{
+    match m.data {
+        Values::F32(d) => copy(m.format, m.shape, major, minor, d),
+        Values::F64(d) => copy(m.format, m.shape, major, minor, d),
+    }
+}
+
+fn in_range<I: Copy + Into<i64>>(ids: &[I], n: usize) -> bool {
+    ids.iter().all(|&x| (0..n as i64).contains(&x.into()))
+}
+
+fn copy<P, I, V>(
+    format: Format,
+    (n_rows, n_cols): (usize, usize),
+    major: &[P],
+    minor: &[I],
+    data: &[V],
+) -> Result<Csr, Error>
+where
+    P: Copy + Into<i64>,
     I: Copy + Into<i64>,
     V: Copy + Into<f64>,
 {
@@ -434,60 +629,47 @@ where
     if n_cols > i32::MAX as usize + 1 {
         return Err(bad("more than 2^31 columns (column ids are int32)"));
     }
-    let in_range = |ids: &[I], n: usize| ids.iter().all(|&x| (0..n as i64).contains(&x.into()));
     let cast = |v: &V| (*v).into() as f32;
-    let (mut indptr, mut indices, mut data) = match m {
-        Sparse::Csr { indices, data, .. } | Sparse::Csc { indices, data, .. }
-            if data.len() != indices.len() =>
-        {
+    let (mut indptr, mut indices, mut data) = match format {
+        Format::Csr | Format::Csc if data.len() != minor.len() => {
             return Err(bad("len(data) != len(indices)"));
         }
-        Sparse::Coo { rows, cols, data }
-            if rows.len() != cols.len() || data.len() != rows.len() =>
-        {
+        Format::Coo if major.len() != minor.len() || data.len() != major.len() => {
             return Err(bad("rows, cols and data must have the same length"));
         }
-        Sparse::Csr {
-            indptr,
-            indices,
-            data,
-        } => {
-            let indptr = offsets(indptr, n_rows, indices.len())?;
-            if !in_range(indices, n_cols) {
+        Format::Csr => {
+            let indptr = offsets(major, n_rows, minor.len())?;
+            if !in_range(minor, n_cols) {
                 return Err(bad("column index out of range"));
             }
-            let indices = indices.iter().map(|&c| c.into() as i32).collect();
+            let indices = minor.iter().map(|&c| c.into() as i32).collect();
             (indptr, indices, data.iter().map(cast).collect())
         }
-        Sparse::Csc {
-            indptr,
-            indices,
-            data,
-        } => {
-            let colptr = offsets(indptr, n_cols, indices.len())?;
-            if !in_range(indices, n_rows) {
+        Format::Csc => {
+            let colptr = offsets(major, n_cols, minor.len())?;
+            if !in_range(minor, n_rows) {
                 return Err(bad("row index out of range"));
             }
             let cols = colptr
                 .windows(2)
                 .enumerate()
                 .flat_map(|(j, w)| std::iter::repeat_n(j as i32, (w[1] - w[0]) as usize));
-            scatter(indices, cols, data, n_rows, cast)
+            scatter(minor, cols, data, n_rows, cast)
         }
-        Sparse::Coo { rows, cols, data } => {
-            if !in_range(rows, n_rows) || !in_range(cols, n_cols) {
+        Format::Coo => {
+            if !in_range(major, n_rows) || !in_range(minor, n_cols) {
                 return Err(bad("row or column index out of range"));
             }
             scatter(
-                rows,
-                cols.iter().map(|&c| c.into() as i32),
+                major,
+                minor.iter().map(|&c| c.into() as i32),
                 data,
                 n_rows,
                 cast,
             )
         }
     };
-    if !canonical || data.contains(&0.0) {
+    if !is_canonical(&indptr, &indices, &data) {
         indptr = canonicalize_rows(&indptr, &mut indices, &mut data, LEAF_NNZ);
         let nnz = indptr[n_rows] as usize;
         indices.truncate(nnz);
@@ -497,7 +679,18 @@ where
         indptr,
         indices,
         data,
+        n_cols,
     })
+}
+
+/// Rows strictly increasing by column and no stored zero: the canonical
+/// form, checked on the copy (a caller's flag is never trusted).
+fn is_canonical(indptr: &[i64], indices: &[i32], data: &[f32]) -> bool {
+    !data.contains(&0.0)
+        && indptr.par_windows(2).all(|w| {
+            let row = &indices[w[0] as usize..w[1] as usize];
+            row.windows(2).all(|p| p[0] < p[1])
+        })
 }
 
 /// A caller's `n_major + 1` offsets widened to i64 and checked (`check_indptr`).
@@ -703,8 +896,8 @@ mod tests {
         (indptr, minor, order.iter().map(|&i| entries[i].2).collect())
     }
 
-    /// Every format and index type of `entries`, canonical with `hint`.
-    fn every_form(entries: &[(i64, i64, f64)], shape: (usize, usize), hint: bool) -> Vec<Csr<f32>> {
+    /// Every format and index type of `entries`, made canonical.
+    fn every_form(entries: &[(i64, i64, f64)], shape: (usize, usize)) -> Vec<Csr> {
         let (rp, rc, rv) = compressed(entries, shape.0, false);
         let (cp, cr, cv) = compressed(entries, shape.1, true);
         let (rows, cols, vals): (Vec<i64>, Vec<i64>, Vec<f64>) = (
@@ -723,66 +916,12 @@ mod tests {
         );
         let vals32: Vec<f32> = vals.iter().map(|&v| v as f32).collect();
         vec![
-            canonical(
-                Sparse::Csr {
-                    indptr: &rp,
-                    indices: &rc,
-                    data: &rv,
-                },
-                shape,
-                hint,
-            )
-            .unwrap(),
-            canonical(
-                Sparse::Csc {
-                    indptr: &cp,
-                    indices: &cr,
-                    data: &cv,
-                },
-                shape,
-                hint,
-            )
-            .unwrap(),
-            canonical(
-                Sparse::Coo {
-                    rows: &rows,
-                    cols: &cols,
-                    data: &vals,
-                },
-                shape,
-                hint,
-            )
-            .unwrap(),
-            canonical(
-                Sparse::Csr {
-                    indptr: &rp32,
-                    indices: &rc32,
-                    data: &rv,
-                },
-                shape,
-                hint,
-            )
-            .unwrap(),
-            canonical(
-                Sparse::Csc {
-                    indptr: &cp32,
-                    indices: &cr32,
-                    data: &cv,
-                },
-                shape,
-                hint,
-            )
-            .unwrap(),
-            canonical(
-                Sparse::Coo {
-                    rows: &rows32,
-                    cols: &cols32,
-                    data: &vals32,
-                },
-                shape,
-                hint,
-            )
-            .unwrap(),
+            canonical(Sparse::csr(shape, &rp, &rc, &rv)).unwrap(),
+            canonical(Sparse::csc(shape, &cp, &cr, &cv)).unwrap(),
+            canonical(Sparse::coo(shape, &rows, &cols, &vals)).unwrap(),
+            canonical(Sparse::csr(shape, &rp32, &rc32, &rv)).unwrap(),
+            canonical(Sparse::csc(shape, &cp32, &cr32, &cv)).unwrap(),
+            canonical(Sparse::coo(shape, &rows32, &cols32, &vals32)).unwrap(),
         ]
     }
 
@@ -811,7 +950,7 @@ mod tests {
                 }
                 want.0.push(want.1.len() as i64);
             }
-            for out in every_form(&entries, shape, false) {
+            for out in every_form(&entries, shape) {
                 prop_assert_eq!(&out.indptr, &want.0);
                 prop_assert_eq!(&out.indices, &want.1);
                 prop_assert!(out.data.iter().zip(&want.2).all(|(&a, &b)| a as f64 == b));
@@ -825,19 +964,10 @@ mod tests {
         // order (as scipy's tocsr): column 0 -1e8 + 1e8 + 1 = 1, column 1 1e8 + 1 - 1e8 = 0 (dropped).
         let (indptr, indices) = ([0i64, 3, 6], [2i64, 2, 2, 2, 2, 2]);
         let data = [-1e8, 1e8, 1.0, 1e8, 1.0, -1e8];
-        let out: Csr<f32> = canonical(
-            Sparse::Csc {
-                indptr: &indptr,
-                indices: &indices,
-                data: &data,
-            },
-            (3, 2),
-            false,
-        )
-        .unwrap();
+        let out = canonical(Sparse::csc((3, 2), &indptr, &indices, &data)).unwrap();
         assert_eq!(
-            (out.indptr, out.indices, out.data),
-            (vec![0, 0, 0, 1], vec![0], vec![1.0])
+            (out.indptr, out.indices, out.data, out.n_cols),
+            (vec![0, 0, 0, 1], vec![0], vec![1.0], 2)
         );
     }
 
@@ -847,190 +977,62 @@ mod tests {
         // 0.1 + 0.2 summed in f32 after the cast
         let (rows, cols) = ([0i64, 0, 1, 1], [0i64, 1, 0, 0]);
         let data = [1e300, 1e-50, 0.1, 0.2];
-        let coo = || Sparse::Coo {
-            rows: &rows,
-            cols: &cols,
-            data: &data,
-        };
-        let out: Csr<f32> = canonical(coo(), (2, 2), false).unwrap();
+        let out = canonical(Sparse::coo((2, 2), &rows, &cols, &data)).unwrap();
         assert_eq!((out.indptr, out.indices), (vec![0, 1, 2], vec![0, 0]));
         assert_eq!(out.data, [f32::INFINITY, 0.1f32 + 0.2f32]);
     }
 
     #[test]
-    fn canonical_hint_skips_the_pass() {
-        // A wrong hint isn't checked (scipy's flag is trusted, as before): rows stay as given.
-        // Zeros are dropped whatever the hint.
-        let (indptr, indices, data) = ([0i32, 2], [1i32, 0], [1.0f32, 2.0]);
-        let csr = || Sparse::Csr {
-            indptr: &indptr,
-            indices: &indices,
-            data: &data,
+    fn canonical_checks_every_copy() {
+        // No caller hint: unsorted rows, duplicates and zeros are found on the copy.
+        let csr = |indices: &[i32], data: &[f32]| {
+            let out = canonical(Sparse::csr((1, 3), &[0i32, 2], indices, data)).unwrap();
+            (out.indices, out.data)
         };
-        assert_eq!(canonical(csr(), (1, 2), true).unwrap().indices, [1, 0]);
-        assert_eq!(canonical(csr(), (1, 2), false).unwrap().indices, [0, 1]);
-        let zero = [1.0f32, 0.0];
-        let out: Csr<f32> = canonical(
-            Sparse::Csr {
-                indptr: &indptr,
-                indices: &indices,
-                data: &zero,
-            },
-            (1, 2),
-            true,
-        )
-        .unwrap();
-        assert_eq!((out.indptr, out.indices), (vec![0, 1], vec![1]));
+        assert_eq!(csr(&[1, 0], &[1.0, 2.0]), (vec![0, 1], vec![2.0, 1.0]));
+        assert_eq!(csr(&[1, 1], &[1.0, 2.0]), (vec![1], vec![3.0]));
+        assert_eq!(csr(&[0, 1], &[1.0, 0.0]), (vec![0], vec![1.0]));
+        assert_eq!(csr(&[0, 2], &[1.0, 2.0]), (vec![0, 2], vec![1.0, 2.0]));
+        // A result goes back in as is.
+        let out = canonical(Sparse::csr((1, 3), &[0i64, 2], &[2i64, 0], &[1.0f64, 2.0])).unwrap();
+        let again = canonical(out.as_sparse()).unwrap();
+        assert_eq!(again.shape(), (1, 3));
+        assert_eq!((again.indices, again.data), (vec![0, 2], vec![2.0, 1.0]));
     }
 
     #[test]
     fn canonical_empty() {
+        let none = [0i64; 0];
         for shape in [(0, 0), (0, 3), (3, 0), (4, 4)] {
             let ptr = vec![0i64; shape.0 + 1];
-            let out: Csr<f32> = canonical(
-                Sparse::Csr {
-                    indptr: &ptr,
-                    indices: &[],
-                    data: &[0f32; 0],
-                },
-                shape,
-                false,
-            )
-            .unwrap();
-            assert_eq!(out.indptr, ptr);
+            let out = canonical(Sparse::csr(shape, &ptr, &none, &[0f32; 0])).unwrap();
+            assert_eq!((&out.indptr, out.shape()), (&ptr, shape));
             let ptr = vec![0i64; shape.1 + 1];
-            let out: Csr<f32> = canonical(
-                Sparse::Csc {
-                    indptr: &ptr,
-                    indices: &[],
-                    data: &[0f32; 0],
-                },
-                shape,
-                false,
-            )
-            .unwrap();
+            let out = canonical(Sparse::csc(shape, &ptr, &none, &[0f32; 0])).unwrap();
             assert_eq!((out.indptr.len(), out.indices.len()), (shape.0 + 1, 0));
-            let out: Csr<f32> = canonical(
-                Sparse::Coo {
-                    rows: &[0i32; 0],
-                    cols: &[],
-                    data: &[0f32; 0],
-                },
-                shape,
-                false,
-            )
-            .unwrap();
+            let out = canonical(Sparse::coo(shape, &none, &none, &[0f32; 0])).unwrap();
             assert_eq!((out.indptr.len(), out.data.len()), (shape.0 + 1, 0));
         }
     }
 
     #[test]
     fn canonical_rejects_bad_inputs() {
-        let c = |m: Sparse<'_, i64, f32>, shape| canonical(m, shape, false).is_err();
         let d = [1.0f32, 2.0];
-        assert!(c(
-            Sparse::Csr {
-                indptr: &[0, 2],
-                indices: &[0, 2],
-                data: &d
-            },
-            (1, 2)
-        )); // col 2 >= 2
-        assert!(c(
-            Sparse::Csr {
-                indptr: &[0, 2],
-                indices: &[0, -1],
-                data: &d
-            },
-            (1, 2)
-        ));
-        assert!(c(
-            Sparse::Csr {
-                indptr: &[0, 2],
-                indices: &[0, 1],
-                data: &d[..1]
-            },
-            (1, 2)
-        ));
-        assert!(c(
-            Sparse::Csr {
-                indptr: &[0, 1],
-                indices: &[0, 1],
-                data: &d
-            },
-            (1, 2)
-        )); // indptr[-1] != nnz
-        assert!(c(
-            Sparse::Csr {
-                indptr: &[0, 2],
-                indices: &[0, 1],
-                data: &d
-            },
-            (2, 2)
-        )); // len(indptr)
-        assert!(c(
-            Sparse::Csr {
-                indptr: &[1, 2],
-                indices: &[0, 1],
-                data: &d
-            },
-            (1, 2)
-        ));
-        assert!(c(
-            Sparse::Csc {
-                indptr: &[0, 2, 1],
-                indices: &[0, 0],
-                data: &d
-            },
-            (1, 2)
-        )); // not monotone
-        assert!(c(
-            Sparse::Csc {
-                indptr: &[0, 1, 2],
-                indices: &[0, 1],
-                data: &d
-            },
-            (1, 2)
-        )); // row 1 >= 1
-        assert!(c(
-            Sparse::Coo {
-                rows: &[0, 1],
-                cols: &[0, 0],
-                data: &d
-            },
-            (1, 2)
-        ));
-        assert!(c(
-            Sparse::Coo {
-                rows: &[0, 0],
-                cols: &[0, 5],
-                data: &d
-            },
-            (1, 2)
-        ));
-        assert!(c(
-            Sparse::Coo {
-                rows: &[0],
-                cols: &[0, 0],
-                data: &d
-            },
-            (1, 2)
-        ));
-        assert!(c(
-            Sparse::Coo {
-                rows: &[],
-                cols: &[],
-                data: &[]
-            },
-            (1, (1 << 31) + 1)
-        )); // > 2^31 columns
-        assert!(!c(
-            Sparse::Coo {
-                rows: &[],
-                cols: &[],
-                data: &[]
-            },
-            (1, 1 << 31)
-        ));
+        let csr = |shape, p: &[i64], i: &[i64], d: &[f32]| canonical(Sparse::csr(shape, p, i, d));
+        let csc = |shape, p: &[i64], i: &[i64], d: &[f32]| canonical(Sparse::csc(shape, p, i, d));
+        let coo = |shape, r: &[i64], c: &[i64], d: &[f32]| canonical(Sparse::coo(shape, r, c, d));
+        assert!(csr((1, 2), &[0, 2], &[0, 2], &d).is_err()); // col 2 >= 2
+        assert!(csr((1, 2), &[0, 2], &[0, -1], &d).is_err());
+        assert!(csr((1, 2), &[0, 2], &[0, 1], &d[..1]).is_err());
+        assert!(csr((1, 2), &[0, 1], &[0, 1], &d).is_err()); // indptr[-1] != nnz
+        assert!(csr((2, 2), &[0, 2], &[0, 1], &d).is_err()); // len(indptr)
+        assert!(csr((1, 2), &[1, 2], &[0, 1], &d).is_err());
+        assert!(csc((1, 2), &[0, 2, 1], &[0, 0], &d).is_err()); // not monotone
+        assert!(csc((1, 2), &[0, 1, 2], &[0, 1], &d).is_err()); // row 1 >= 1
+        assert!(coo((1, 2), &[0, 1], &[0, 0], &d).is_err());
+        assert!(coo((1, 2), &[0, 0], &[0, 5], &d).is_err());
+        assert!(coo((1, 2), &[0], &[0, 0], &d).is_err());
+        assert!(coo((1, (1 << 31) + 1), &[], &[], &[]).is_err()); // > 2^31 columns
+        assert!(coo((1, 1 << 31), &[], &[], &[]).is_ok());
     }
 }

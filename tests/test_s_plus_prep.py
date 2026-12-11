@@ -775,15 +775,14 @@ def test_canonical_csr_every_form(form, index_dtype, data_dtype):
         assert all(a.tobytes() == b.tobytes() for a, b in zip(_arrays(m), before))
 
 
-def test_canonical_csr_passes_scipy_hint():
-    # scipy's has_canonical_format reaches the core: a (wrongly) flagged CSR is copied as is,
-    # unflagged it is sorted
+def test_canonical_csr_ignores_scipy_hint():
+    # scipy's has_canonical_format is never trusted: a (wrongly) flagged CSR is sorted too
     from similaripy._s_plus import _canonical_csr
 
     m = sp.csr_array((np.array([1.0, 2.0]), np.array([1, 0]), np.array([0, 2])), shape=(1, 2))
     assert _canonical_csr(m, 0).indices.tolist() == [0, 1]
     m.has_canonical_format = True
-    assert _canonical_csr(m, 0).indices.tolist() == [1, 0]
+    assert _canonical_csr(m, 0).indices.tolist() == [0, 1]
 
 
 def test_canonical_csr_csc_sums_in_stored_order():
@@ -849,7 +848,7 @@ def test_core_canonical_rejects_bad_inputs():
     from similaripy._s_plus import Sparse
 
     def run(**kw):
-        m = Sparse("csr", (1, 2), np.array([0, 2]), np.array([0, 1]), np.ones(2, np.float32), False)
+        m = Sparse("csr", (1, 2), np.array([0, 2], np.int64), np.array([0, 1], np.int64), np.ones(2, np.float32))
         return _core.canonical(m=m._replace(**kw), num_threads=0)
 
     assert run()[1].tolist() == [0, 1]
@@ -863,5 +862,6 @@ def test_core_canonical_rejects_bad_inputs():
         run(format="coo", major=np.array([0]))
     with pytest.raises(ValueError, match="format"):
         run(format="bsr")
+    assert run(minor=np.array([0, 1], np.int32))[1].tolist() == [0, 1]  # index widths mixed
     with pytest.raises(TypeError):
-        run(minor=np.array([0, 1], np.int32))  # index types mixed
+        run(minor=np.array([0, 1], np.uint8))  # not int32 / int64

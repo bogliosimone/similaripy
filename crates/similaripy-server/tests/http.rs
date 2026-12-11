@@ -62,7 +62,7 @@ fn model() -> Model {
     model_times(1.0)
 }
 
-/// `model()` with every similarity times `f` (same items, same n_active).
+/// `model()` with every similarity times `f` (same ids, same n_recommendable).
 fn model_times(f: f32) -> Model {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let (mut indptr, mut indices, mut data) = (vec![0i64], vec![], vec![]);
@@ -186,7 +186,9 @@ impl Reply {
 /// Python's call: `SparseKNN.recommend` → `serving::recommend` with the block
 /// resolved for every core busy (`ServeModel`).
 fn python(m: &Model, req: &Request) -> (Vec<i64>, Vec<u32>) {
-    let block = BlockSize::Auto.resolve(m.n_active(), usize::MAX).unwrap();
+    let block = BlockSize::Auto
+        .resolve(m.n_recommendable(), usize::MAX)
+        .unwrap();
     let (mut ids, mut scores) = (vec![], vec![]);
     recommend(m, block, req, &mut ids, &mut scores).unwrap();
     (ids, scores.iter().map(|s| s.to_bits()).collect())
@@ -494,9 +496,16 @@ fn metrics_count_served_requests_per_thread() {
         post(addr, r#"{"history": [1000, 1007, 99]}"#).await;
         post(addr, &serde_json::json!({ "history": long }).to_string()).await;
         let m = get_text(addr, "/metrics").await;
-        // The gauge's name (its value: the model's n_active).
-        assert!(
-            m.contains("\nsimilaripy_server_recommendable_items "),
+        // The model's gauges: its catalog and the ids an answer can hold.
+        let model = model();
+        assert_eq!(
+            metric(&m, "similaripy_server_ids"),
+            Some(model.n_ids() as f64),
+            "{m}"
+        );
+        assert_eq!(
+            metric(&m, "similaripy_server_recommendable"),
+            Some(model.n_recommendable() as f64),
             "{m}"
         );
         for line in [
@@ -3155,7 +3164,9 @@ async fn post_score(addr: SocketAddr, body: &str) -> (StatusCode, axum::http::He
 
 /// Python's `SparseKNN.score` (on the view's model): score bits.
 fn python_score(m: &Model, req: &similaripy_core::serving::ScoreRequest) -> Vec<u32> {
-    let block = BlockSize::Auto.resolve(m.n_active(), usize::MAX).unwrap();
+    let block = BlockSize::Auto
+        .resolve(m.n_recommendable(), usize::MAX)
+        .unwrap();
     bits(&score(m, block, req).unwrap())
 }
 

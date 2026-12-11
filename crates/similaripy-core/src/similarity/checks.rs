@@ -82,8 +82,8 @@ pub(crate) fn finite(name: &str, data: &[f32]) -> Result<(), Error> {
 /// denominator rule, custom popularity > 0 where used. Binary input is
 /// never signed.
 pub(crate) fn rules(
-    m1: &Csr<f32>,
-    m2: &Csr<f32>,
+    m1: &Csr,
+    m2: &Csr,
     n_cols: usize,
     p: &Params,
     binary: bool,
@@ -157,11 +157,12 @@ fn one_value(a: &[f32], b: &[f32]) -> bool {
 mod tests {
     use super::*;
 
-    fn csr(rows: &[&[(i32, f32)]]) -> Csr<f32> {
+    fn csr(rows: &[&[(i32, f32)]]) -> Csr {
         let mut m = Csr {
             indptr: vec![0],
             indices: vec![],
             data: vec![],
+            n_cols: 0, // unused by the checks
         };
         for r in rows {
             for &(c, v) in *r {
@@ -265,7 +266,7 @@ mod tests {
         let bayes = p(|p| p.bayesian_shrink = 1.0);
         let tv_low = p(|p| (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.2, 0.2)); // c = 0.6 > 0: signed only
         let tv_zero = p(|p| (p.tversky_weight, p.tversky_alpha, p.tversky_beta) = (1.0, 0.0, 2.0)); // c = -1, 4 tversky_alpha tversky_beta = 0
-        let r = |m: &Csr<f32>, p: &Params, binary| {
+        let r = |m: &Csr, p: &Params, binary| {
             rules(m, m, 2, p, binary, Popularity::None, Popularity::None)
         };
         assert!(err(r(&neg, &bayes, false)).contains("not supported on signed input"));

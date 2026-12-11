@@ -125,7 +125,7 @@ pub struct PyModel {
 
 impl PyModel {
     fn wrap(model: Model, block_size: BlockSize) -> Result<Self, similaripy_core::Error> {
-        let block = block_size.resolve(model.n_active(), usize::MAX)?;
+        let block = block_size.resolve(model.n_recommendable(), usize::MAX)?;
         Ok(Self {
             views: ViewTable::new(&model),
             model,
@@ -231,7 +231,7 @@ impl PyModel {
             .map_err(to_py)
     }
 
-    /// See `Model::load`; `block_size` as `new`'s.
+    /// See `Model::load` / `Model::load_mapped`; `block_size` as `new`'s.
     #[staticmethod]
     fn load(
         py: Python<'_>,
@@ -240,20 +240,27 @@ impl PyModel {
         block_size: &Bound<'_, PyAny>,
     ) -> PyResult<Self> {
         let block = self::block_size(block_size)?;
-        py.detach(|| with_pool(0, || Model::load(&path, mmap)).and_then(|m| Self::wrap(m, block)))
+        let load = || match mmap {
+            // SAFETY: `load_model(mmap=True)`'s documented contract: the
+            // files must not change while the model is alive.
+            true => unsafe { Model::load_mapped(&path) },
+            false => Model::load(&path),
+        };
+        py.detach(|| with_pool(0, load).and_then(|m| Self::wrap(m, block)))
             .map_err(to_py)
     }
 
+    /// The model's ids (`Model::n_ids`).
     #[getter]
     fn n_cols(&self) -> usize {
-        self.model.n_cols()
+        self.model.n_ids()
     }
 
     /// Items with similarities: those that can be recommended (the
     /// benchmark harness and the repr report it).
     #[getter]
     fn n_active(&self) -> usize {
-        self.model.n_active()
+        self.model.n_recommendable()
     }
 
     /// Entries of S kept in the model.

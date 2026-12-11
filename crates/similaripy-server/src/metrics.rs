@@ -159,8 +159,10 @@ pub struct Info<'a> {
     pub model: &'a str,
     pub threads: usize,
     pub block: usize,
-    pub items: usize,
-    pub recommendable_items: usize,
+    /// The model's ids (`Model::n_ids`).
+    pub ids: usize,
+    /// The ids a request can return (`Model::n_recommendable`).
+    pub recommendable: usize,
     /// Per view; names need no escaping (`serving::valid_name`).
     pub views: Vec<ViewLine>,
     /// View checks that added, rebuilt or removed a view and the last one
@@ -199,11 +201,11 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
             "Column block size of every worker, 0 = one block.",
             info.block,
         ),
-        ("items", "Items in the model.", info.items),
+        ("ids", "Ids in the model (its catalog).", info.ids),
         (
-            "recommendable_items",
-            "Items with a column (can be recommended).",
-            info.recommendable_items,
+            "recommendable",
+            "Ids a request can return (with a column of S).",
+            info.recommendable,
         ),
         (
             "open_connections",

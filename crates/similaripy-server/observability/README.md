@@ -114,7 +114,7 @@ cost and saturation, balance, views.
 
 | Panel | Query (simplified) |
 |---|---|
-| Instances | per instance: `similaripy_server_info` (version, model: a rolling update shows both), uptime (`time() - process_start_time_seconds`: a restart or deploy resets it), threads, block size, items, recommendable items, `max_connections` |
+| Instances | per instance: `similaripy_server_info` (version, model: a rolling update shows both), uptime (`time() - process_start_time_seconds`: a restart or deploy resets it), threads, block size, ids, recommendable, `max_connections` |
 | Requests/s per endpoint and transport | `rate(request_seconds_count)` by endpoint, transport |
 | Errors/s by code | `errors_total` by code; server errors (`internal`, `store_error`) on their own red line |
 | Request / compute latency | `histogram_quantile(0.5 / 0.99, ...)` by endpoint, transport; red line = 10 ms budget |

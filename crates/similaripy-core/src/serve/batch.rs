@@ -139,7 +139,7 @@ pub fn recommend_batch(
 ) -> Result<Batch, Error> {
     let (users, masked) = prepare(model, b)?;
     let model = masked.as_ref().unwrap_or(model);
-    let block = block_size.resolve(model.n_active, rayon::current_num_threads())?;
+    let block = block_size.resolve(model.core.n_active, rayon::current_num_threads())?;
     let rows: Vec<Vec<(u32, f32)>> = (0..users)
         .into_par_iter()
         // Small tasks: request cost varies 100x across users.
@@ -220,7 +220,7 @@ pub fn score_batch(
     let users = users(histories, weights)?;
     items.check("items", users)?;
     check_views(model, views)?;
-    let block = block_size.resolve(model.n_active, rayon::current_num_threads())?;
+    let block = block_size.resolve(model.core.n_active, rayon::current_num_threads())?;
     // user u's request
     let request = |u: usize| {
         let r = histories.span(u);

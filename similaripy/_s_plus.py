@@ -59,15 +59,14 @@ def _csr_output(data, indices, indptr, shape) -> sp.csr_array:
 class Sparse(NamedTuple):
     """A caller's matrix as scipy stores it, for `_core.canonical` /
     `_core.similarity` (read by attribute): `major` = indptr (COO: rows),
-    `minor` = indices (COO: cols), both int32 or both int64; float32 or
-    float64 data; `canonical` = scipy's `has_canonical_format` (a hint)."""
+    `minor` = indices (COO: cols), int32 or int64; float32 or float64 data.
+    Never trusted: the core checks the arrays and makes its copy canonical."""
 
     format: str
     shape: tuple[int, int]
     major: np.ndarray
     minor: np.ndarray
     data: np.ndarray
-    canonical: bool
 
 
 class Csr(NamedTuple):
@@ -144,8 +143,8 @@ def _check_args(
     _check_popularity("popularity_neighbor", popularity_neighbor, matrix2.shape[1])
 
     # Column selectors: a list/array is one set of column ids for every row, a
-    # sparse matrix one row of columns per output row (the core's `Csr` has no
-    # width: the shape is checked here).
+    # sparse matrix one row of columns per output row (the core checks the
+    # shape too; here first, with Python's message).
     expected_shape = (matrix1.shape[0], matrix2.shape[1])
     for name, cols in (("exclude_neighbors", exclude_neighbors), ("include_neighbors", include_neighbors)):
         if cols is None:
@@ -263,7 +262,6 @@ def _sparse(matrix: SparseInput) -> Sparse:
         np.ascontiguousarray(major),  # COO coords may be strided views
         np.ascontiguousarray(minor),
         np.ascontiguousarray(data),
-        bool(matrix.has_canonical_format),
     )
 
 
@@ -282,8 +280,8 @@ def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
     (`_core.canonical`) reads CSR / CSC / COO arrays as they are and copies them
     once: values cast before duplicates are summed (zeros are dropped after the
     cast, so a float64 value below float32's range goes too), CSC and COO through one counting sort by row (no scipy `tocsr`
-    temp). Canonical input (scipy's `has_canonical_format`, e.g. our own output
-    fed back) only drops zeros.
+    temp). The copy is checked (rows sorted, no duplicates, no zeros) and made
+    canonical only when it is not: scipy's `has_canonical_format` is never trusted.
     """
     indptr, indices, data = _core.canonical(m=_sparse(matrix), num_threads=num_threads)
     return Csr(data, indices, indptr, matrix.shape[1])

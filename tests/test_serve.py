@@ -504,8 +504,8 @@ def test_repr():
     rec = SparseKNN(S, ids=[10, 11, 12], candidate_ids=[10, 12], block_size=None)
     rec.set_view("v", [10], kind="include")
     # column 1 dropped by candidate_ids: S keeps the entries 2, 3, 4
-    assert repr(rec) == "SparseKNN(items=3, recommendable=2, nnz=3, views=1, block_size=None)"
-    assert repr(SparseKNN(S, block_size=64)) == "SparseKNN(items=3, recommendable=3, nnz=4, views=0, block_size=64)"
+    assert repr(rec) == "SparseKNN(ids=3, recommendable=2, nnz=3, views=1, block_size=None)"
+    assert repr(SparseKNN(S, block_size=64)) == "SparseKNN(ids=3, recommendable=3, nnz=4, views=0, block_size=64)"
     S[0, 2] = S[2, 2] = 0  # column 2 empty: nobody's neighbour, never recommended
     assert "recommendable=2," in repr(SparseKNN(S))
     assert repr(SparseKNN(S)).endswith("block_size='auto')")

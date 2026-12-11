@@ -25,15 +25,15 @@ pub use block::auto_block_size;
 pub use block::perf_cores;
 pub use csr::CsrView;
 
-/// Matrices in: a caller's CSR / CSC / COO arrays copied once into a
-/// canonical float32 CSR; interaction logs grouped into one; event decay
+/// Matrices in: a caller's CSR / CSC / COO arrays (`Sparse`, never trusted)
+/// copied once into a canonical float32 CSR (`Csr`, a result); interaction logs grouped into one; event decay
 /// weights.
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Sparse, canonical};
 /// // A 2 x 3 COO with the pair (0, 1) twice: summed, rows sorted by column.
 /// let (rows, cols, data) = ([0i32, 0, 1, 0], [2i32, 1, 0, 1], [1.0f64, 2.0, 3.0, 4.0]);
-/// let m = canonical(Sparse::Coo { rows: &rows, cols: &cols, data: &data }, (2, 3), false)?;
+/// let m = canonical(Sparse::coo((2, 3), &rows, &cols, &data))?;
 /// assert_eq!(m.indptr, [0, 2, 3]);
 /// assert_eq!(m.indices, [1, 2, 0]);
 /// assert_eq!(m.data, [6.0, 1.0, 3.0]);
@@ -41,7 +41,9 @@ pub use csr::CsrView;
 /// ```
 pub mod preprocessing {
     pub use crate::normalize::{Decay, Shape, UserAge, user_ages};
-    pub use crate::prep::{Csr, Duplicates, Sparse, canonical, group_interactions};
+    pub use crate::prep::{
+        Csr, Duplicates, Indices, Sparse, Values, canonical, group_interactions,
+    };
 }
 
 /// Normalizations of a CSR's values, in place: norms and term weightings on

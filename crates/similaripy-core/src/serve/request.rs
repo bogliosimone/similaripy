@@ -111,6 +111,7 @@ struct Scratch {
 
 /// A worker's counters, updated after each request (never inside its loops).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Stats {
     /// Calls, failed ones included.
     pub requests: u64,
@@ -125,6 +126,18 @@ pub struct Stats {
     // rows' lengths after the request re-read indptr, cold by then on Y500M
     // full histories: batch / concurrent serving +3% (s1gate, 2026-11-13).
     // Count it at the server's edge if a metric needs it.
+}
+
+impl Stats {
+    /// The counts since `before` (an earlier read of the same worker).
+    pub fn since(self, before: Stats) -> Stats {
+        Stats {
+            requests: self.requests - before.requests,
+            errors: self.errors - before.errors,
+            ids: self.ids - before.ids,
+            known_ids: self.known_ids - before.known_ids,
+        }
+    }
 }
 
 /// One serving thread's state over immutable, shared `Model`s (what to
@@ -162,7 +175,7 @@ impl Worker {
     /// No buffers until the first request.
     pub fn new(model: &Model, block_size: BlockSize, threads: usize) -> Result<Self, Error> {
         Ok(Self::with_block(
-            block_size.resolve(model.n_active, threads)?,
+            block_size.resolve(model.core.n_active, threads)?,
         ))
     }
 
@@ -188,8 +201,9 @@ impl Worker {
 
     /// The top `req.k` items of one history, best first (score desc, then
     /// the lower internal id: the `Layout`'s tie rule; unless
-    /// `!req.sorted`), appended to the outputs as the caller's ids. Fewer
-    /// than k when fewer items score > 0.
+    /// `!req.sorted`), as the caller's ids: the outputs are replaced (buffers
+    /// reused across requests keep their capacity). Fewer than k when fewer
+    /// items score > 0.
     pub fn recommend(
         &mut self,
         model: &Model,
@@ -201,8 +215,10 @@ impl Worker {
         out.clear();
         // Sized once: grown push by push, the Vecs reallocated ~6 times each
         // at k = 100 (allocation ~10% of a cap-10 request, 4d/profile.md).
-        out.reserve(req.k.min(model.n_active));
+        out.reserve(req.k.min(model.core.n_active));
         let r = self.recommend_internal(model, req, &mut out);
+        ids_out.clear();
+        scores_out.clear();
         if r.is_ok() {
             let id = caller_id(model);
             ids_out.reserve(out.len());
@@ -265,6 +281,7 @@ impl Worker {
     ) -> Result<(), Error> {
         self.stats.requests += 1;
         self.stats.ids += req.ids.len() as u64;
+        out.clear();
         if let Err(e) = check_weights(req.ids, req.weights).and_then(|()| match req.views {
             [] => Ok(()),
             v => check_views(model, v),
@@ -272,7 +289,6 @@ impl Worker {
             self.stats.errors += 1;
             return Err(e);
         }
-        out.clear();
         out.resize(req.items.len(), 0.0);
         let mut s = self.scratch.take().unwrap_or_default();
         let known = s.score(model, self.block, req, &mut self.cand, out);
@@ -341,8 +357,8 @@ pub fn score(model: &Model, block: usize, req: &ScoreRequest) -> Result<Vec<f32>
 
 /// The internal → caller's id map of a model's results.
 pub(super) fn caller_id(model: &Model) -> impl Fn(u32) -> i64 + '_ {
-    let ext = model.ext.as_ref().map(|e| &e.by_internal[..]);
-    let new_to_old: &[i32] = &model.new_to_old;
+    let ext = model.core.ext.as_ref().map(|e| &e.by_internal[..]);
+    let new_to_old: &[i32] = &model.core.new_to_old;
     move |c| ext.map_or(i64::from(new_to_old[c as usize]), |e| e[c as usize])
 }
 
@@ -362,7 +378,8 @@ impl Scratch {
     /// Returns how many history ids the model has.
     fn run(&mut self, m: &Model, block: usize, req: &Request, out: &mut Vec<(u32, f32)>) -> usize {
         self.hist.clear();
-        m.lookup_into::<false>(req.ids, req.weights, &mut self.hist);
+        m.core
+            .lookup_into::<false>(req.ids, req.weights, &mut self.hist);
         let known = self.hist.len();
         canonicalize::<false>(&mut self.hist);
         self.blocked.clear();
@@ -373,23 +390,23 @@ impl Scratch {
             req.exclude_ids
                 .unwrap_or(&[])
                 .iter()
-                .filter_map(|&id| m.internal(id)),
+                .filter_map(|&id| m.core.internal(id)),
         );
         // Taken out while `accumulate_all` borrows the scratch; all zero again
         // (only the set bits cleared) before it goes back.
         let mut include = std::mem::take(&mut self.include);
         if let Some(ids) = req.include_ids {
-            let n = words(m.n_items());
+            let n = words(m.core.n_items());
             if include.len() < n {
                 include.resize(n, 0);
             }
             self.included.clear();
-            for i in ids.iter().filter_map(|&id| m.internal(id)) {
+            for i in ids.iter().filter_map(|&id| m.core.internal(id)) {
                 include[i as usize / 64] |= 1 << (i % 64);
                 self.included.push(i);
             }
         }
-        self.topk.set_k(req.k.min(m.n_active));
+        self.topk.set_k(req.k.min(m.core.n_active));
         let block = self.block(m, block);
         let include_bits = req.include_ids.map(|_| &include[..]);
         // Initialized only for a request with views: no stores on the others.
@@ -437,8 +454,8 @@ impl Scratch {
     /// grown to it.
     #[inline(always)]
     fn block(&mut self, m: &Model, block: usize) -> usize {
-        let block = if block == 0 || block >= m.n_active {
-            m.n_active
+        let block = if block == 0 || block >= m.core.n_active {
+            m.core.n_active
         } else {
             block
         };
@@ -464,7 +481,7 @@ impl Scratch {
         // so its asm, stays as it is).
         cand.clear();
         cand.extend(req.items.iter().enumerate().filter_map(|(pos, &id)| {
-            let i = m.internal(id)?;
+            let i = m.core.internal(id)?;
             let allowed = |v: &Model| {
                 // SAFETY: i < n_items; every mask holds words(n_items) words
                 // (the views share the core: `check_views`).
@@ -472,30 +489,31 @@ impl Scratch {
                     .as_deref()
                     .is_none_or(|a| unsafe { bit(a, i as usize) })
             };
-            ((i as usize) < m.n_active && allowed(m) && req.views.iter().all(|v| allowed(v)))
+            ((i as usize) < m.core.n_active && allowed(m) && req.views.iter().all(|v| allowed(v)))
                 .then_some((i, pos as u32))
         }));
         cand.sort_unstable();
         self.hist.clear();
         // Looked up even with no candidate: `known` stays exact (the
         // server's `history.unknown`).
-        m.lookup_into::<true>(req.ids, req.weights, &mut self.hist);
+        m.core
+            .lookup_into::<true>(req.ids, req.weights, &mut self.hist);
         let known = self.hist.len();
         let Some(&(last, _)) = cand.last() else {
             return known;
         };
         canonicalize::<true>(&mut self.hist);
         let block = self.block(m, block);
-        let pairs: &[Entry] = &m.pairs;
+        let pairs: &[Entry] = &m.core.pairs;
         // Blocks past the last candidate don't matter (left unaccumulated).
         let end = last as usize + 1;
         // SAFETY: hist ids < n_items (lookup).
         unsafe { self.set_cursors(m) };
         let (mut start, mut next) = (0, 0);
         while start < end {
-            let hi = (start + block).min(m.n_active);
+            let hi = (start + block).min(m.core.n_active);
             // SAFETY: as `accumulate_all` (sums.len() >= block >= hi - start).
-            unsafe { self.accumulate_block(pairs, start, hi, m.n_active) };
+            unsafe { self.accumulate_block(pairs, start, hi, m.core.n_active) };
             while let Some(&(c, pos)) = cand.get(next)
                 && (c as usize) < hi
             {
@@ -518,12 +536,12 @@ impl Scratch {
     /// Every `hist` id < n_items.
     #[inline(always)]
     unsafe fn set_cursors(&mut self, m: &Model) {
-        let pairs: &[Entry] = &m.pairs;
+        let pairs: &[Entry] = &m.core.pairs;
         self.cursor.clear();
         self.cursor.extend(self.hist.iter().map(|&(id, _)| {
             // SAFETY: id < n_items; the span is the row's.
             unsafe {
-                let (pos, end) = m.row_span_unchecked(id as usize);
+                let (pos, end) = m.core.row_span_unchecked(id as usize);
                 (pos, end, next_col(pairs.get_unchecked(pos..end), 0))
             }
         }));
@@ -541,8 +559,8 @@ impl Scratch {
         many: &[(usize, &[u64])],
         mut head: usize,
     ) {
-        let pairs: &[Entry] = &m.pairs;
-        let n_active = m.n_active;
+        let pairs: &[Entry] = &m.core.pairs;
+        let n_active = m.core.n_active;
         // Per-row column blocks, as the kernel's `blocked_row`; one block (every
         // catalog <= the block size) is this loop once.
         // SAFETY: forwarded.
@@ -861,7 +879,7 @@ fn masked_head(k: usize, m: &Model, views: &[&Model], n_include: Option<usize>) 
         .chain(n_include)
         .min()
         .unwrap_or(usize::MAX);
-    head_budget(k, fewest, m.n_items())
+    head_budget(k, fewest, m.core.n_items())
 }
 
 /// The view's mask and the request's include bits (each None = all allowed),

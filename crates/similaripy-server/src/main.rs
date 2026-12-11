@@ -99,7 +99,14 @@ fn run() -> Result<(), String> {
         .canonicalize()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let t = std::time::Instant::now();
-    let model = Model::load(&dir, cfg.model.mmap).map_err(|e| e.to_string())?;
+    let model = match cfg.model.mmap {
+        // SAFETY: `model.mmap`'s documented contract (docs/server-config.md):
+        // a saved model is never changed in place, a new version goes to a
+        // new directory.
+        true => unsafe { Model::load_mapped(&dir) },
+        false => Model::load(&dir),
+    }
+    .map_err(|e| e.to_string())?;
     let loaded = t.elapsed();
     // Which similaripy saved it: the start-up log only
     let written_by = std::fs::read_to_string(dir.join("meta.json"))
@@ -114,7 +121,7 @@ fn run() -> Result<(), String> {
         );
     }
     let name = cfg.model.name.clone();
-    let (items, recommendable) = (model.n_items(), model.n_active());
+    let (ids, recommendable) = (model.n_ids(), model.n_recommendable());
     let threads = cfg.server.threads;
     let write_addr = cfg.views.write_addr.clone();
     // The token's value is never printed (`/config` and `--print-config` don't have it).
@@ -135,7 +142,7 @@ fn run() -> Result<(), String> {
     // The bound address (port 0 = a free one)
     let addr = listener.local_addr().map_or(addr, |a| a.to_string());
     log::info(format_args!(
-        "model {name:?} = {} ({items} items, {recommendable} recommendable, written by {written_by}, loaded \
+        "model {name:?} = {} ({ids} ids, {recommendable} recommendable, written by {written_by}, loaded \
          in {loaded:.1?}), {threads} threads, block {}, listening on {addr}",
         dir.display(),
         app.block(),

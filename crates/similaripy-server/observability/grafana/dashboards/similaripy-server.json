@@ -479,7 +479,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (similaripy_server_items{instance=~\"$instance\"})",
+          "expr": "max by (instance) (similaripy_server_ids{instance=~\"$instance\"})",
           "refId": "E",
           "format": "table",
           "instant": true
@@ -489,7 +489,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (instance) (similaripy_server_recommendable_items{instance=~\"$instance\"})",
+          "expr": "max by (instance) (similaripy_server_recommendable{instance=~\"$instance\"})",
           "refId": "F",
           "format": "table",
           "instant": true
@@ -521,8 +521,8 @@
               "Value #B": "Uptime",
               "Value #C": "Threads",
               "Value #D": "Block size (0 = one block)",
-              "Value #E": "Items",
-              "Value #F": "Recommendable items",
+              "Value #E": "Ids",
+              "Value #F": "Recommendable",
               "Value #G": "Max connections"
             },
             "indexByName": {

@@ -7,8 +7,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use similaripy_core::Error;
-use similaripy_core::preprocessing::{self as prep, Csr, Sparse};
+use similaripy_core::preprocessing::{self as prep, Indices, Sparse, Values};
 use similaripy_core::similarity::{
     self as core, ColumnOrder, Options, Phase, Popularity, Selector, Similarity,
 };
@@ -19,38 +18,60 @@ use crate::{ParamsArg, to_py, with_pool};
 
 type Ro<'py, T> = PyReadonlyArray1<'py, T>;
 
-#[derive(Clone, Copy)]
-enum Format {
-    Csr,
-    Csc,
-    Coo,
+/// int32 or int64 index arrays (scipy's two widths).
+enum IndexArr<'py> {
+    I32(Ro<'py, i32>),
+    I64(Ro<'py, i64>),
 }
 
-/// The (index, data) dtypes `prep::canonical` reads: (major, minor, data).
-enum Arrays<'py> {
-    I32F32(Ro<'py, i32>, Ro<'py, i32>, Ro<'py, f32>),
-    I32F64(Ro<'py, i32>, Ro<'py, i32>, Ro<'py, f64>),
-    I64F32(Ro<'py, i64>, Ro<'py, i64>, Ro<'py, f32>),
-    I64F64(Ro<'py, i64>, Ro<'py, i64>, Ro<'py, f64>),
+impl<'py> IndexArr<'py> {
+    fn new(a: &Bound<'py, PyAny>) -> PyResult<Self> {
+        match a.extract::<Ro<i32>>() {
+            Ok(a) => Ok(Self::I32(a)),
+            Err(_) => Ok(Self::I64(a.extract()?)),
+        }
+    }
+
+    fn slice(&self) -> PyResult<Indices<'_>> {
+        Ok(match self {
+            Self::I32(a) => Indices::I32(a.as_slice()?),
+            Self::I64(a) => Indices::I64(a.as_slice()?),
+        })
+    }
 }
 
-/// The same arrays as slices, for the GIL-free copy.
-enum Data<'a> {
-    I32F32(&'a [i32], &'a [i32], &'a [f32]),
-    I32F64(&'a [i32], &'a [i32], &'a [f64]),
-    I64F32(&'a [i64], &'a [i64], &'a [f32]),
-    I64F64(&'a [i64], &'a [i64], &'a [f64]),
+/// float32 or float64 values.
+enum ValueArr<'py> {
+    F32(Ro<'py, f32>),
+    F64(Ro<'py, f64>),
+}
+
+impl<'py> ValueArr<'py> {
+    fn new(a: &Bound<'py, PyAny>) -> PyResult<Self> {
+        match a.extract::<Ro<f32>>() {
+            Ok(a) => Ok(Self::F32(a)),
+            Err(_) => Ok(Self::F64(a.extract()?)),
+        }
+    }
+
+    fn slice(&self) -> PyResult<Values<'_>> {
+        Ok(match self {
+            Self::F32(a) => Values::F32(a.as_slice()?),
+            Self::F64(a) => Values::F64(a.as_slice()?),
+        })
+    }
 }
 
 /// A caller's matrix as scipy stores it: `format` 'csr' | 'csc' | 'coo';
-/// `major` = indptr (COO: rows), `minor` = indices (COO: cols), both int32 or
-/// both int64; data float32 | float64; `canonical` = scipy's
-/// `has_canonical_format` (a hint).
+/// `major` = indptr (COO: rows), `minor` = indices (COO: cols), int32 or
+/// int64; data float32 | float64. Read as a core `Sparse` (never trusted:
+/// the core checks and makes its copy canonical).
 struct Input<'py> {
-    format: Format,
+    format: String,
     shape: (usize, usize),
-    canonical: bool,
-    arrays: Arrays<'py>,
+    major: IndexArr<'py>,
+    minor: IndexArr<'py>,
+    data: ValueArr<'py>,
 }
 
 /// `Input`'s fields read by attribute from `similaripy._s_plus.Sparse`.
@@ -61,96 +82,33 @@ pub(crate) struct SparseArg<'py> {
     major: Bound<'py, PyAny>,
     minor: Bound<'py, PyAny>,
     data: Bound<'py, PyAny>,
-    canonical: bool,
 }
 
 impl<'py> Input<'py> {
     fn from_arg(m: &SparseArg<'py>) -> PyResult<Self> {
-        let format = match m.format.as_str() {
-            "csr" => Format::Csr,
-            "csc" => Format::Csc,
-            "coo" => Format::Coo,
-            f => {
-                return Err(PyValueError::new_err(format!(
-                    "canonical: format {f:?} is not 'csr', 'csc' or 'coo'"
-                )));
-            }
-        };
-        let i32_index = m.major.extract::<Ro<i32>>().is_ok();
-        let f32_data = m.data.extract::<Ro<f32>>().is_ok();
-        let (a, b, c) = (&m.major, &m.minor, &m.data);
-        let arrays = match (i32_index, f32_data) {
-            (true, true) => Arrays::I32F32(a.extract()?, b.extract()?, c.extract()?),
-            (true, false) => Arrays::I32F64(a.extract()?, b.extract()?, c.extract()?),
-            (false, true) => Arrays::I64F32(a.extract()?, b.extract()?, c.extract()?),
-            (false, false) => Arrays::I64F64(a.extract()?, b.extract()?, c.extract()?),
-        };
-        Ok(Self {
-            format,
-            shape: m.shape,
-            canonical: m.canonical,
-            arrays,
-        })
-    }
-
-    fn slices(&self) -> PyResult<Slices<'_>> {
-        let data = match &self.arrays {
-            Arrays::I32F32(a, b, c) => Data::I32F32(a.as_slice()?, b.as_slice()?, c.as_slice()?),
-            Arrays::I32F64(a, b, c) => Data::I32F64(a.as_slice()?, b.as_slice()?, c.as_slice()?),
-            Arrays::I64F32(a, b, c) => Data::I64F32(a.as_slice()?, b.as_slice()?, c.as_slice()?),
-            Arrays::I64F64(a, b, c) => Data::I64F64(a.as_slice()?, b.as_slice()?, c.as_slice()?),
-        };
-        Ok(Slices {
-            format: self.format,
-            shape: self.shape,
-            canonical: self.canonical,
-            data,
-        })
-    }
-}
-
-struct Slices<'a> {
-    format: Format,
-    shape: (usize, usize),
-    canonical: bool,
-    data: Data<'a>,
-}
-
-impl Slices<'_> {
-    /// `prep::canonical`: the owned canonical CSR (f32 values).
-    fn copy(&self) -> Result<Csr<f32>, Error> {
-        match self.data {
-            Data::I32F32(a, b, c) => self.copy_as(a, b, c),
-            Data::I32F64(a, b, c) => self.copy_as(a, b, c),
-            Data::I64F32(a, b, c) => self.copy_as(a, b, c),
-            Data::I64F64(a, b, c) => self.copy_as(a, b, c),
+        if !matches!(m.format.as_str(), "csr" | "csc" | "coo") {
+            return Err(PyValueError::new_err(format!(
+                "canonical: format {:?} is not 'csr', 'csc' or 'coo'",
+                m.format
+            )));
         }
+        Ok(Self {
+            format: m.format.clone(),
+            shape: m.shape,
+            major: IndexArr::new(&m.major)?,
+            minor: IndexArr::new(&m.minor)?,
+            data: ValueArr::new(&m.data)?,
+        })
     }
 
-    fn copy_as<I: Copy + Into<i64>, V: Copy + Into<f64>>(
-        &self,
-        major: &[I],
-        minor: &[I],
-        data: &[V],
-    ) -> Result<Csr<f32>, Error> {
-        let m = match self.format {
-            Format::Csr => Sparse::Csr {
-                indptr: major,
-                indices: minor,
-                data,
-            },
-            Format::Csc => Sparse::Csc {
-                indptr: major,
-                indices: minor,
-                data,
-            },
-            Format::Coo => Sparse::Coo {
-                rows: major,
-                cols: minor,
-                data,
-            },
-        };
-        prep::canonical(m, self.shape, self.canonical)
+    /// The arrays, borrowed for the GIL-free copy.
+    fn sparse(&self) -> PyResult<Sparse<'_>> {
+        let (a, b, d) = (self.major.slice()?, self.minor.slice()?, self.data.slice()?);
+        Ok(match self.format.as_str() {
+            "csr" => Sparse::csr(self.shape, a, b, d),
+            "csc" => Sparse::csc(self.shape, a, b, d),
+            _ => Sparse::coo(self.shape, a, b, d),
+        })
     }
 }
 
@@ -170,9 +128,9 @@ pub(crate) fn canonical<'py>(
     Bound<'py, PyArray1<f32>>,
 )> {
     let input = Input::from_arg(&m)?;
-    let s = input.slices()?;
+    let s = input.sparse()?;
     let m = py
-        .detach(|| with_pool(num_threads, || s.copy()))
+        .detach(|| with_pool(num_threads, || prep::canonical(s)))
         .map_err(to_py)?;
     Ok((
         m.indptr.into_pyarray(py),
@@ -210,15 +168,10 @@ impl<'py> PopularityArg<'py> {
 }
 
 /// A column selector: one int64 id list for every row, or a matrix (see
-/// `Input`; copied canonical in the GIL-free block, its values then ignored).
+/// `Input`; copied canonical by the core, its values then ignored).
 enum SelArg<'py> {
     Ids(Ro<'py, i64>),
     Matrix(Input<'py>),
-}
-
-enum SelSlices<'a> {
-    Ids(&'a [i64]),
-    Matrix(Slices<'a>),
 }
 
 impl<'py> SelArg<'py> {
@@ -230,19 +183,10 @@ impl<'py> SelArg<'py> {
         Ok(Some(Self::Matrix(Input::from_arg(&v.extract()?)?)))
     }
 
-    fn slices(&self) -> PyResult<SelSlices<'_>> {
+    fn selector(&self) -> PyResult<Selector<'_>> {
         Ok(match self {
-            Self::Ids(ids) => SelSlices::Ids(ids.as_slice()?),
-            Self::Matrix(m) => SelSlices::Matrix(m.slices()?),
-        })
-    }
-}
-
-impl<'a> SelSlices<'a> {
-    fn selector(&self) -> Result<Selector<'a>, Error> {
-        Ok(match self {
-            Self::Ids(ids) => Selector::Ids(ids),
-            Self::Matrix(m) => Selector::Matrix(m.copy()?),
+            Self::Ids(ids) => Selector::Ids(ids.as_slice()?),
+            Self::Matrix(m) => Selector::Matrix(m.sparse()?),
         })
     }
 }
@@ -301,8 +245,7 @@ pub(crate) fn similarity<'py>(
         }
     };
     let (m1, m2) = (Input::from_arg(&m1)?, Input::from_arg(&m2)?);
-    let (s1, s2) = (m1.slices()?, m2.slices()?);
-    let n_cols = s2.shape.1;
+    let (s1, s2) = (m1.sparse()?, m2.sparse()?);
     let (popularity_row, popularity_neighbor) = (
         PopularityArg::new(&popularity_row)?,
         PopularityArg::new(&popularity_neighbor)?,
@@ -312,8 +255,8 @@ pub(crate) fn similarity<'py>(
         SelArg::new(include_neighbors)?,
     );
     let (filter, target) = (
-        filter.as_ref().map(SelArg::slices).transpose()?,
-        target.as_ref().map(SelArg::slices).transpose()?,
+        filter.as_ref().map(SelArg::selector).transpose()?,
+        target.as_ref().map(SelArg::selector).transpose()?,
     );
     let rows = rows.as_ref().map(|t| t.as_slice()).transpose()?;
     let o = Options {
@@ -336,8 +279,8 @@ pub(crate) fn similarity<'py>(
             exponent: input_neighbor.1,
         },
         rows,
-        exclude_neighbors: None,
-        include_neighbors: None,
+        exclude_neighbors: filter,
+        include_neighbors: target,
         block_size: serve::block_size(&block_size)?,
         column_order,
     };
@@ -345,20 +288,14 @@ pub(crate) fn similarity<'py>(
     let out: Similarity = py
         .detach(|| {
             with_pool(num_threads, || {
-                let (a, b) = (s1.copy()?, s2.copy()?);
-                let o = Options {
-                    exclude_neighbors: filter.as_ref().map(SelSlices::selector).transpose()?,
-                    include_neighbors: target.as_ref().map(SelSlices::selector).transpose()?,
-                    ..o
-                };
                 // Separate instantiations: without a bar the kernel has no per-row branch.
                 match bar {
-                    Some(bar) => core::similarity(a, b, n_cols, o, &|| bar.tick(), |p| match p {
+                    Some(bar) => core::similarity(s1, s2, o, &|| bar.tick(), |p| match p {
                         Phase::Prep => bar.phase("Preprocessing", "prep"),
                         Phase::Compute { rows } => bar.rows_phase("Computing", "compute", rows),
                         _ => {} // a phase this binding doesn't name: the bar stays put
                     }),
-                    None => core::similarity(a, b, n_cols, o, &|| {}, |_| {}),
+                    None => core::similarity(s1, s2, o, &|| {}, |_| {}),
                 }
             })
         })

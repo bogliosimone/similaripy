@@ -8,7 +8,7 @@ histories is 1 call and 64 queries.
 | Metric | Meaning |
 |--------|---------|
 | `info{version, model}` | Always 1: the server's version and the model it serves (which pod serves which model during a rolling update) |
-| `threads`, `block_size`, `items`, `recommendable_items`, `max_connections` | Gauges: the setup |
+| `threads`, `block_size`, `ids`, `recommendable`, `max_connections` | Gauges: the setup |
 | `open_connections` | Open connections on `server.addr`; at `max_connections` new ones wait in the OS backlog, with no error anywhere |
 | `accepted_connections_total` | Connections accepted on `server.addr`: its rate is the churn (a client opening a connection per request pays its setup each time) |
 | `queries_total{thread}` | Queries that reached the worker, per thread: one it rejects (weights of another length) included, a call rejected before it (bad JSON, `k` over `max_k`, see `errors_total`) not. A call is 1 query, a batch its queries (`request_seconds_count` counts calls) |
