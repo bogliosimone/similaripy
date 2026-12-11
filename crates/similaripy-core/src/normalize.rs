@@ -607,7 +607,8 @@ mod tests {
         assert!(Decay::step(f64::NAN).is_err());
         assert!(Decay::power(1.0, 0.0).is_err());
         let w = |d: Decay| d.weight(20.0);
-        assert_eq!(w(Decay::exponential(10.0).unwrap()), 0.25);
+        let e = w(Decay::exponential(10.0).unwrap()); // 2^-2 (Miri adds noise to exp)
+        assert!((e - 0.25).abs() < 1e-12);
         assert_eq!(w(Decay::linear(40.0).unwrap()), 0.5);
         assert_eq!(w(Decay::step(20.0).unwrap()), 0.0);
         let p = w(Decay::power(10.0, 1.0).unwrap()); // (1 + 2)^-1
