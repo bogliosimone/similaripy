@@ -44,7 +44,7 @@ who saw item 0:
 
 ```rust
 use similaripy_core::preprocessing::Sparse;
-use similaripy_core::serving::{Layout, Model, Request, Worker};
+use similaripy_core::serving::{Build, Model, Request, Worker};
 use similaripy_core::similarity::{Options, similarity};
 use similaripy_core::{BlockSize, Error};
 
@@ -62,8 +62,8 @@ fn main() -> Result<(), Error> {
     let s = similarity(urm_t, urm, options)?.csr;
 
     // Serving: build the model once, then answer requests with a worker.
-    let model = Model::new(s.view()?, None, None, Layout::Auto)?;
-    let mut worker = Worker::new(&model, BlockSize::Auto, 1)?;
+    let model = Model::new(s.view()?, &Build::default())?;
+    let mut worker = Worker::new(&model, BlockSize::Auto, 1);
     let (mut ids, mut scores) = (Vec::new(), Vec::new());
     let request = Request { ids: &[0], k: 2, ..Request::default() };
     worker.recommend(&model, &request, &mut ids, &mut scores)?;

@@ -431,7 +431,7 @@ fn run<F: Fn() + Sync>(
             rayon::current_num_threads(),
             4 * (1 + nm.y_arrays()),
         ),
-        b => b.resolve(n_cols, rayon::current_num_threads())?,
+        b => b.resolve(n_cols, rayon::current_num_threads()),
     };
     let inp = Inputs {
         m1: CsrView::named("m1", &m1.indptr, &m1.indices, &m1.data, m2.indptr.len() - 1)?,

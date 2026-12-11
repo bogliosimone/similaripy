@@ -475,7 +475,7 @@ mod block_size {
         match b {
             BlockSize::Auto => s.serialize_str("auto"),
             BlockSize::Off => s.serialize_str("off"),
-            BlockSize::Size(n) => s.serialize_u64(*n as u64),
+            BlockSize::Size(n) => s.serialize_u64(n.get() as u64),
         }
     }
 
@@ -488,17 +488,15 @@ mod block_size {
         }
         let bad = || serde::de::Error::custom("expected \"auto\", \"off\" or entries > 0");
         match Raw::deserialize(d).map_err(|_| bad())? {
-            Raw::N(n) if n > 0 => Ok(BlockSize::Size(n as usize)),
-            Raw::N(_) => Err(bad()),
+            Raw::N(n) => usize::try_from(n).ok().and_then(|n| n.try_into().ok()),
             Raw::S(s) => match s.as_str() {
-                "auto" => Ok(BlockSize::Auto),
-                "off" => Ok(BlockSize::Off),
-                s => match s.parse() {
-                    Ok(0) | Err(_) => Err(bad()),
-                    Ok(n) => Ok(BlockSize::Size(n)),
-                },
+                "auto" => return Ok(BlockSize::Auto),
+                "off" => return Ok(BlockSize::Off),
+                s => s.parse().ok(), // a NonZeroUsize: "0" fails
             },
         }
+        .map(BlockSize::Size)
+        .ok_or_else(bad)
     }
 }
 
@@ -586,7 +584,7 @@ mod tests {
             server: ServerConfig {
                 addr: "0.0.0.0:9".into(),
                 threads: 3,
-                block_size: BlockSize::Size(64),
+                block_size: BlockSize::Size(64.try_into().unwrap()),
             },
             limits: Limits {
                 max_k: 7,
@@ -712,7 +710,7 @@ mod tests {
         for (v, want) in [
             ("auto", BlockSize::Auto),
             ("off", BlockSize::Off),
-            ("16", BlockSize::Size(16)),
+            ("16", BlockSize::Size(16.try_into().unwrap())),
         ] {
             let c = cfg(&["--model", "/m", "--server.block_size", v], &[]).unwrap();
             assert_eq!(c.server.block_size, want);
@@ -786,7 +784,7 @@ mod tests {
         for (v, want) in [
             ("off", BlockSize::Off),
             ("auto", BlockSize::Auto),
-            ("8", BlockSize::Size(8)),
+            ("8", BlockSize::Size(8.try_into().unwrap())),
         ] {
             let c = cfg(&["--config", &f.0, "--server.block_size", v], &[]).unwrap();
             assert_eq!(c.server.block_size, want, "{v}");

@@ -421,6 +421,8 @@ def test_layout_validation():
     for bad in ("fast", "Auto", None, 1):
         with pytest.raises((ValueError, TypeError), match="layout"):
             SparseKNN(S, layout=bad)
+    with pytest.raises(ValueError, match="^layout"):  # checked before block_size
+        SparseKNN(S, layout="fast", block_size=0)
 
 
 def test_layouts_same_scores_ties_by_internal_order(tmp_path):

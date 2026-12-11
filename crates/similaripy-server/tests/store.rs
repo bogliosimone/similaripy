@@ -23,8 +23,8 @@ use object_store::prefix::PrefixStore;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use serde_json::Value;
 use similaripy_core::CsrView;
-use similaripy_core::serving::{Kind, Modified};
-use similaripy_core::serving::{Layout, Model};
+use similaripy_core::serving::{Build, Model};
+use similaripy_core::serving::{Modified, ViewKind};
 use similaripy_server::log::Level;
 use similaripy_server::view_file::ViewFile;
 use similaripy_server::{App, Config, client, router, serve, serve_writes, write_router};
@@ -44,11 +44,18 @@ fn model() -> Model {
         indptr.push(indices.len() as i64);
     }
     let s = CsrView::new(&indptr, &indices, &data, N).unwrap();
-    let ext = (0..N as i64).map(|i| 1000 + 7 * i).collect();
-    Model::new(s, Some(ext), None, Layout::Auto).unwrap()
+    let ext: Vec<i64> = (0..N as i64).map(|i| 1000 + 7 * i).collect();
+    Model::new(
+        s,
+        &Build {
+            ids: Some(&ext),
+            ..Build::default()
+        },
+    )
+    .unwrap()
 }
 
-fn file(kind: Kind, version: u64, ids: &[i64]) -> PutPayload {
+fn file(kind: ViewKind, version: u64, ids: &[i64]) -> PutPayload {
     let f = ViewFile {
         kind,
         version,
@@ -118,11 +125,11 @@ fn views_follow_the_store() {
     let head: Vec<i64> = (0..10).map(|i| 1000 + 7 * i).collect();
     rt().block_on(async {
         store
-            .put(&at("even"), file(Kind::Include, 1, &even))
+            .put(&at("even"), file(ViewKind::Include, 1, &even))
             .await
             .unwrap();
         store
-            .put(&at("head"), file(Kind::Exclude, 2, &head))
+            .put(&at("head"), file(ViewKind::Exclude, 2, &head))
             .await
             .unwrap();
         store
@@ -169,11 +176,11 @@ fn views_follow_the_store() {
         assert!(!app.reload_views().await, "nothing changed");
         // A new state of `even` and a fixed `bad`: installed at the next check.
         store
-            .put(&at("even"), file(Kind::Include, 3, &odd))
+            .put(&at("even"), file(ViewKind::Include, 3, &odd))
             .await
             .unwrap();
         store
-            .put(&at("bad"), file(Kind::Exclude, 4, &[1000]))
+            .put(&at("bad"), file(ViewKind::Exclude, 4, &[1000]))
             .await
             .unwrap();
         assert!(app.reload_views().await);

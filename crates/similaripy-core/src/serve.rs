@@ -33,8 +33,10 @@ mod model;
 mod request;
 pub mod views;
 
-pub use batch::{BatchRequest, Lists, ScoreBatchRequest, recommend_batch, score_batch};
-pub use model::{Entry, FORMAT, Layout, Model, Parts};
+pub use batch::{
+    BatchRequest, Lists, ScoreBatchRequest, ScoredLists, recommend_batch, score_batch,
+};
+pub use model::{Build, Entry, FORMAT, Layout, Model, Parts};
 pub use request::{MAX_VIEWS, Request, ScoreRequest, Stats, Worker, recommend, score};
 
 use crate::{Error, Reason};

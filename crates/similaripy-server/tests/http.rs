@@ -23,8 +23,8 @@ use bytes::Bytes;
 use serde::Deserialize;
 use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
-use similaripy_core::serving::{Kind, Modified};
-use similaripy_core::serving::{Layout, Model, Request, recommend, score};
+use similaripy_core::serving::{Build, Model, Request, recommend, score};
+use similaripy_core::serving::{Modified, ViewKind};
 use similaripy_server::client::{call, connect, metric, send, send_with};
 use similaripy_server::config::HistoryPolicy;
 use similaripy_server::pb::recommender_client::RecommenderClient;
@@ -77,15 +77,22 @@ fn model_times(f: f32) -> Model {
         indptr.push(indices.len() as i64);
     }
     let s = CsrView::new(&indptr, &indices, &data, N).unwrap();
-    let ext = (0..N as i64).map(|i| 1000 + 7 * i).collect();
-    Model::new(s, Some(ext), None, Layout::Auto).unwrap()
+    let ext: Vec<i64> = (0..N as i64).map(|i| 1000 + 7 * i).collect();
+    Model::new(
+        s,
+        &Build {
+            ids: Some(&ext),
+            ..Build::default()
+        },
+    )
+    .unwrap()
 }
 
 fn config(threads: usize) -> Config {
     let mut c = Config::default();
     c.server.threads = threads;
     // Several blocks here, one block in the Python reference: same bits.
-    c.server.block_size = BlockSize::Size(16);
+    c.server.block_size = BlockSize::Size(16.try_into().unwrap());
     c.limits.max_history_ids = 20;
     c.limits.max_k = 50;
     c.model.name = "knn-test".into();
@@ -186,9 +193,7 @@ impl Reply {
 /// Python's call: `SparseKNN.recommend` → `serving::recommend` with the block
 /// resolved for every core busy (`ServeModel`).
 fn python(m: &Model, req: &Request) -> (Vec<i64>, Vec<u32>) {
-    let block = BlockSize::Auto
-        .resolve(m.n_recommendable(), usize::MAX)
-        .unwrap();
+    let block = BlockSize::Auto.resolve(m.n_recommendable(), usize::MAX);
     let (mut ids, mut scores) = (vec![], vec![]);
     recommend(m, block, req, &mut ids, &mut scores).unwrap();
     (ids, scores.iter().map(|s| s.to_bits()).collect())
@@ -1388,7 +1393,7 @@ impl ViewsDir {
 
     /// View `name` = `ids`, a new state (version + 1, a later `modified`),
     /// as the writer does it: a temp file renamed over the old one.
-    fn put(&self, name: &str, kind: Kind, ids: &[i64]) -> ViewFile {
+    fn put(&self, name: &str, kind: ViewKind, ids: &[i64]) -> ViewFile {
         use std::sync::atomic::{AtomicU64, Ordering};
         static VERSION: AtomicU64 = AtomicU64::new(1);
         let version = VERSION.fetch_add(1, Ordering::Relaxed);
@@ -1427,10 +1432,10 @@ fn views_config(threads: usize) -> (Config, ViewsDir) {
     let d = ViewsDir::new();
     let mut even = even_items();
     even.extend([5, 6, 1000]);
-    d.put("even", Kind::Include, &even);
+    d.put("even", ViewKind::Include, &even);
     d.put(
         "head",
-        Kind::Exclude,
+        ViewKind::Exclude,
         &(0..10).map(|i| 1000 + 7 * i).collect::<Vec<_>>(),
     );
     let mut c = config(threads);
@@ -1441,12 +1446,12 @@ fn views_config(threads: usize) -> (Config, ViewsDir) {
 /// The core view `name` stands for: its file in `d` ("" = the whole model).
 fn core_view(m: &Model, name: &str, d: &ViewsDir) -> Model {
     if name.is_empty() {
-        return m.view(None, None);
+        return m.clone();
     }
     let f = d.read(name);
     match f.kind {
-        Kind::Include => m.view(Some(&f.ids), None),
-        Kind::Exclude => m.view(None, Some(&f.ids)),
+        ViewKind::Include => m.view(Some(&f.ids), None),
+        ViewKind::Exclude => m.view(None, Some(&f.ids)),
     }
 }
 
@@ -1731,7 +1736,7 @@ fn swap_serves_new_views_from_the_next_request() {
         assert!(all_of(&before.0, 0));
         // The file now holds the odd items: served only after the swap
         // (which reads every file again).
-        files.put("even", Kind::Include, &odd_items());
+        files.put("even", ViewKind::Include, &odd_items());
         assert_eq!(ask_json(addr, EVEN).await, before);
         let even = "similaripy_server_view_queries_total{view=\"even\"}";
         assert_eq!(metric(&get_text(addr, "/metrics").await, even), Some(2.0));
@@ -1857,7 +1862,7 @@ fn view_writes_put_and_delete() {
         let (s, _, b) = put("odd", body).await;
         assert_eq!(s, StatusCode::OK, "{b}");
         let f = d.read("odd");
-        assert_eq!((f.kind, f.version), (Kind::Include, 1));
+        assert_eq!((f.kind, f.version), (ViewKind::Include, 1));
         let mut set = odd.clone();
         set.sort_unstable();
         set.dedup();
@@ -2004,7 +2009,7 @@ fn view_writes_put_and_delete() {
             (StatusCode::NOT_FOUND, &"unknown_view".into())
         );
         // A file not listed here yet (no check since): deleted all the same.
-        d.put("late", Kind::Include, &[1000]);
+        d.put("late", ViewKind::Include, &[1000]);
         let (s, _, _) = call_json(w, Method::DELETE, "/v1/views/late", None, &[]).await;
         assert_eq!(s, StatusCode::NO_CONTENT);
         assert!(!d.path("late.view").exists());
@@ -2029,7 +2034,7 @@ fn view_writes_past_max_and_other_methods() {
     let app = Arc::new(App::new(model(), cfg).unwrap());
     let (_, w) = start_writer(&app);
     block_on(async {
-        d.put("aaa", Kind::Exclude, &[1000]);
+        d.put("aaa", ViewKind::Exclude, &[1000]);
         app.reload_views().await;
         let ex = Some(r#"{"ids": [1000], "kind": "exclude"}"#);
         let (s, _, b) = call_json(w, Method::PUT, "/v1/views/aaa", ex, &[]).await;
@@ -2102,7 +2107,7 @@ fn view_writes_patch() {
         );
         let g = d.read("even");
         assert!(g.ids.contains(&5) && g.ids.contains(&6) && g.ids.contains(&odd[2]));
-        assert_eq!(g.kind, Kind::Include);
+        assert_eq!(g.kind, ViewKind::Include);
         assert!(get_ids().await.contains(&odd[1]));
         // No change (ids already in, ids already out, nothing, nulls): no
         // write, version kept.
@@ -2337,7 +2342,7 @@ fn view_reload_serves_a_new_file_from_the_next_request() {
     let addr = start_app(&app);
     block_on(async {
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
-        let f = files.put("even", Kind::Include, &odd_items());
+        let f = files.put("even", ViewKind::Include, &odd_items());
         // The views thread's next check (100 ms): bounded wait, then every
         // serving thread.
         let t = std::time::Instant::now();
@@ -2384,14 +2389,14 @@ fn view_reload_only_on_a_change_and_a_bad_file_keeps_its_view() {
         assert!(metric(&m, checked).unwrap() >= at_start, "{m}");
         assert_eq!(metric(&m, last), Some(0.0), "{m}");
         // Written in place (same inode): its bytes changed.
-        let good = files.put("even", Kind::Include, &odd_items());
+        let good = files.put("even", ViewKind::Include, &odd_items());
         assert!(app.reload_views().await);
         assert!(!app.reload_views().await, "already read");
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         // A broken `even` file and an edited `head` file: `even` keeps its
         // state, `head` reloads.
         files.write("even.view", "x\n");
-        files.put("head", Kind::Exclude, &[1000]);
+        files.put("head", ViewKind::Exclude, &[1000]);
         assert!(app.reload_views().await);
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         let v = views_listing(addr).await;
@@ -2409,7 +2414,7 @@ fn view_reload_only_on_a_change_and_a_bad_file_keeps_its_view() {
         assert_eq!(metric(&m, reloads), Some(2.0), "{m}");
         // Unchanged bad file: not read or counted again.
         assert!(!app.reload_views().await);
-        files.put("head", Kind::Exclude, &[1000, 1007]);
+        files.put("head", ViewKind::Exclude, &[1000, 1007]);
         assert!(app.reload_views().await);
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &errors("even")), Some(1.0), "{m}");
@@ -2436,13 +2441,13 @@ fn view_reload_only_on_a_change_and_a_bad_file_keeps_its_view() {
         assert!(all_of(&ask_json(addr, EVEN).await.0, 1));
         // Ids the model doesn't have (another id space): allows 0, served
         // as such.
-        files.put("even", Kind::Include, &[5, 6]);
+        files.put("even", ViewKind::Include, &[5, 6]);
         assert!(app.reload_views().await);
         let v = views_listing(addr).await;
         assert_eq!((v["even"].allowed, &v["even"].error), (Some(0), &None));
         assert!(ask_json(addr, EVEN).await.0.is_empty());
         // Fixed: served, error cleared.
-        files.put("even", Kind::Include, &even_items());
+        files.put("even", ViewKind::Include, &even_items());
         assert!(app.reload_views().await);
         assert!(all_of(&ask_json(addr, EVEN).await.0, 0));
         assert!(
@@ -2455,7 +2460,7 @@ fn view_reload_only_on_a_change_and_a_bad_file_keeps_its_view() {
         // cut): bad; once the write ends (same first bytes, more of them):
         // read again and served.
         let odd = ViewFile {
-            kind: Kind::Include,
+            kind: ViewKind::Include,
             version: 1_000_000,
             modified: Modified::from_micros(1_765_000_000_000_000).unwrap(),
             ids: odd_items(),
@@ -2484,7 +2489,7 @@ fn view_folder_adds_and_removes_views_after_two_checks() {
     let series = |view| format!("similaripy_server_view_queries_total{{view=\"{view}\"}}");
     block_on(async {
         // Added: served from the next request on.
-        files.put("odd", Kind::Include, &odd_items());
+        files.put("odd", ViewKind::Include, &odd_items());
         assert!(app.reload_views().await);
         let odd = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["odd"]}"#;
         assert!(all_of(&ask_json(addr, odd).await.0, 1));
@@ -2511,7 +2516,7 @@ fn view_folder_adds_and_removes_views_after_two_checks() {
         assert_eq!(metric(&m, &series("odd")), None, "{m}");
         assert!(!views_listing(addr).await.contains_key("odd"));
         // Re-added: its counters start at 0.
-        files.put("odd", Kind::Include, &odd_items());
+        files.put("odd", ViewKind::Include, &odd_items());
         assert!(app.reload_views().await);
         let m = get_text(addr, "/metrics").await;
         assert_eq!(metric(&m, &series("odd")), Some(0.0), "{m}");
@@ -2530,7 +2535,7 @@ fn view_reload_follows_a_configmap_symlink_swap() {
     let version = |name: &str, ids: &[i64], v: u64| {
         std::fs::create_dir_all(dir.path(name)).unwrap();
         let f = ViewFile {
-            kind: Kind::Include,
+            kind: ViewKind::Include,
             version: v,
             modified: Modified::from_micros(1_764_000_000_000_000 + v).unwrap(),
             ids: ids.to_vec(),
@@ -2583,7 +2588,7 @@ fn view_reload_never_rolls_back_a_swapped_model() {
                 let n = 9 + i % 2;
                 files.put(
                     "head",
-                    Kind::Exclude,
+                    ViewKind::Exclude,
                     &(0..n).map(|i| 1000 + 7 * i).collect::<Vec<_>>(),
                 );
                 // False when a swap read the file first: counted too.
@@ -2713,7 +2718,7 @@ fn view_folder_rules_at_start() {
         let errors = "similaripy_server_view_reload_errors_total{view=\"head\"}";
         assert_eq!(metric(&m, errors), Some(1.0), "{m}");
         // Fixed: loaded at the next check.
-        files.put("head", Kind::Exclude, &[1000]);
+        files.put("head", ViewKind::Exclude, &[1000]);
         assert!(app.reload_views().await);
         assert_eq!(views_listing(addr).await["head"].allowed, Some(N - 1));
     });
@@ -2730,7 +2735,7 @@ fn view_folder_rules_at_start() {
     let app = Arc::new(App::new(model(), cfg.clone()).unwrap());
     let addr = start_app(&app);
     block_on(async {
-        files.put("aaa", Kind::Exclude, &[1000]);
+        files.put("aaa", ViewKind::Exclude, &[1000]);
         assert!(!app.reload_views().await, "nothing served changed");
         let v = views_listing(addr).await;
         let e = v["aaa"].error.as_deref().unwrap_or_default();
@@ -3164,9 +3169,7 @@ async fn post_score(addr: SocketAddr, body: &str) -> (StatusCode, axum::http::He
 
 /// Python's `SparseKNN.score` (on the view's model): score bits.
 fn python_score(m: &Model, req: &similaripy_core::serving::ScoreRequest) -> Vec<u32> {
-    let block = BlockSize::Auto
-        .resolve(m.n_recommendable(), usize::MAX)
-        .unwrap();
+    let block = BlockSize::Auto.resolve(m.n_recommendable(), usize::MAX);
     bits(&score(m, block, req).unwrap())
 }
 

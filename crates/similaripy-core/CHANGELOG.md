@@ -29,9 +29,12 @@ First release, beside SimilariPy 1.0.0.
   non-negative values and check `logbase`, `k1`, `b`, `delta`.
 - `CsrView::new(indptr, indices, data, n_cols)`: a checked view (a serving
   model's S).
-- `serving`: `Model` (build, trim to candidate columns, `Layout`, save,
-  `load` / `unsafe load_mapped`, views, counts `n_ids` / `n_recommendable`),
-  `Worker` (outputs replaced per call, `Stats::since`) and the free
-  `recommend` / `score` / `recommend_batch` /
-  `score_batch`, named views (`ViewTable`). Saved format 1.
+- `serving`: `Model` (`Model::new(s, &Build { ids, candidate_ids, layout })`:
+  the `candidate_ids` trim in the core, unknown ids ignored; save,
+  `load` / `unsafe load_mapped`, `Clone`, counts `n_ids` /
+  `n_recommendable`), `Worker` (outputs replaced per call, `Stats::since`),
+  `recommend_batch` (a `ScoredLists`) / `score_batch`, named views
+  (`ViewTable`, `ViewKind`, `Modified`: `FromStr`). Saved format 1.
+- `BlockSize` (`Auto`, `Off`, `Size(NonZeroUsize)`): the column block of the
+  similarity and serving computations (speed only, never the results).
 - MSRV 1.88.

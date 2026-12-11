@@ -23,7 +23,7 @@ use object_store::local::LocalFileSystem;
 use object_store::prefix::PrefixStore;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
 use similaripy_core::serving::valid_name;
-use similaripy_core::serving::{Kind, Record, View, ViewTable};
+use similaripy_core::serving::{Record, View, ViewKind, ViewTable};
 
 use crate::log::{self, Level};
 use crate::metrics::Counter;
@@ -607,7 +607,7 @@ impl Write<'_> {
     pub async fn put_view(
         &mut self,
         name: &str,
-        kind: Kind,
+        kind: ViewKind,
         ids: &[i64],
     ) -> Result<(Record, usize, usize), Fail> {
         let (store, cfg, table) = (self.store, self.cfg, self.table);
@@ -661,8 +661,8 @@ impl Write<'_> {
             return Err(past_max(name, cfg.max_views));
         }
         // The call's counts: ids as passed (duplicates counted), unknown ones.
-        let (_, a, unknown_a) = table.mask_of_ids(Kind::Include, add);
-        let (_, b, unknown_b) = table.mask_of_ids(Kind::Include, remove);
+        let (_, a, unknown_a) = table.mask_of_ids(ViewKind::Include, add);
+        let (_, b, unknown_b) = table.mask_of_ids(ViewKind::Include, remove);
         let counts = |rec| (rec, a + b, unknown_a + unknown_b);
         let (add, remove) = (set_of(add), set_of(remove));
         if let Some(id) = add.iter().find(|id| remove.binary_search(id).is_ok()) {

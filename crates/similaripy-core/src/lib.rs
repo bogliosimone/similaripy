@@ -72,15 +72,19 @@ pub mod serving {
     #[doc(hidden)]
     pub use crate::serve::views::Mask;
     pub use crate::serve::views::{
-        Change, Kind, Modified, Record, View, ViewTable, Views, valid_name,
+        Change, Modified, Record, View, ViewKind, ViewTable, Views, valid_name,
     };
     pub use crate::serve::{
-        BatchRequest, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
-        ScoreRequest, Stats, Worker, recommend, recommend_batch, score, score_batch,
+        BatchRequest, Build, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
+        ScoreRequest, ScoredLists, Stats, Worker, recommend_batch, score_batch,
     };
     /// The binding's pickles (`Model::parts` / `from_parts`).
     #[doc(hidden)]
     pub use crate::serve::{Entry, Parts};
+    /// `Worker`'s calls on a thread-local worker, a resolved block: the
+    /// binding's single calls.
+    #[doc(hidden)]
+    pub use crate::serve::{recommend, score};
 }
 
 /// Accumulator block in float32 entries (~1 MB): the smallest block

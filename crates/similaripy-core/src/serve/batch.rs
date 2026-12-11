@@ -124,22 +124,32 @@ pub struct ScoreBatchRequest<'a> {
     pub views: &'a [&'a Model],
 }
 
-/// Batch results, one list per user: (offsets, the caller's ids, scores).
-pub(crate) type Batch = (Vec<i64>, Vec<i64>, Vec<f32>);
+/// `recommend_batch`'s results, one list per user, flat as `Lists`: user
+/// u's are `ids[offsets[u]..offsets[u + 1]]`, with their `scores`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ScoredLists {
+    /// n_users + 1 offsets into `ids` and `scores`, from 0 to `ids.len()`.
+    pub offsets: Vec<i64>,
+    /// Every user's recommended ids (the caller's), one list after another.
+    pub ids: Vec<i64>,
+    /// Their scores, aligned with `ids`.
+    pub scores: Vec<f32>,
+}
 
 /// Each history through the single-request path on the current rayon pool,
 /// the block resolved once for the pool's threads, so user u's results
-/// equal `recommend` of that history with the batch's options bit for bit
+/// equal `Worker::recommend` of that history with the batch's options bit for bit
 /// when sorted (unsorted: the same items and scores, maybe in another order
 /// when the blocks differ).
 pub fn recommend_batch(
     model: &Model,
     block_size: BlockSize,
     b: &BatchRequest,
-) -> Result<Batch, Error> {
+) -> Result<ScoredLists, Error> {
     let (users, masked) = prepare(model, b)?;
     let model = masked.as_ref().unwrap_or(model);
-    let block = block_size.resolve(model.core.n_active, rayon::current_num_threads())?;
+    let block = block_size.resolve(model.core.n_active, rayon::current_num_threads());
     let rows: Vec<Vec<(u32, f32)>> = (0..users)
         .into_par_iter()
         // Small tasks: request cost varies 100x across users.
@@ -186,7 +196,7 @@ fn row(
 }
 
 /// The rows flat, in the caller's ids.
-fn assemble(model: &Model, rows: Vec<Vec<(u32, f32)>>) -> Batch {
+fn assemble(model: &Model, rows: Vec<Vec<(u32, f32)>>) -> ScoredLists {
     let total: usize = rows.iter().map(Vec::len).sum();
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0i64);
@@ -199,11 +209,15 @@ fn assemble(model: &Model, rows: Vec<Vec<(u32, f32)>>) -> Batch {
         }
         offsets.push(ids.len() as i64);
     }
-    (offsets, ids, scores)
+    ScoredLists {
+        offsets,
+        ids,
+        scores,
+    }
 }
 
-/// `score` per user on the current rayon pool (user u's scores equal
-/// `score` of that history and items bit for bit), flat: aligned with
+/// `Worker::score` per user on the current rayon pool (user u's scores
+/// equal its scores of that history and items bit for bit), flat: aligned with
 /// `items.ids` (user u's at `items.offsets[u]..items.offsets[u + 1]`).
 /// The block is resolved once, for the pool's threads.
 pub fn score_batch(
@@ -220,7 +234,7 @@ pub fn score_batch(
     let users = users(histories, weights)?;
     items.check("items", users)?;
     check_views(model, views)?;
-    let block = block_size.resolve(model.core.n_active, rayon::current_num_threads())?;
+    let block = block_size.resolve(model.core.n_active, rayon::current_num_threads());
     // user u's request
     let request = |u: usize| {
         let r = histories.span(u);

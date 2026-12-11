@@ -3,9 +3,10 @@
 //! kernel −6..−10%, serving 'auto' −5..−27%).
 //! Block size never changes results (same addition order), only speed.
 
+use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 
-use crate::{DEFAULT_BLOCK_SIZE, Error};
+use crate::DEFAULT_BLOCK_SIZE;
 
 /// Column block size, as the similarity functions' `block_size`: shared by the
 /// similarity driver and serving (a runtime setting of whoever serves the
@@ -18,21 +19,23 @@ pub enum BlockSize {
     Auto,
     /// One block (no blocking): for a lone request on an idle machine.
     Off,
-    /// Entries per block, > 0.
-    Size(usize),
+    /// Entries per block.
+    Size(NonZeroUsize),
 }
 
 impl BlockSize {
     /// The block for a model with `n_recommendable` columns
     /// (`Model::n_recommendable`) served by `threads` threads at once
     /// (`usize::MAX`: every core on the L2 busy, clamped to its cores); 0 =
-    /// one block.
-    pub fn resolve(self, n_recommendable: usize, threads: usize) -> Result<usize, Error> {
+    /// one block. `Worker::new` and the batch functions resolve their own;
+    /// the similarity driver, the binding's thread-local worker and the
+    /// server call it.
+    #[doc(hidden)]
+    pub fn resolve(self, n_recommendable: usize, threads: usize) -> usize {
         match self {
-            BlockSize::Auto => Ok(auto_block_size(n_recommendable, threads, 4)),
-            BlockSize::Off => Ok(0),
-            BlockSize::Size(0) => Err(Error::InvalidInput("block_size must be > 0".into())),
-            BlockSize::Size(n) => Ok(n),
+            BlockSize::Auto => auto_block_size(n_recommendable, threads, 4),
+            BlockSize::Off => 0,
+            BlockSize::Size(n) => n.get(),
         }
     }
 }

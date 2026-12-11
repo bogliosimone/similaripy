@@ -1,14 +1,14 @@
 //! `ViewFile`: the views store's file format (encode / decode, strict).
 
 use proptest::prelude::*;
-use similaripy_core::serving::{Kind, Modified};
+use similaripy_core::serving::{Modified, ViewKind};
 use similaripy_server::view_file::ViewFile;
 
-fn file(kind: Kind, ids: Vec<i64>) -> ViewFile {
+fn file(kind: ViewKind, ids: Vec<i64>) -> ViewFile {
     ViewFile {
         kind,
         version: 42,
-        modified: Modified::parse("2026-12-02T10:07:03.123456Z").unwrap(),
+        modified: "2026-12-02T10:07:03.123456Z".parse::<Modified>().unwrap(),
         ids,
     }
 }
@@ -22,7 +22,7 @@ fn refused(bytes: &[u8]) -> String {
 
 #[test]
 fn the_documented_example() {
-    let f = file(Kind::Include, vec![101, 7, 101]);
+    let f = file(ViewKind::Include, vec![101, 7, 101]);
     let text = "similaripy-view 1\nkind include\nversion 42\n\
                 modified 2026-12-02T10:07:03.123456Z\ncount 3\n101\n7\n101\n";
     assert_eq!(f.encode(), text.as_bytes());
@@ -36,7 +36,7 @@ fn round_trips_keep_ids_as_given() {
         vec![0],
         vec![i64::MIN, -1, i64::MAX, 3, 3, i64::MIN],
     ] {
-        for kind in [Kind::Include, Kind::Exclude] {
+        for kind in [ViewKind::Include, ViewKind::Exclude] {
             let f = file(kind, ids.clone());
             assert_eq!(ViewFile::decode(&f.encode()).unwrap(), f);
         }
@@ -45,10 +45,10 @@ fn round_trips_keep_ids_as_given() {
 
 #[test]
 fn round_trips_at_the_edges() {
-    let last = Modified::parse("9999-12-31T23:59:59.999999Z").unwrap();
+    let last = "9999-12-31T23:59:59.999999Z".parse::<Modified>().unwrap();
     for (version, modified) in [(1, 0), (u64::MAX, last.micros())] {
         let f = ViewFile {
-            kind: Kind::Exclude,
+            kind: ViewKind::Exclude,
             version,
             modified: Modified::from_micros(modified).unwrap(),
             ids: vec![i64::MIN, i64::MAX],
@@ -61,13 +61,13 @@ fn round_trips_at_the_edges() {
     let f = ViewFile::decode(loose.as_bytes()).unwrap();
     assert_eq!((f.version, f.ids), (42, vec![5, 0, 7]));
     // More ids than `count`: refused as fewer are.
-    let text = String::from_utf8(file(Kind::Include, vec![1]).encode()).unwrap() + "2\n";
+    let text = String::from_utf8(file(ViewKind::Include, vec![1]).encode()).unwrap() + "2\n";
     assert!(refused(text.as_bytes()).contains("count 1, 2 ids"));
 }
 
 #[test]
 fn every_header_error_is_a_view_file_error() {
-    let good = String::from_utf8(file(Kind::Exclude, vec![5, 6]).encode()).unwrap();
+    let good = String::from_utf8(file(ViewKind::Exclude, vec![5, 6]).encode()).unwrap();
     let cases = [
         ("similaripy-view 1\n", "similaripy-view 2\n", "line 1"),
         ("similaripy-view 1\n", "", "line 1"),
@@ -110,7 +110,7 @@ fn every_header_error_is_a_view_file_error() {
 #[test]
 fn a_file_cut_at_any_byte_is_refused() {
     for ids in [vec![], vec![101, 7, 101], vec![-12345678901234]] {
-        let bytes = file(Kind::Include, ids).encode();
+        let bytes = file(ViewKind::Include, ids).encode();
         for cut in 0..bytes.len() {
             refused(&bytes[..cut]);
         }
@@ -135,7 +135,7 @@ proptest! {
         ids in prop::collection::vec(any::<i64>(), 0..50),
     ) {
         let f = ViewFile {
-            kind: if include { Kind::Include } else { Kind::Exclude },
+            kind: if include { ViewKind::Include } else { ViewKind::Exclude },
             version,
             modified: Modified::from_micros(micros).unwrap(),
             ids,

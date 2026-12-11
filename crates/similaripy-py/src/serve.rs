@@ -16,10 +16,10 @@ use pyo3::types::PyDict;
 use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
 use similaripy_core::serving::{
-    BatchRequest, Entry, Layout, Lists, Model, Request, ScoreBatchRequest, ScoreRequest, recommend,
-    recommend_batch, score, score_batch,
+    BatchRequest, Build, Entry, Layout, Lists, Model, Request, ScoreBatchRequest, ScoreRequest,
+    recommend, recommend_batch, score, score_batch,
 };
-use similaripy_core::serving::{Change, Kind, Modified, Record, View, ViewTable, Views};
+use similaripy_core::serving::{Change, Modified, Record, View, ViewKind, ViewTable, Views};
 
 use crate::{to_py, with_pool};
 
@@ -34,7 +34,9 @@ pub(crate) fn block_size(v: &Bound<'_, PyAny>) -> PyResult<BlockSize> {
         return Ok(BlockSize::Auto);
     }
     match v.extract::<usize>() {
-        Ok(n) if n > 0 && !v.is_instance_of::<pyo3::types::PyBool>() => Ok(BlockSize::Size(n)),
+        Ok(n) if n > 0 && !v.is_instance_of::<pyo3::types::PyBool>() => {
+            Ok(BlockSize::Size(n.try_into().expect("n > 0")))
+        }
         _ => Err(PyValueError::new_err(format!(
             "block_size must be 'auto', None (no blocking) or an integer > 0, got {}",
             v.repr()?
@@ -61,7 +63,7 @@ fn block_size_py(py: Python<'_>, b: BlockSize) -> PyResult<Py<PyAny>> {
     Ok(match b {
         BlockSize::Auto => "auto".into_pyobject(py)?.into_any().unbind(),
         BlockSize::Off => py.None(),
-        BlockSize::Size(n) => n.into_pyobject(py)?.into_any().unbind(),
+        BlockSize::Size(n) => n.get().into_pyobject(py)?.into_any().unbind(),
     })
 }
 
@@ -124,25 +126,25 @@ pub struct PyModel {
 }
 
 impl PyModel {
-    fn wrap(model: Model, block_size: BlockSize) -> Result<Self, similaripy_core::Error> {
-        let block = block_size.resolve(model.n_recommendable(), usize::MAX)?;
-        Ok(Self {
+    fn wrap(model: Model, block_size: BlockSize) -> Self {
+        let block = block_size.resolve(model.n_recommendable(), usize::MAX);
+        Self {
             views: ViewTable::new(&model),
             model,
             block_size,
             block,
-        })
+        }
     }
 }
 
 #[pymethods]
 impl PyModel {
     /// S (n × n CSR over the original ids, any rows: read in place, never
-    /// changed), `ext` (external id per original id, None = column
-    /// indices) and `keep` (one flag per column, None = all: S trimmed to
-    /// them first, then ordered), in `layout`.
+    /// changed), `ids` (external id per original id, None = column
+    /// indices) and `candidate_ids` (None = all: S trimmed to them first,
+    /// then ordered; unknown ids ignored), in `layout`: `Model::new`.
     #[new]
-    #[pyo3(signature = (*, indptr, indices, data, n, ext, keep, layout, block_size, num_threads))]
+    #[pyo3(signature = (*, indptr, indices, data, n, ids, candidate_ids, layout, block_size, num_threads))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -150,21 +152,23 @@ impl PyModel {
         indices: PyReadonlyArray1<'_, i32>,
         data: PyReadonlyArray1<'_, f32>,
         n: usize,
-        ext: Option<PyReadonlyArray1<'_, i64>>,
-        keep: Option<PyReadonlyArray1<'_, bool>>,
+        ids: Option<PyReadonlyArray1<'_, i64>>,
+        candidate_ids: Option<PyReadonlyArray1<'_, i64>>,
         layout: &str,
         block_size: &Bound<'_, PyAny>,
         num_threads: usize,
     ) -> PyResult<Self> {
-        let order = self::layout(layout)?;
+        let layout = self::layout(layout)?; // first: Python's error order
         let block = self::block_size(block_size)?;
         let (indptr, indices, data) = (indptr.as_slice()?, indices.as_slice()?, data.as_slice()?);
-        let ext = ext.map(|e| e.as_slice().map(<[i64]>::to_vec)).transpose()?;
-        let keep = slice(&keep)?;
+        let build = Build {
+            ids: slice(&ids)?,
+            candidate_ids: slice(&candidate_ids)?,
+            layout,
+        };
         py.detach(|| {
             let s = CsrView::new(indptr, indices, data, n)?;
-            with_pool(num_threads, || Model::new(s, ext, keep, order))
-                .and_then(|m| Self::wrap(m, block))
+            with_pool(num_threads, || Model::new(s, &build)).map(|m| Self::wrap(m, block))
         })
         .map_err(to_py)
     }
@@ -209,11 +213,11 @@ impl PyModel {
             let m = with_pool(0, || {
                 Model::from_parts(indptr, pairs, new_to_old, n_cols, ext)
             })
-            .and_then(|m| Self::wrap(m, block))?;
+            .map(|m| Self::wrap(m, block))?;
             let views = views
                 .into_iter()
                 .map(|(name, kind, version, modified, bits)| {
-                    let mask = m.views.mask_of_bits(Kind::parse(&kind)?, bits)?;
+                    let mask = m.views.mask_of_bits(kind.parse::<ViewKind>()?, bits)?;
                     Ok((
                         name,
                         View::new(mask, version, Modified::from_micros(modified)?),
@@ -246,7 +250,7 @@ impl PyModel {
             true => unsafe { Model::load_mapped(&path) },
             false => Model::load(&path),
         };
-        py.detach(|| with_pool(0, load).and_then(|m| Self::wrap(m, block)))
+        py.detach(|| with_pool(0, load).map(|m| Self::wrap(m, block)))
             .map_err(to_py)
     }
 
@@ -292,7 +296,7 @@ impl PyModel {
     ) -> PyResult<Bound<'py, PyDict>> {
         let ids = ids.as_slice()?;
         let c = py
-            .detach(|| self.views.set(name, Kind::parse(kind)?, ids))
+            .detach(|| self.views.set(name, kind.parse::<ViewKind>()?, ids))
             .map_err(to_py)?;
         change(py, &c)
     }
@@ -323,7 +327,7 @@ impl PyModel {
         py: Python<'py>,
         name: &str,
     ) -> PyResult<(&'static str, Arr<'py, i64>)> {
-        let (kind, ids) = py.detach(|| self.views.get(name)).map_err(to_py)?;
+        let (kind, ids) = py.detach(|| self.views.ids(name)).map_err(to_py)?;
         Ok((kind.as_str(), ids.into_pyarray(py)))
     }
 
@@ -408,10 +412,14 @@ impl PyModel {
             views: &views,
         };
         let (model, block_size) = (&self.model, self.block_size);
-        let (o, i, s) = py
+        let r = py
             .detach(|| with_pool(num_threads, || recommend_batch(model, block_size, &b)))
             .map_err(to_py)?;
-        Ok((o.into_pyarray(py), i.into_pyarray(py), s.into_pyarray(py)))
+        Ok((
+            r.offsets.into_pyarray(py),
+            r.ids.into_pyarray(py),
+            r.scores.into_pyarray(py),
+        ))
     }
 
     /// The scores of `items` for one history, aligned with `items`.

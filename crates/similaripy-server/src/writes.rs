@@ -19,7 +19,7 @@ use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use similaripy_core::serving::valid_name;
-use similaripy_core::serving::{Kind, Record};
+use similaripy_core::serving::{Record, ViewKind};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::config::secs;
@@ -238,7 +238,7 @@ impl App {
     }
 
     async fn put_view(&self, name: &str, q: SetView) -> Result<(Record, usize, usize), Fail> {
-        let kind = Kind::parse(&q.kind)?;
+        let kind = q.kind.parse::<ViewKind>()?;
         self.write_views(async |w| w.put_view(name, kind, &q.ids).await)
             .await
     }
@@ -344,7 +344,7 @@ async fn get_view(
     Extension(Id(id)): Extension<Id>,
     Path(name): Path<String>,
 ) -> Response {
-    match app.state().table.get(&name) {
+    match app.state().table.ids(&name) {
         Ok((kind, ids)) => json(
             StatusCode::OK,
             &serde_json::json!({ "ids": ids, "kind": kind.as_str() }),

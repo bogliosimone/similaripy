@@ -18,6 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,27 +31,31 @@ use crate::{Error, Reason};
 
 /// What a view's list means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub enum ViewKind {
     /// Only these items can be recommended.
     Include,
     /// These items are never recommended.
     Exclude,
 }
 
-impl Kind {
+impl ViewKind {
     /// `"include"` or `"exclude"`.
     pub fn as_str(self) -> &'static str {
         match self {
-            Kind::Include => "include",
-            Kind::Exclude => "exclude",
+            ViewKind::Include => "include",
+            ViewKind::Exclude => "exclude",
         }
     }
+}
 
-    /// `"include"` or `"exclude"`; anything else is `Reason::ViewKind`.
-    pub fn parse(s: &str) -> Result<Self, Error> {
+/// `"include"` or `"exclude"`; anything else is `Reason::ViewKind`.
+impl FromStr for ViewKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
         match s {
-            "include" => Ok(Kind::Include),
-            "exclude" => Ok(Kind::Exclude),
+            "include" => Ok(ViewKind::Include),
+            "exclude" => Ok(ViewKind::Exclude),
             _ => refused(
                 Reason::ViewKind,
                 format!("kind must be \"include\" or \"exclude\", got {s:?}"),
@@ -95,9 +100,13 @@ impl Modified {
             .map_or(0, |d| d.as_micros() as u64);
         Ok(Self(now.max(last + 1).min(MAX_MICROS)))
     }
+}
 
-    /// The text form, strictly: what `Display` writes, nothing else.
-    pub fn parse(s: &str) -> Result<Self, Error> {
+/// The text form, strictly: what `Display` writes, nothing else.
+impl FromStr for Modified {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Error> {
         let bad = || {
             invalid(format!(
                 "modified: {s:?} is not YYYY-MM-DDTHH:MM:SS.ffffffZ"
@@ -200,7 +209,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 #[derive(Debug)]
 pub struct Mask {
     model: Model,
-    kind: Kind,
+    kind: ViewKind,
     known: usize,
     allowed: usize,
 }
@@ -208,10 +217,14 @@ pub struct Mask {
 impl Mask {
     /// Bits past `n_items` cleared first, so two masks of the same items
     /// compare equal (`set`'s and `update`'s no-change check).
-    fn new(base: &Model, kind: Kind, mut allowed: Vec<u64>) -> Self {
+    fn new(base: &Model, kind: ViewKind, mut allowed: Vec<u64>) -> Self {
         clear_tail(&mut allowed, base.core.n_items());
         let (n, set) = (base.core.n_items(), count(&allowed, base.core.n_items()));
-        let known = if kind == Kind::Include { set } else { n - set };
+        let known = if kind == ViewKind::Include {
+            set
+        } else {
+            n - set
+        };
         Self {
             known,
             allowed: count(&allowed, base.core.n_active()),
@@ -230,7 +243,7 @@ impl Mask {
     /// The view's list as bits over internal ids (tail bits past `n` clear).
     fn list(&self, n: usize) -> Vec<u64> {
         let mut l = self.bits().to_vec();
-        if self.kind == Kind::Exclude {
+        if self.kind == ViewKind::Exclude {
             for w in &mut l {
                 *w = !*w;
             }
@@ -240,7 +253,7 @@ impl Mask {
     }
 
     /// Include or exclude.
-    pub fn kind(&self) -> Kind {
+    pub fn kind(&self) -> ViewKind {
         self.kind
     }
 }
@@ -306,7 +319,7 @@ pub struct Record {
     /// The view's name.
     pub name: String,
     /// Include or exclude.
-    pub kind: Kind,
+    pub kind: ViewKind,
     /// 1 at creation, +1 per change.
     pub version: u64,
     /// When it last changed.
@@ -439,7 +452,7 @@ impl ViewTable {
 
     /// A view's content from `ids`, with the call's counts (given, unknown).
     #[doc(hidden)] // the server's views store
-    pub fn mask_of_ids(&self, kind: Kind, ids: &[i64]) -> (Mask, usize, usize) {
+    pub fn mask_of_ids(&self, kind: ViewKind, ids: &[i64]) -> (Mask, usize, usize) {
         let (list, unknown) = self.base.core.bits_of(ids);
         (self.mask_of_list(kind, list), ids.len(), unknown)
     }
@@ -447,7 +460,7 @@ impl ViewTable {
     /// A view's content from a mask's words (`View::bits` of a view over
     /// this model: a pickle). Checked for length only.
     #[doc(hidden)] // the binding's pickles
-    pub fn mask_of_bits(&self, kind: Kind, allowed: Vec<u64>) -> Result<Mask, Error> {
+    pub fn mask_of_bits(&self, kind: ViewKind, allowed: Vec<u64>) -> Result<Mask, Error> {
         if allowed.len() != words(self.base.core.n_items()) {
             return invalid("view mask: one bit per item expected");
         }
@@ -455,8 +468,8 @@ impl ViewTable {
     }
 
     /// The mask of a list (tail bits clear) of `kind`.
-    fn mask_of_list(&self, kind: Kind, mut list: Vec<u64>) -> Mask {
-        if kind == Kind::Exclude {
+    fn mask_of_list(&self, kind: ViewKind, mut list: Vec<u64>) -> Mask {
+        if kind == ViewKind::Exclude {
             for w in &mut list {
                 *w = !*w;
             }
@@ -466,7 +479,7 @@ impl ViewTable {
 
     /// Creates or replaces view `name` (rule 4's whole replace). The same
     /// kind and mask as now: no change (version and modified kept).
-    pub fn set(&self, name: &str, kind: Kind, ids: &[i64]) -> Result<Change, Error> {
+    pub fn set(&self, name: &str, kind: ViewKind, ids: &[i64]) -> Result<Change, Error> {
         check_name(name)?;
         let (mask, given, unknown) = self.mask_of_ids(kind, ids);
         let mask = Arc::new(mask);
@@ -589,7 +602,7 @@ impl ViewTable {
     }
 
     /// View `name`'s kind and list: the ids the model knows, ascending.
-    pub fn get(&self, name: &str) -> Result<(Kind, Vec<i64>), Error> {
+    pub fn ids(&self, name: &str) -> Result<(ViewKind, Vec<i64>), Error> {
         check_name(name)?;
         let views = self.load();
         let Some(v) = views.get(name) else {
@@ -712,7 +725,7 @@ mod tests {
         ] {
             let m = Modified::from_micros(us).unwrap();
             assert_eq!(m.to_string(), s);
-            assert_eq!(Modified::parse(s).unwrap(), m);
+            assert_eq!(s.parse::<Modified>().unwrap(), m);
         }
         assert!(Modified::from_micros(MAX_MICROS + 1).is_err());
         for bad in [
@@ -726,13 +739,13 @@ mod tests {
             "2026-12-02T10:07:03.12345xZ",
             "+026-12-02T10:07:03.123456Z",
         ] {
-            assert!(Modified::parse(bad).is_err(), "{bad}");
+            assert!(bad.parse::<Modified>().is_err(), "{bad}");
         }
         // Every day of a few years round-trips through the text.
         if !cfg!(miri) {
             for day in (0..20_000u64).step_by(7) {
                 let m = Modified(day * MICROS_PER_DAY + 3_723_000_001);
-                assert_eq!(Modified::parse(&m.to_string()).unwrap(), m);
+                assert_eq!(m.to_string().parse::<Modified>().unwrap(), m);
             }
         }
         // After `last` even when the clock isn't; refused past the year 9999.
@@ -742,11 +755,14 @@ mod tests {
 
     #[test]
     fn kinds_and_common() {
-        assert_eq!(Kind::parse("include").unwrap(), Kind::Include);
-        assert_eq!(Kind::parse(Kind::Exclude.as_str()).unwrap(), Kind::Exclude);
+        assert_eq!("include".parse::<ViewKind>().unwrap(), ViewKind::Include);
+        assert_eq!(
+            ViewKind::Exclude.as_str().parse::<ViewKind>().unwrap(),
+            ViewKind::Exclude
+        );
         for bad in ["", "Include", "both"] {
             assert!(matches!(
-                Kind::parse(bad),
+                bad.parse::<ViewKind>(),
                 Err(Error::Request(Reason::ViewKind, _))
             ));
         }
