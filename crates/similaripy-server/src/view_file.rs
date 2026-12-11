@@ -5,7 +5,7 @@
 //!
 //! Cold code: files, never the request path.
 
-use similaripy_core::serving::{Kind, Modified};
+use similaripy_core::serving::{Modified, ViewKind};
 
 /// One view in a server's views store: its state and its ids as given (order,
 /// duplicates and ids a model doesn't know kept, so a later model finds
@@ -25,7 +25,7 @@ use similaripy_core::serving::{Kind, Modified};
 /// `count` and the last `\n` catch a file cut at any byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewFile {
-    pub kind: Kind,
+    pub kind: ViewKind,
     pub version: u64,
     pub modified: Modified,
     pub ids: Vec<i64>,
@@ -80,12 +80,15 @@ impl ViewFile {
             header(4, "modified")?,
             header(5, "count")?,
         );
-        let kind = Kind::parse(kind).map_err(|_| bad(2, "kind include or exclude"))?;
+        let kind = kind
+            .parse::<ViewKind>()
+            .map_err(|_| bad(2, "kind include or exclude"))?;
         let version = match version.parse::<u64>() {
             Ok(v) if v >= 1 => v,
             _ => return Err(bad(3, "version: an integer >= 1")),
         };
-        let modified = Modified::parse(modified)
+        let modified = modified
+            .parse::<Modified>()
             .map_err(|_| bad(4, "modified: YYYY-MM-DDTHH:MM:SS.ffffffZ"))?;
         let count: usize = count.parse().map_err(|_| bad(5, "count: an integer"))?;
         // Every id line takes 2 bytes or more: a huge `count` reserves at most

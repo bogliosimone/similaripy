@@ -51,12 +51,12 @@ pub struct Request<'a> {
     pub exclude_ids: Option<&'a [i64]>,
     /// Best first; false = the same items in any order (no sort).
     pub sorted: bool,
-    /// More views of the served model (`Model::view` of the same base, at
-    /// most `MAX_VIEWS`): an item must be allowed by every one, ANDed with the
-    /// served model's mask and `include_ids`. Up to two masks in all cost
-    /// what one view costs; three or more pay a test per mask for each
-    /// candidate (+15..+50% per request vs the same AND as one view):
-    /// for a combination served often, build it once (`view` of a view).
+    /// More views of the served model (`View::model` of a view in its
+    /// `ViewTable`, at most `MAX_VIEWS`): an item must be allowed by every
+    /// one, ANDed with the served model's mask and `include_ids`. Up to two
+    /// masks in all cost what one view costs; three or more pay a test per
+    /// mask for each candidate (+15..+50% per request vs the same AND as one
+    /// view): for a combination served often, set it as one view.
     pub views: &'a [&'a Model],
 }
 
@@ -171,12 +171,10 @@ impl std::fmt::Debug for Worker {
 
 impl Worker {
     /// A worker for `model` served by `threads` threads at once (each with
-    /// its own worker): the block size resolved here, once (`BlockSize::resolve`).
+    /// its own worker): `block_size` resolved here, once (`block`).
     /// No buffers until the first request.
-    pub fn new(model: &Model, block_size: BlockSize, threads: usize) -> Result<Self, Error> {
-        Ok(Self::with_block(
-            block_size.resolve(model.core.n_active, threads)?,
-        ))
+    pub fn new(model: &Model, block_size: BlockSize, threads: usize) -> Self {
+        Self::with_block(block_size.resolve(model.core.n_active, threads))
     }
 
     fn with_block(block: usize) -> Self {
@@ -348,7 +346,8 @@ pub(super) fn check_views(model: &Model, views: &[&Model]) -> Result<(), Error> 
 }
 
 /// `Worker::score` on the calling thread's implicit worker, with a resolved
-/// `block` (`BlockSize::resolve`).
+/// `block` (`BlockSize::resolve`): the binding's single calls. Rust callers
+/// use a `Worker`.
 pub fn score(model: &Model, block: usize, req: &ScoreRequest) -> Result<Vec<f32>, Error> {
     let mut out = Vec::new();
     with_worker(block, |w| w.score(model, req, &mut out))?;
@@ -363,7 +362,8 @@ pub(super) fn caller_id(model: &Model) -> impl Fn(u32) -> i64 + '_ {
 }
 
 /// `Worker::recommend` on the calling thread's implicit worker, with a
-/// resolved `block` (`BlockSize::resolve`).
+/// resolved `block` (`BlockSize::resolve`): the binding's single calls. Rust
+/// callers use a `Worker`.
 pub fn recommend(
     model: &Model,
     block: usize,
@@ -1070,13 +1070,13 @@ mod tests {
             let mut out = (vec![], vec![]);
             w.recommend(&m, r, &mut out.0, &mut out.1).map(|()| out)
         };
-        let mut w = Worker::new(&m, BlockSize::Off, 1).unwrap();
+        let mut w = Worker::new(&m, BlockSize::Off, 1);
         run(&mut w, &req(&[1])).unwrap(); // warm
         PANIC.set(true);
         let hit = catch_unwind(AssertUnwindSafe(|| run(&mut w, &req(&[2]))));
         PANIC.set(false);
         assert!(hit.is_err());
-        let fresh = run(&mut Worker::new(&m, BlockSize::Off, 1).unwrap(), &req(&[1])).unwrap();
+        let fresh = run(&mut Worker::new(&m, BlockSize::Off, 1), &req(&[1])).unwrap();
         assert_eq!(fresh, (vec![1], vec![1.0]));
         assert_eq!(run(&mut w, &req(&[1])).unwrap(), fresh);
         // The implicit worker of the free functions too.

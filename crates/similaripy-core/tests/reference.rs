@@ -301,7 +301,7 @@ mod driver {
                 prop_oneof![
                     Just(BlockSize::Off),
                     Just(BlockSize::Auto),
-                    (1..=n).prop_map(BlockSize::Size)
+                    (1..=n).prop_map(|b| BlockSize::Size(b.try_into().unwrap()))
                 ],
                 prop_oneof![Just(ColumnOrder::Popularity), Just(ColumnOrder::Original)],
             )

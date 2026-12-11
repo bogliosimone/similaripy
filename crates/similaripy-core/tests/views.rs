@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use similaripy_core::serving::{Kind, Modified, Record, View, ViewTable, Views};
-use similaripy_core::serving::{Layout, MAX_VIEWS, Model, Request, recommend};
+use similaripy_core::serving::{Build, Layout, MAX_VIEWS, Model, Request, recommend};
+use similaripy_core::serving::{Modified, Record, View, ViewKind, ViewTable, Views};
 use similaripy_core::{CsrView, Error, Reason};
 
 /// An id no item has.
@@ -26,7 +26,7 @@ struct Case {
 
 #[derive(Debug, Clone)]
 enum Op {
-    Set(usize, Kind, Vec<i64>),
+    Set(usize, ViewKind, Vec<i64>),
     Update(usize, Vec<i64>, Vec<i64>),
     Delete(usize),
     Get(usize),
@@ -49,8 +49,8 @@ fn arb_ids(n: usize) -> impl Strategy<Value = Vec<i64>> {
     )
 }
 
-fn arb_kind() -> impl Strategy<Value = Kind> {
-    prop_oneof![Just(Kind::Include), Just(Kind::Exclude)]
+fn arb_kind() -> impl Strategy<Value = ViewKind> {
+    prop_oneof![Just(ViewKind::Include), Just(ViewKind::Exclude)]
 }
 
 fn arb_op(n: usize) -> impl Strategy<Value = Op> {
@@ -90,8 +90,17 @@ fn model(c: &Case) -> Model {
         indptr.push(indices.len() as i64);
     }
     let s = CsrView::new(&indptr, &indices, &data, n).unwrap();
-    let ext = (0..n).map(ext).collect();
-    Model::new(s, Some(ext), c.keep.as_deref(), Layout::Popularity).unwrap()
+    let ext: Vec<i64> = (0..n).map(ext).collect();
+    let cand: Option<Vec<i64>> = c
+        .keep
+        .as_ref()
+        .map(|k| (0..n).filter(|&j| k[j]).map(|j| ext[j]).collect());
+    let build = Build {
+        ids: Some(&ext),
+        candidate_ids: cand.as_deref(),
+        layout: Layout::Popularity,
+    };
+    Model::new(s, &build).unwrap()
 }
 
 /// Which items the model has (a row or a kept column) and which can be
@@ -113,7 +122,7 @@ fn reference_items(c: &Case) -> (BTreeSet<i64>, BTreeSet<i64>) {
 
 #[derive(Debug, Clone)]
 struct RefView {
-    kind: Kind,
+    kind: ViewKind,
     /// The known ids of the list.
     list: BTreeSet<i64>,
     version: u64,
@@ -127,7 +136,7 @@ fn reason<T: std::fmt::Debug>(r: Result<T, Error>) -> Reason {
     }
 }
 
-fn fields(r: &Record) -> (String, Kind, u64, Modified, usize, usize) {
+fn fields(r: &Record) -> (String, ViewKind, u64, Modified, usize, usize) {
     (
         r.name.clone(),
         r.kind,
@@ -147,8 +156,8 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
     // A record's fields (Record is non_exhaustive: compared as a tuple).
     let record = |name: &str, v: &RefView| {
         let allowed = match v.kind {
-            Kind::Include => v.list.intersection(&served).count(),
-            Kind::Exclude => served.difference(&v.list).count(),
+            ViewKind::Include => v.list.intersection(&served).count(),
+            ViewKind::Exclude => served.difference(&v.list).count(),
         };
         (
             name.to_string(),
@@ -230,11 +239,11 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                 let name = NAMES[*i];
                 match r.get(name) {
                     Some(v) => {
-                        let (kind, ids) = table.get(name).unwrap();
+                        let (kind, ids) = table.ids(name).unwrap();
                         prop_assert_eq!(kind, v.kind);
                         prop_assert_eq!(ids, v.list.iter().copied().collect::<Vec<_>>());
                     }
-                    None => prop_assert_eq!(reason(table.get(name)), Reason::UnknownView),
+                    None => prop_assert_eq!(reason(table.ids(name)), Reason::UnknownView),
                 }
             }
             Op::Request(idx, hist, k) => {
@@ -253,13 +262,13 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                 for n in &names {
                     let v = &r[n];
                     match v.kind {
-                        Kind::Include => {
+                        ViewKind::Include => {
                             include = Some(match include {
                                 None => v.list.clone(),
                                 Some(s) => s.intersection(&v.list).copied().collect(),
                             })
                         }
-                        Kind::Exclude => exclude.extend(&v.list),
+                        ViewKind::Exclude => exclude.extend(&v.list),
                     }
                 }
                 let include: Option<Vec<i64>> = include.map(|s| s.into_iter().collect());
@@ -317,7 +326,14 @@ fn small_model(n: usize) -> Model {
     let indices: Vec<i32> = (1..n as i32).collect();
     let data = vec![1.0f32; n - 1];
     let s = CsrView::new(&indptr, &indices, &data, n).unwrap();
-    Model::new(s, None, None, Layout::Original).unwrap()
+    Model::new(
+        s,
+        &Build {
+            layout: Layout::Original,
+            ..Build::default()
+        },
+    )
+    .unwrap()
 }
 
 #[test]
@@ -326,7 +342,7 @@ fn names_limits_and_errors() {
     let t = ViewTable::new(&m);
     for bad in ["", "In_stock", "a:b", "a/b", &"x".repeat(65)] {
         assert_eq!(
-            reason(t.set(bad, Kind::Include, &[1])),
+            reason(t.set(bad, ViewKind::Include, &[1])),
             Reason::ViewName,
             "{bad}"
         );
@@ -334,10 +350,10 @@ fn names_limits_and_errors() {
     for bad in ["", "V", &"x".repeat(65)] {
         assert_eq!(reason(t.update(bad, &[1], &[])), Reason::ViewName);
         assert_eq!(reason(t.delete(bad)), Reason::ViewName);
-        assert_eq!(reason(t.get(bad)), Reason::ViewName);
+        assert_eq!(reason(t.ids(bad)), Reason::ViewName);
     }
     assert!(t.list().is_empty());
-    t.set("v", Kind::Include, &[1, 2]).unwrap();
+    t.set("v", ViewKind::Include, &[1, 2]).unwrap();
     let names = vec!["v"; MAX_VIEWS + 1];
     let views = t.load();
     let mut out = vec![];
@@ -351,25 +367,30 @@ fn names_limits_and_errors() {
     assert_eq!(reason(t.update("w", &[1], &[])), Reason::UnknownView);
     assert_eq!(reason(t.update("v", &[3, 1], &[2, 3])), Reason::ViewUpdate);
     // No change: empty lists, ids already in or out; version and modified kept.
-    let before = t.set("v", Kind::Include, &[2, 1, 1]).unwrap().record;
+    let before = t.set("v", ViewKind::Include, &[2, 1, 1]).unwrap().record;
     assert_eq!(before.version, 1);
     for (add, remove) in [(&[][..], &[][..]), (&[1, 2], &[5, 99]), (&[], &[UNKNOWN])] {
         assert_eq!(t.update("v", add, remove).unwrap().record, before);
     }
     // The same known ids with other unknown ones: no change in process.
     assert_eq!(
-        t.set("v", Kind::Include, &[1, 2, UNKNOWN]).unwrap().record,
+        t.set("v", ViewKind::Include, &[1, 2, UNKNOWN])
+            .unwrap()
+            .record,
         before
     );
     // The same list as the other kind: a change.
     assert_eq!(
-        t.set("v", Kind::Exclude, &[1, 2]).unwrap().record.version,
+        t.set("v", ViewKind::Exclude, &[1, 2])
+            .unwrap()
+            .record
+            .version,
         2
     );
     // A view deleted and created again starts at 1, with a later modified.
     t.delete("v").unwrap();
     assert_eq!(reason(t.delete("v")), Reason::UnknownView);
-    let again = t.set("v", Kind::Exclude, &[1, 2]).unwrap().record;
+    let again = t.set("v", ViewKind::Exclude, &[1, 2]).unwrap().record;
     assert_eq!(again.version, 1);
     assert!(again.modified > before.modified);
 }
@@ -378,9 +399,9 @@ fn names_limits_and_errors() {
 fn a_picture_outlives_changes() {
     let m = small_model(10);
     let t = ViewTable::new(&m);
-    t.set("v", Kind::Include, &[1]).unwrap();
+    t.set("v", ViewKind::Include, &[1]).unwrap();
     let old: std::sync::Arc<Views> = t.load_full();
-    t.set("v", Kind::Include, &[2]).unwrap();
+    t.set("v", ViewKind::Include, &[2]).unwrap();
     t.delete("v").unwrap();
     assert_eq!(old.get("v").unwrap().model().n_allowed(), 1);
     assert!(t.load().is_empty());
@@ -390,8 +411,8 @@ fn a_picture_outlives_changes() {
 fn install_keeps_states_and_later_changes_stamp_after() {
     let m = small_model(10);
     let t = ViewTable::new(&m);
-    t.set("a", Kind::Include, &[1, 2, 3]).unwrap();
-    t.set("b", Kind::Exclude, &[4]).unwrap();
+    t.set("a", ViewKind::Include, &[1, 2, 3]).unwrap();
+    t.set("b", ViewKind::Exclude, &[4]).unwrap();
     t.update("b", &[5], &[]).unwrap();
     let before = t.list();
     // A pickle's round trip: each view's mask words and state.
@@ -408,19 +429,19 @@ fn install_keeps_states_and_later_changes_stamp_after() {
     copy.install(parts).unwrap();
     assert_eq!(copy.list(), before);
     for n in ["a", "b"] {
-        assert_eq!(copy.get(n).unwrap(), t.get(n).unwrap());
+        assert_eq!(copy.ids(n).unwrap(), t.ids(n).unwrap());
     }
     // A far-future modified installed: the next change is after it.
-    let future = Modified::parse("9000-01-01T00:00:00.000000Z").unwrap();
-    let (mask, ..) = copy.mask_of_ids(Kind::Include, &[1]);
+    let future = "9000-01-01T00:00:00.000000Z".parse::<Modified>().unwrap();
+    let (mask, ..) = copy.mask_of_ids(ViewKind::Include, &[1]);
     copy.install(vec![("a".into(), View::new(mask, 41, future))])
         .unwrap();
     assert_eq!(copy.list().len(), 1);
-    let r = copy.set("a", Kind::Include, &[2]).unwrap().record;
+    let r = copy.set("a", ViewKind::Include, &[2]).unwrap().record;
     assert_eq!(r.version, 42);
     assert!(r.modified > future);
     // Refused: version 0, a name twice, a bad name, a mask of another model or size.
-    let ok = |t: &ViewTable| t.mask_of_ids(Kind::Include, &[1]).0;
+    let ok = |t: &ViewTable| t.mask_of_ids(ViewKind::Include, &[1]).0;
     let m0 = Modified::from_micros(0).unwrap();
     assert!(
         copy.install(vec![("a".into(), View::new(ok(&copy), 0, m0))])
@@ -442,7 +463,7 @@ fn install_keeps_states_and_later_changes_stamp_after() {
         copy.install(vec![("a".into(), View::new(ok(&other), 1, m0))])
             .is_err()
     );
-    assert!(copy.mask_of_bits(Kind::Include, vec![0; 2]).is_err());
+    assert!(copy.mask_of_bits(ViewKind::Include, vec![0; 2]).is_err());
     // A refused install changes nothing.
     assert_eq!(copy.list()[0].version, 42);
 }
@@ -455,7 +476,7 @@ fn concurrent_writers_lose_no_change() {
     let n = threads * per + 1;
     let m = small_model(n);
     let t = ViewTable::new(&m);
-    t.set("stock", Kind::Exclude, &[]).unwrap();
+    t.set("stock", ViewKind::Exclude, &[]).unwrap();
     std::thread::scope(|s| {
         for w in 0..threads {
             let t = &t;
@@ -467,12 +488,12 @@ fn concurrent_writers_lose_no_change() {
         }
         s.spawn(|| {
             for i in 0..per {
-                t.set("other", Kind::Include, &[i as i64]).unwrap();
+                t.set("other", ViewKind::Include, &[i as i64]).unwrap();
             }
         });
     });
-    let (kind, ids) = t.get("stock").unwrap();
-    assert_eq!(kind, Kind::Exclude);
+    let (kind, ids) = t.ids("stock").unwrap();
+    assert_eq!(kind, ViewKind::Exclude);
     assert_eq!(ids, (0..(threads * per) as i64).collect::<Vec<_>>());
     let list = t.list();
     assert_eq!(list[1].name, "stock");
@@ -486,44 +507,44 @@ fn install_and_put_keep_later_stamps_after() {
     let t = ViewTable::new(&m);
     // A far-future stamp (a clock set back since), then an older picture
     // installed (a pickle of before): later stamps stay after `first`.
-    let future = Modified::parse("9000-01-01T00:00:00.000000Z").unwrap();
-    let (mask, ..) = t.mask_of_ids(Kind::Include, &[1]);
+    let future = "9000-01-01T00:00:00.000000Z".parse::<Modified>().unwrap();
+    let (mask, ..) = t.mask_of_ids(ViewKind::Include, &[1]);
     let first = t.put("a", View::new(mask, 1, future)).unwrap();
-    let (mask, ..) = t.mask_of_ids(Kind::Include, &[2]);
+    let (mask, ..) = t.mask_of_ids(ViewKind::Include, &[2]);
     let m0 = Modified::from_micros(0).unwrap();
     t.install(vec![("b".into(), View::new(mask, 3, m0))])
         .unwrap();
     assert_eq!(t.list()[0].modified, m0);
-    let r = t.set("a", Kind::Include, &[1]).unwrap().record;
+    let r = t.set("a", ViewKind::Include, &[1]).unwrap().record;
     assert_eq!(r.version, 1);
     assert!(r.modified > first.modified);
     // `put`: the state given, kept as given; the next change is after it.
     let next = t.next_modified().unwrap();
     assert!(next > r.modified);
-    let (mask, ..) = t.mask_of_ids(Kind::Exclude, &[3]);
+    let (mask, ..) = t.mask_of_ids(ViewKind::Exclude, &[3]);
     let put = t.put("b", View::new(mask, 4, next)).unwrap();
     assert_eq!(
         (put.version, put.modified, put.kind),
-        (4, next, Kind::Exclude)
+        (4, next, ViewKind::Exclude)
     );
     assert_eq!(t.list()[1], put);
     // An older state put after it (a writer's replay) doesn't move stamps back.
-    let (mask, ..) = t.mask_of_ids(Kind::Include, &[5]);
+    let (mask, ..) = t.mask_of_ids(ViewKind::Include, &[5]);
     t.put("c", View::new(mask, 1, m0)).unwrap();
     assert!(t.update("b", &[4], &[]).unwrap().record.modified > next);
-    let (mask, ..) = t.mask_of_ids(Kind::Include, &[1]);
+    let (mask, ..) = t.mask_of_ids(ViewKind::Include, &[1]);
     assert_eq!(reason(t.put("B", View::new(mask, 1, m0))), Reason::ViewName);
     // No time left after the last stamp: a change is refused, not stamped twice.
-    let end = Modified::parse("9999-12-31T23:59:59.999999Z").unwrap();
-    let (mask, ..) = t.mask_of_ids(Kind::Include, &[1]);
+    let end = "9999-12-31T23:59:59.999999Z".parse::<Modified>().unwrap();
+    let (mask, ..) = t.mask_of_ids(ViewKind::Include, &[1]);
     t.install(vec![("a".into(), View::new(mask, 1, end))])
         .unwrap();
     assert!(t.next_modified().is_err());
-    assert!(t.set("c", Kind::Include, &[1]).is_err());
+    assert!(t.set("c", ViewKind::Include, &[1]).is_err());
     assert_eq!(t.list().len(), 1);
     // The last version (a view file's): its next change is refused, not wrapped.
     let t = ViewTable::new(&m);
-    let (mask, ..) = t.mask_of_ids(Kind::Include, &[1]);
+    let (mask, ..) = t.mask_of_ids(ViewKind::Include, &[1]);
     t.put("a", View::new(mask, u64::MAX, m0)).unwrap();
     let e = t.update("a", &[2], &[]).unwrap_err();
     assert!(e.to_string().contains("is the last"), "{e}");
@@ -537,25 +558,25 @@ fn masks_at_word_edges_and_garbage_tail_bits() {
         let m = small_model(n);
         let t = ViewTable::new(&m);
         let last = n as i64 - 1;
-        let ex = t.set("ex", Kind::Exclude, &[0, last]).unwrap().record;
+        let ex = t.set("ex", ViewKind::Exclude, &[0, last]).unwrap().record;
         assert_eq!((ex.known, ex.allowed), (2, n - 2), "n={n}");
-        assert_eq!(t.get("ex").unwrap(), (Kind::Exclude, vec![0, last]));
+        assert_eq!(t.ids("ex").unwrap(), (ViewKind::Exclude, vec![0, last]));
         let all: Vec<i64> = (0..n as i64).collect();
-        let inc = t.set("in", Kind::Include, &all).unwrap().record;
+        let inc = t.set("in", ViewKind::Include, &all).unwrap().record;
         // Item 0 has no column in the chain: never allowed.
         assert_eq!((inc.known, inc.allowed), (n, n - 1), "n={n}");
-        assert_eq!(t.get("in").unwrap().1, all);
+        assert_eq!(t.ids("in").unwrap().1, all);
         // A mask whose words have bits past n (a hand-made pickle): the same
         // view as the clean one, so setting the clean list is no change.
-        t.set("v", Kind::Include, &all[1..]).unwrap();
+        t.set("v", ViewKind::Include, &all[1..]).unwrap();
         let mut bits = t.load().get("v").unwrap().bits().to_vec();
         if n % 64 != 0 {
             *bits.last_mut().unwrap() |= !0u64 << (n % 64);
         }
-        let mask = t.mask_of_bits(Kind::Include, bits).unwrap();
+        let mask = t.mask_of_bits(ViewKind::Include, bits).unwrap();
         t.install(vec![("v".into(), View::new(mask, 7, ex.modified))])
             .unwrap();
-        let r = t.set("v", Kind::Include, &all[1..]).unwrap().record;
+        let r = t.set("v", ViewKind::Include, &all[1..]).unwrap().record;
         assert_eq!((r.version, r.known, r.allowed), (7, n - 1, n - 1), "n={n}");
     }
 }
@@ -569,7 +590,7 @@ fn delete_racing_updates_never_repeats_a_stamp() {
     std::thread::scope(|s| {
         s.spawn(|| {
             for _ in 0..per {
-                let r = t.set("v", Kind::Include, &[]).unwrap().record;
+                let r = t.set("v", ViewKind::Include, &[]).unwrap().record;
                 stamps.lock().unwrap().push(r.modified);
                 t.delete("v").unwrap();
             }

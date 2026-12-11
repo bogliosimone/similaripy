@@ -38,6 +38,27 @@ unsafe impl store::Pod for Entry {
     const DESCR: &'static str = "[('col', '<i4'), ('val', '<f4')]";
 }
 
+/// One flag per column of S: whether its id (`ids`, else the column index)
+/// is in `cand`; unknown ids ignored.
+fn candidates(cand: &[i64], ids: Option<&[i64]>, n: usize) -> Vec<bool> {
+    match ids {
+        Some(ids) => {
+            let mut c = cand.to_vec();
+            c.sort_unstable();
+            ids.iter().map(|e| c.binary_search(e).is_ok()).collect()
+        }
+        None => {
+            let mut keep = vec![false; n];
+            for &c in cand {
+                if let Some(k) = usize::try_from(c).ok().and_then(|c| keep.get_mut(c)) {
+                    *k = true;
+                }
+            }
+            keep
+        }
+    }
+}
+
 fn check_square(s: &CsrView) -> Result<(), Error> {
     if s.n_rows() != s.n_cols() {
         return invalid("S must be square (item x item)");
@@ -49,7 +70,7 @@ fn check_square(s: &CsrView) -> Result<(), Error> {
 }
 
 /// The immutable part of a model: S in the internal layout and the id maps,
-/// validated once, shared by every `view` of it (no copy of S). Built only by
+/// validated once, shared by every view of it (no copy of S). Built only by
 /// `Core::from_arrays` (the one check): the unchecked reads in `request`
 /// rely on it, so the fields are visible inside `serve` only.
 pub(crate) struct Core {
@@ -65,9 +86,10 @@ pub(crate) struct Core {
 }
 
 /// A prepared model: a shared `Core` plus an optional default availability
-/// mask (`view`), ANDed with a request's include / exclude. Immutable: to
-/// change the mask, make a new view and swap the reference (in-flight
-/// requests keep theirs).
+/// mask (a view's: `ViewTable`), ANDed with a request's include / exclude.
+/// Immutable: a view changes by a new one swapped in (in-flight requests
+/// keep theirs). A clone shares S.
+#[derive(Clone)]
 pub struct Model {
     pub(super) core: Arc<Core>,
     /// Bitset over internal ids; None = all allowed.
@@ -132,11 +154,12 @@ impl Model {
 /// exactly tied items comes first (the lower internal id) and float noise in
 /// the last bits (the history sums in internal order). A pure function of S
 /// and the kept columns.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Layout {
     /// The library's pick for typical recommender catalogs: `Clustered`
     /// today; may change between versions, never with the machine.
+    #[default]
     Auto,
     /// The most popular items (16,384 today) in popularity order, then the
     /// rest by (popularity rank of the item's most popular neighbour, own
@@ -266,41 +289,46 @@ pub struct Parts<'a> {
     pub ext: Option<&'a [i64]>,
 }
 
+/// How `Model::new` builds a model: `Build::default()` = S's column
+/// indices as ids, every item a candidate, `Layout::Auto`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Build<'a> {
+    /// The caller's id per column of S (unique, copied into the model);
+    /// None: the ids are S's column indices.
+    pub ids: Option<&'a [i64]>,
+    /// Only these items can ever be recommended (ids as `ids`; unknown ones
+    /// ignored); None: every item. S loses the other columns first
+    /// (S · diag(candidates)): their rows stay, as history signal. For
+    /// catalog rules that change, use views.
+    pub candidate_ids: Option<&'a [i64]>,
+    /// The internal item order (speed only).
+    pub layout: Layout,
+}
+
 impl Model {
     /// From S (n × n CSR over the original ids, as given: unsorted rows,
-    /// duplicates and zeros are fine; read, never changed), in `order`.
-    /// `ext`: external id per original id (unique), None = the ids are S's
-    /// column indices. `keep`: one flag per original column, None = all: the
-    /// others are dropped first (S · diag(keep), `candidate_ids`), then
-    /// the order is computed on what is left, so the kept columns get the
-    /// first internal ids (rows of the others that still have a kept column
-    /// stay: their history signal; the rest score nothing and are dropped).
-    /// No default mask. Peak memory: the model's own arrays plus O(n) (no
-    /// canonical copy of S).
-    pub fn new(
-        s: CsrView,
-        ext: Option<Vec<i64>>,
-        keep: Option<&[bool]>,
-        order: Layout,
-    ) -> Result<Self, Error> {
-        Self::new_with_head(s, ext, keep, order, CLUSTER_HEAD)
+    /// duplicates and zeros are fine; read, never changed), as `build` says.
+    /// The order is computed after the `candidate_ids` trim, so the
+    /// candidates get the first internal ids (rows of the others that still
+    /// have a candidate stay: their history signal; the rest score nothing
+    /// and are dropped). No default mask. Peak memory: the model's own
+    /// arrays plus O(n) (no canonical copy of S).
+    pub fn new(s: CsrView, build: &Build) -> Result<Self, Error> {
+        Self::new_with_head(s, build, CLUSTER_HEAD)
     }
 
     /// As `new`, with `head` in place of `CLUSTER_HEAD` (tests: catalogs
     /// smaller than the head would never reach the clustered tail).
     #[doc(hidden)]
-    pub fn new_with_head(
-        s: CsrView,
-        ext: Option<Vec<i64>>,
-        keep: Option<&[bool]>,
-        order: Layout,
-        head: usize,
-    ) -> Result<Self, Error> {
+    pub fn new_with_head(s: CsrView, build: &Build, head: usize) -> Result<Self, Error> {
         check_square(&s)?;
-        if keep.is_some_and(|k| k.len() != s.n_cols()) {
-            return invalid("keep: one flag per item expected");
+        let n = s.n_cols();
+        if build.ids.is_some_and(|e| e.len() != n) {
+            return invalid(format!("ids must have one id per item ({n})"));
         }
-        let src = (s.arrays(), keep);
+        let keep = build.candidate_ids.map(|c| candidates(c, build.ids, n));
+        let (ext, order) = (build.ids.map(<[i64]>::to_vec), build.layout);
+        let src = (s.arrays(), keep.as_deref());
         let (lens, counts) = row_col_counts(src, s.n_cols());
         let order = match order {
             Layout::Auto => Layout::Clustered,
@@ -517,7 +545,11 @@ impl Model {
     /// The same model (S shared, no copy) whose default mask allows the
     /// `include_ids` (None: all) minus the `exclude_ids` (None: none). A view
     /// of a view narrows: its mask is the parent's AND the new rules (to
-    /// widen, start from the base model). Unknown ids are ignored.
+    /// widen, start from the base model). Unknown ids are ignored. Hidden:
+    /// two same-typed options swap silently (a view's rules go through
+    /// `ViewTable`, a request's through its `include_ids` / `exclude_ids`);
+    /// the batch's shared rules and the tests.
+    #[doc(hidden)]
     pub fn view(&self, include_ids: Option<&[i64]>, exclude_ids: Option<&[i64]>) -> Self {
         let allowed = if include_ids.is_none() && exclude_ids.is_none() {
             self.allowed.clone()
@@ -656,5 +688,50 @@ impl Core {
                 *self.indptr.get_unchecked(r + 1) as usize,
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::candidates;
+
+    #[test]
+    fn candidate_ids_by_id_or_column_unknown_ignored() {
+        // By the caller's ids: duplicates, unknown ids and order don't matter
+        let ids = [30, -5, 10, i64::MIN];
+        let flags = candidates(&[10, 99, i64::MIN, 10, 0], Some(&ids), 4);
+        assert_eq!(flags, [false, false, true, true]);
+        // By column index: negative and past-the-end ids ignored
+        let flags = candidates(&[2, -1, 4, i64::MAX, 0, 2], None, 4);
+        assert_eq!(flags, [true, false, true, false]);
+        assert_eq!(candidates(&[], None, 2), [false, false]);
+    }
+
+    #[test]
+    fn ids_one_per_item() {
+        use super::{Build, Model};
+        let s = crate::CsrView::new(&[0, 0, 0], &[], &[], 2).unwrap();
+        let e = Model::new(
+            s,
+            &Build {
+                ids: Some(&[7]),
+                ..Build::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "invalid input: ids must have one id per item (2)"
+        );
+        assert!(
+            Model::new(
+                s,
+                &Build {
+                    ids: Some(&[7, 8]),
+                    ..Build::default()
+                }
+            )
+            .is_ok()
+        );
     }
 }

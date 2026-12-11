@@ -390,8 +390,7 @@ impl App {
         let block = cfg
             .server
             .block_size
-            .resolve(model.n_recommendable(), cfg.server.threads)
-            .map_err(|e| e.to_string())?;
+            .resolve(model.n_recommendable(), cfg.server.threads);
         // One per server thread, then the write address's (`THREAD` there).
         let metrics = (0..=cfg.server.threads)
             .map(|_| Default::default())
@@ -594,7 +593,7 @@ impl App {
     fn keep_sides(&self, s: &Served, sides: views::Sides) {
         if !sides.keys().eq(s.sides.keys()) {
             self.install(Served {
-                model: s.model.view(None, None),
+                model: s.model.clone(),
                 table: s.table.clone(),
                 sides: Arc::new(sides),
             });
@@ -2322,8 +2321,7 @@ pub fn serve(
                     // The version first, then the state (as `run`)
                     let version = app.version.load(Acquire);
                     let state = app.state();
-                    let mut worker = Worker::new(&state.model, app.cfg.server.block_size, n)
-                        .map_err(|e| e.to_string())?;
+                    let mut worker = Worker::new(&state.model, app.cfg.server.block_size, n);
                     app.warm(&state.model, &mut worker)
                         .map_err(|e| format!("warm-up: {e}"))?;
                     THREAD.set(i);

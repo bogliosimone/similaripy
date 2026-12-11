@@ -257,21 +257,14 @@ class SparseKNN:
             ext = _ids("ids", ids)
             if ext.shape != (n,):
                 raise ValueError(f"ids must have one id per item ({n}), got shape {np.shape(ids)}")
-        keep = None
-        if candidate_ids is not None:  # a flag per column; unknown ids ignored
-            cand = _ids("candidate_ids", candidate_ids)
-            if ext is not None:
-                keep = np.isin(ext, cand)
-            else:
-                keep = np.zeros(n, dtype=bool)
-                keep[cand[(cand >= 0) & (cand < n)]] = True
+        cand = None if candidate_ids is None else _ids("candidate_ids", candidate_ids)
         self._model = _core.ServeModel(
             indptr=indptr,
             indices=indices,
             data=data,
             n=n,
-            ext=ext,
-            keep=keep,
+            ids=ext,
+            candidate_ids=cand,
             layout=layout,
             block_size=block_size,
             num_threads=num_threads,

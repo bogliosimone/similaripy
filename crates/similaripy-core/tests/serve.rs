@@ -8,8 +8,8 @@ use proptest::prelude::*;
 use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
 use similaripy_core::serving::{
-    BatchRequest, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest, ScoreRequest,
-    Stats, Worker, recommend, recommend_batch, score, score_batch,
+    BatchRequest, Build, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
+    ScoreRequest, Stats, Worker, recommend, recommend_batch, score, score_batch,
 };
 
 #[derive(Debug, Clone)]
@@ -58,11 +58,7 @@ fn csr(s: &[Vec<f32>]) -> Csr {
 
 /// A test's block (0 = one block) as a setting.
 fn block_size(block: usize) -> BlockSize {
-    if block == 0 {
-        BlockSize::Off
-    } else {
-        BlockSize::Size(block)
-    }
+    block.try_into().map_or(BlockSize::Off, BlockSize::Size)
 }
 
 /// S as a caller may give it: rows reversed, each entry split into two halves
@@ -465,7 +461,7 @@ proptest! {
             exclude_ids: exc.as_deref(),
             ..Default::default()
         };
-        let (o, got_ids, got_scores) = recommend_batch(&m, block_size(block), &b).unwrap();
+        let (o, got_ids, got_scores) = batch_tuple(&m, block_size(block), &b).unwrap();
         let l = want.0.len();
         prop_assert_eq!(o, vec![0, l as i64, l as i64, 2 * l as i64]);
         prop_assert_eq!(&got_ids[..l], &want.0[..]);
@@ -485,7 +481,12 @@ proptest! {
         let raw = messy(&c.s);
         let view = CsrView::new(&raw.indptr, &raw.indices, &raw.data, c.s.len()).unwrap();
         let keep = c.allowed.as_deref();
-        let m = Model::new_with_head(view, c.ext.clone(), keep, order, head).unwrap();
+        // the kept columns as `candidate_ids` + an unknown id (ignored): 0 with
+        // ids (never an item), -1 without
+        let id = |j: usize| c.ext.as_ref().map_or(j as i64, |e| e[j]);
+        let cand: Option<Vec<i64>> = keep.map(|k| (0..k.len()).filter(|&j| k[j]).map(id).chain([if c.ext.is_some() { 0 } else { -1 }]).collect());
+        let b = Build { ids: c.ext.as_deref(), candidate_ids: cand.as_deref(), layout: order };
+        let m = Model::new_with_head(view, &b, head).unwrap();
         let s: Vec<Vec<f32>> = c.s.iter().map(|r| {
             r.iter().enumerate().map(|(j, &v)| if keep.is_none_or(|k| k[j]) { v } else { 0.0 }).collect()
         }).collect();
@@ -571,7 +572,7 @@ proptest! {
         let (ma, mb) = (model(&a), model(&b));
         let inc = flagged(&b, &b.allowed);
         let vb = mb.view(inc.as_deref(), None);
-        let mut w = Worker::new(&ma, block_size(block), 1).unwrap();
+        let mut w = Worker::new(&ma, block_size(block), 1);
         prop_assert_eq!(w.block(), block);
         for (c, m, view) in [(&a, &ma, false), (&b, &mb, false), (&b, &vb, true), (&a, &ma, false)] {
             let c = Case { allowed: if view { c.allowed.clone() } else { None }, excluded: None, ..c.clone() };
@@ -615,11 +616,11 @@ proptest! {
     ) {
         let base = model(&c);
         let (inc, exc) = (flagged(&c, &c.allowed), flagged(&c, &c.excluded));
-        let served = if served_view { base.view(inc.as_deref(), exc.as_deref()) } else { base.view(None, None) };
+        let served = if served_view { base.view(inc.as_deref(), exc.as_deref()) } else { base.clone() };
         let rules: Vec<_> = extra.iter().map(|(i, e)| (flagged(&c, i), flagged(&c, e))).collect();
         let views: Vec<Model> = rules.iter().map(|(i, e)| base.view(i.as_deref(), e.as_deref())).collect();
         let views: Vec<&Model> = views.iter().collect();
-        let combined = rules.iter().fold(served.view(None, None), |m, (i, e)| m.view(i.as_deref(), e.as_deref()));
+        let combined = rules.iter().fold(served.clone(), |m, (i, e)| m.view(i.as_deref(), e.as_deref()));
         let ids = ids(&c);
         let include = if call_include { inc.as_deref() } else { None };
         let r = Request { include_ids: include, ..req(&c, &ids, None, None) };
@@ -642,8 +643,8 @@ proptest! {
             ..Default::default()
         };
         let (got_b, want_b) = (
-            recommend_batch(&served, block_size(block), &b(&views)).unwrap(),
-            recommend_batch(&combined, block_size(block), &b(&[])).unwrap(),
+            batch_tuple(&served, block_size(block), &b(&views)).unwrap(),
+            batch_tuple(&combined, block_size(block), &b(&[])).unwrap(),
         );
         prop_assert_eq!(&got_b.1, &want_b.1);
         prop_assert_eq!(bits(&got_b.2), bits(&want_b.2));
@@ -652,8 +653,8 @@ proptest! {
         let shared = BatchRequest { include_ids: inc.as_deref(), exclude_ids: exc.as_deref(), ..b(&views) };
         let narrowed = combined.view(inc.as_deref(), exc.as_deref());
         let (got_b, want_b) = (
-            recommend_batch(&served, block_size(block), &shared).unwrap(),
-            recommend_batch(&narrowed, block_size(block), &b(&[])).unwrap(),
+            batch_tuple(&served, block_size(block), &shared).unwrap(),
+            batch_tuple(&narrowed, block_size(block), &b(&[])).unwrap(),
         );
         prop_assert_eq!(&got_b.1, &want_b.1);
         prop_assert_eq!(bits(&got_b.2), bits(&want_b.2));
@@ -662,7 +663,7 @@ proptest! {
         // `recommend` on `served` with the views and the same rules per call.
         let odd: Vec<i64> = (0..c.s.len()).filter(|j| j % 2 == 1).map(|j| ext_of(&c, j)).collect();
         let shared = BatchRequest { include_ids: Some(&odd), exclude_ids: exc.as_deref(), sorted: true, ..b(&views) };
-        let got_b = recommend_batch(&served, block_size(block), &shared).unwrap();
+        let got_b = batch_tuple(&served, block_size(block), &shared).unwrap();
         let mut one = (vec![], vec![]);
         let single = Request { views: &views, sorted: true, ..req(&c, &ids, Some(&odd), exc.as_deref()) };
         recommend(&served, block, &single, &mut one.0, &mut one.1).unwrap();
@@ -717,9 +718,9 @@ fn views_checked_and_counted() {
         (v.n_allowed(), v.view(None, Some(&[4])).n_allowed()),
         (3, 2)
     );
-    let mut w = Worker::new(&m, BlockSize::Off, 1).unwrap();
+    let mut w = Worker::new(&m, BlockSize::Off, 1);
     let mut out = (vec![], vec![]);
-    let foreign = other.view(None, None);
+    let foreign = other.clone();
     let many: Vec<&Model> = vec![&v; MAX_VIEWS + 1];
     for (views, ok) in [
         (&[&foreign][..], false),
@@ -860,12 +861,10 @@ fn worker_block_and_stats() {
     ];
     let m = build(&s, &[1, 0, 2], None).unwrap();
     assert_eq!(m.n_recommendable(), 2);
-    let new = |b, t| Worker::new(&m, b, t).map(|w| w.block());
-    assert_eq!(new(BlockSize::Off, 8).unwrap(), 0);
-    assert_eq!(new(BlockSize::Size(7), 8).unwrap(), 7); // clamped per request, kept as given
-    assert!(new(BlockSize::Size(0), 1).is_err());
-    assert!(new(BlockSize::Auto, 1).is_ok());
-    let mut w = Worker::new(&m, BlockSize::Off, 1).unwrap();
+    let new = |b, t| Worker::new(&m, b, t).block();
+    assert_eq!(new(BlockSize::Off, 8), 0);
+    assert_eq!(new(block_size(7), 8), 7); // clamped per request, kept as given
+    let mut w = Worker::new(&m, BlockSize::Off, 1);
     let r = |ids, weights| Request {
         ids,
         weights,
@@ -976,7 +975,7 @@ fn rejects_bad_input() {
     };
     assert_eq!(run(&big).unwrap(), (vec![1], vec![1.0]));
     let batch = |offsets: &[i64], ids: &[i64], weights: Option<&[f32]>| {
-        recommend_batch(
+        batch_tuple(
             &m,
             BlockSize::Off,
             &BatchRequest {
@@ -1225,4 +1224,16 @@ fn loads_the_committed_format_1_model() {
         recommend(&m, 2, &r, &mut out.0, &mut out.1).unwrap();
         assert_eq!(out, (vec![30, 10, 50], vec![1.75, 0.75, 0.5]));
     }
+}
+
+/// (offsets, ids, scores).
+type Flat = (Vec<i64>, Vec<i64>, Vec<f32>);
+
+/// `recommend_batch` as a tuple: the assertions compare tuples.
+fn batch_tuple(
+    m: &Model,
+    block: BlockSize,
+    b: &BatchRequest,
+) -> Result<Flat, similaripy_core::Error> {
+    recommend_batch(m, block, b).map(|r| (r.offsets, r.ids, r.scores))
 }
