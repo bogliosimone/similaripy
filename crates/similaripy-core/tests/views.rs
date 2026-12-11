@@ -89,7 +89,7 @@ fn model(c: &Case) -> Model {
         }
         indptr.push(indices.len() as i64);
     }
-    let s = CsrView::new("S", &indptr, &indices, &data, n).unwrap();
+    let s = CsrView::new(&indptr, &indices, &data, n).unwrap();
     let ext = (0..n).map(ext).collect();
     Model::new(s, Some(ext), c.keep.as_deref(), Layout::Popularity).unwrap()
 }
@@ -316,7 +316,7 @@ fn small_model(n: usize) -> Model {
     let indptr: Vec<i64> = (0..=n as i64).map(|i| i.min(n as i64 - 1)).collect();
     let indices: Vec<i32> = (1..n as i32).collect();
     let data = vec![1.0f32; n - 1];
-    let s = CsrView::new("S", &indptr, &indices, &data, n).unwrap();
+    let s = CsrView::new(&indptr, &indices, &data, n).unwrap();
     Model::new(s, None, None, Layout::Original).unwrap()
 }
 

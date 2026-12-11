@@ -1,5 +1,5 @@
-//! In-place CSR normalizations (l1, l2, max, TF-IDF, BM25+) of each row or
-//! each column, and the per-event decay of `time_decay` / `rank_decay`
+//! CSR normalizations (l1, l2, max, TF-IDF, BM25+) of each row or each
+//! column, on a canonical copy, and the per-event decay of `time_decay` / `rank_decay`
 //! (`Decay`, `user_ages`). Values are f32 (the similarities' type; indices
 //! i32, indptr i64).
 //!
@@ -13,8 +13,7 @@
 use rayon::prelude::*;
 
 use crate::Error;
-use crate::csr::check_structure;
-use crate::prep::{LEAF_NNZ, par_leaves_one};
+use crate::prep::{Csr, LEAF_NNZ, Sparse, canonical, par_leaves_one};
 
 /// What a normalization treats as one vector (a document, for the term
 /// weightings): each row (Python's `axis=1`) or each column (`axis=0`).
@@ -73,31 +72,27 @@ pub enum IdfMode {
     Bm25Robertson,
 }
 
-/// Divides each row or column by its l1 / l2 / max norm (sum of |x|, sqrt of
-/// the sum of x^2, largest |x|: signed values keep their signs). Empty
-/// vectors and zero norms are left unchanged. Errors: a value not finite.
-pub fn normalize(
-    norm: Norm,
-    axis: Axis,
-    data: &mut [f32],
-    indices: &[i32],
-    indptr: &[i64],
-    n_cols: usize,
-) -> Result<(), Error> {
-    check_csr(data, indices, indptr, n_cols)?;
-    check_values("normalize", data, false)?;
-    normalize_checked(norm, axis, data, indices, indptr, n_cols);
-    Ok(())
+/// Divides each row or column of a canonical copy of `m` by its l1 / l2 /
+/// max norm (sum of |x|, sqrt of the sum of x^2, largest |x|: signed values
+/// keep their signs). Empty vectors and zero norms are left unchanged; a
+/// value that underflows to 0 is dropped. Errors: an input `canonical`
+/// rejects, a value not finite.
+pub fn normalize(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
+    let mut m = canonical(m)?;
+    check_values("normalize", &m.data, false)?;
+    normalize_checked(norm, axis, &mut m.data, &m.indices, &m.indptr, m.n_cols);
+    Ok(m.without_zeros())
 }
 
-/// Every stored value becomes 1.0 (set semantics; a negative value is an
-/// interaction too), as `Options::binary` in the similarities. `data`: a
-/// canonical CSR's values (no stored zeros: a stored 0 would become 1).
-/// Errors: a value not finite (checked before the values become 1).
-pub fn binarize(data: &mut [f32]) -> Result<(), Error> {
-    check_values("binarize", data, false)?;
-    data.fill(1.0);
-    Ok(())
+/// A canonical copy of `m` with every stored value 1.0 (set semantics; a
+/// negative value is an interaction too), as `Options::binary` in the
+/// similarities. Errors: an input `canonical` rejects, a value not finite
+/// (checked before the values become 1).
+pub fn binarize(m: Sparse) -> Result<Csr, Error> {
+    let mut m = canonical(m)?;
+    check_values("binarize", &m.data, false)?;
+    m.data.fill(1.0);
+    Ok(m)
 }
 
 /// `normalize` on a structure the caller has checked (the similarity driver's
@@ -141,71 +136,111 @@ pub(crate) fn normalize_checked(
     }
 }
 
-/// TF-IDF in place; the documents are the rows (`Axis::Rows`) or the columns,
-/// the terms the other side.
-/// Weight `tf * idf`; logs in base `logbase`. Errors: `logbase` not finite
-/// or <= 1, a value not finite or < 0.
-#[allow(clippy::too_many_arguments)]
-pub fn tfidf(
-    axis: Axis,
-    data: &mut [f32],
-    indices: &[i32],
-    indptr: &[i64],
-    n_cols: usize,
-    tf_mode: TfMode,
-    idf_mode: IdfMode,
-    logbase: f64,
-) -> Result<(), Error> {
-    check_weighting(logbase, 0.0, 0.0, 0.0)?;
-    check_csr(data, indices, indptr, n_cols)?;
-    check_values("tfidf", data, true)?;
-    let lb = logbase.ln();
-    let s = Stats::new(axis, data, indices, indptr, n_cols, idf_mode, lb);
-    par_entries(data, indices, indptr, &|r, c, x| {
-        let (doc, term) = s.doc_term(r, c);
-        *x = (tf(*x as f64, s.doc_len[doc], tf_mode, lb) * s.idf[term]) as f32;
-    });
-    Ok(())
+/// TF-IDF's settings; the defaults are Python's `tfidf`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tfidf {
+    /// The term frequency.
+    pub tf: TfMode,
+    /// The inverse document frequency.
+    pub idf: IdfMode,
+    /// The logs' base (finite, > 1).
+    pub logbase: f64,
 }
 
-/// BM25+ in place (`delta = 0` is plain BM25); the documents are the rows
-/// (`Axis::Rows`) or the columns, the terms the other side.
-/// Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`: the TF
-/// part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it is in
-/// [0, 1); 0.7.0's values are `(k1 + 1)` times these with `delta / (k1 + 1)`.
-/// Errors: `logbase` not finite or <= 1, `k1` or `delta` not finite or < 0,
-/// `b` outside [0, 1], a value not finite or < 0.
-#[allow(clippy::too_many_arguments)]
-pub fn bm25plus(
-    axis: Axis,
-    data: &mut [f32],
-    indices: &[i32],
-    indptr: &[i64],
-    n_cols: usize,
-    k1: f64,
-    b: f64,
-    delta: f64,
-    tf_mode: TfMode,
-    idf_mode: IdfMode,
-    logbase: f64,
-) -> Result<(), Error> {
-    check_weighting(logbase, k1, b, delta)?;
-    check_csr(data, indices, indptr, n_cols)?;
-    check_values("bm25plus", data, true)?;
-    if data.is_empty() {
-        return Ok(()); // no document has a length: the average would be 0 / 0
+impl Default for Tfidf {
+    fn default() -> Self {
+        Self {
+            tf: TfMode::Sqrt,
+            idf: IdfMode::Smooth,
+            logbase: std::f64::consts::E,
+        }
     }
-    let lb = logbase.ln();
-    let s = Stats::new(axis, data, indices, indptr, n_cols, idf_mode, lb);
+}
+
+/// BM25+'s settings; the defaults are Python's `bm25` (`delta = 0`: plain
+/// BM25; Python's `bm25plus` uses `delta = 1`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bm25 {
+    /// TF saturation (finite, >= 0).
+    pub k1: f64,
+    /// Document length normalization, in [0, 1].
+    pub b: f64,
+    /// Added to every TF part (finite, >= 0).
+    pub delta: f64,
+    /// The term frequency.
+    pub tf: TfMode,
+    /// The inverse document frequency.
+    pub idf: IdfMode,
+    /// The logs' base (finite, > 1).
+    pub logbase: f64,
+}
+
+impl Default for Bm25 {
+    fn default() -> Self {
+        Self {
+            k1: 1.2,
+            b: 0.75,
+            delta: 0.0,
+            tf: TfMode::Raw,
+            idf: IdfMode::Bm25,
+            logbase: std::f64::consts::E,
+        }
+    }
+}
+
+/// TF-IDF of a canonical copy of `m`; the documents are its rows
+/// (`Axis::Rows`) or its columns, the terms the other side. Weight
+/// `tf * idf`, logs in base `logbase`; a weight of 0 (an IDF of 0: e.g. a
+/// term in every document with `IdfMode::Base`) is dropped. Errors:
+/// `logbase` not finite or <= 1, an input `canonical` rejects, a value not
+/// finite or < 0.
+pub fn tfidf(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
+    check_weighting(w.logbase, 0.0, 0.0, 0.0)?;
+    let mut m = canonical(m)?;
+    check_values("tfidf", &m.data, true)?;
+    let lb = w.logbase.ln();
+    let (data, indices, indptr) = (&mut m.data, &m.indices, &m.indptr);
+    let s = Stats::new(axis, data, indices, indptr, m.n_cols, w.idf, lb);
+    par_entries(data, indices, indptr, &|r, c, x| {
+        let (doc, term) = s.doc_term(r, c);
+        *x = (tf(*x as f64, s.doc_len[doc], w.tf, lb) * s.idf[term]) as f32;
+    });
+    Ok(m.without_zeros())
+}
+
+/// BM25+ of a canonical copy of `m` (`delta = 0` is plain BM25); the
+/// documents are its rows (`Axis::Rows`) or its columns, the terms the other
+/// side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
+/// the TF part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it
+/// is in [0, 1); 0.7.0's values are `(k1 + 1)` times these with
+/// `delta / (k1 + 1)`. A weight of 0 is dropped. Errors: `logbase` not finite
+/// or <= 1, `k1` or `delta` not finite or < 0, `b` outside [0, 1], an input
+/// `canonical` rejects, a value not finite or < 0.
+pub fn bm25plus(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
+    let Bm25 { k1, b, delta, .. } = *w;
+    check_weighting(w.logbase, k1, b, delta)?;
+    let mut m = canonical(m)?;
+    // Python's two functions: `bm25` passes delta 0
+    check_values(
+        if delta == 0.0 { "bm25" } else { "bm25plus" },
+        &m.data,
+        true,
+    )?;
+    if m.data.is_empty() {
+        return Ok(m); // no document has a length: the average would be 0 / 0
+    }
+    let lb = w.logbase.ln();
+    let (data, indices, indptr) = (&mut m.data, &m.indices, &m.indptr);
+    let s = Stats::new(axis, data, indices, indptr, m.n_cols, w.idf, lb);
     // Serial sum in document order: one fixed rounding, O(documents).
     let avg = s.doc_len.iter().sum::<f64>() / s.doc_len.len() as f64;
     par_entries(data, indices, indptr, &|r, c, x| {
         let (doc, term) = s.doc_term(r, c);
         let norm_len = (1.0 - b) + b * s.doc_len[doc] / avg;
-        let t = tf(*x as f64, s.doc_len[doc], tf_mode, lb);
+        let t = tf(*x as f64, s.doc_len[doc], w.tf, lb);
         *x = (s.idf[term] * (t / (t + k1 * norm_len) + delta)) as f32;
     });
-    Ok(())
+    Ok(m.without_zeros())
 }
 
 /// The term weightings' statistics: each term's IDF (0 for unused terms) and
@@ -315,8 +350,7 @@ pub struct Decay {
 
 /// The decay curve's shape.
 #[derive(Clone, Copy, PartialEq, Debug)]
-#[non_exhaustive]
-pub enum Shape {
+enum Shape {
     /// 0.5^(age / scale): scale = half-life.
     Exponential,
     /// (1 + (2^(1/p) - 1) age / scale)^-p: half-life scale, longer tail for a smaller p.
@@ -327,12 +361,31 @@ pub enum Shape {
     Step,
 }
 
+/// The curves. Errors: `scale` NaN or <= 0 (infinite = no decay), a power
+/// exponent not finite or <= 0.
 impl Decay {
-    /// A curve of `shape` over `scale`: the half-life (`Exponential`,
-    /// `Power`), the age where the weight reaches 0 (`Linear`) or the window
-    /// (`Step`). Errors: `scale` NaN or <= 0, a `Power` exponent not finite
-    /// or <= 0.
-    pub fn new(shape: Shape, scale: f64) -> Result<Self, Error> {
+    /// 0.5^(age / half_life).
+    pub fn exponential(half_life: f64) -> Result<Self, Error> {
+        Self::new(Shape::Exponential, half_life)
+    }
+
+    /// (1 + (2^(1/p) - 1) age / half_life)^-p: 0.5 at the half-life for
+    /// every p, a longer tail for a smaller p.
+    pub fn power(half_life: f64, p: f64) -> Result<Self, Error> {
+        Self::new(Shape::Power(p), half_life)
+    }
+
+    /// max(0, 1 - age / scale): 0 from age = scale.
+    pub fn linear(scale: f64) -> Result<Self, Error> {
+        Self::new(Shape::Linear, scale)
+    }
+
+    /// 1 if age < window, else 0.
+    pub fn step(window: f64) -> Result<Self, Error> {
+        Self::new(Shape::Step, window)
+    }
+
+    fn new(shape: Shape, scale: f64) -> Result<Self, Error> {
         let bad = |m: String| Err(Error::InvalidInput(m));
         if scale.is_nan() || scale <= 0.0 {
             return bad(format!("scale must be > 0 (inf = no decay), got {scale}"));
@@ -470,9 +523,7 @@ pub fn user_ages(
 /// log or a negative document length.
 fn check_values(name: &str, data: &[f32], counts: bool) -> Result<(), Error> {
     if !data.iter().all(|x| x.is_finite()) {
-        return Err(Error::InvalidInput(format!(
-            "{name}: values must be finite"
-        )));
+        return Err(Error::InvalidInput("X values must be finite".into()));
     }
     if counts && data.iter().any(|&x| x < 0.0) {
         return Err(Error::InvalidInput(format!(
@@ -499,18 +550,6 @@ fn check_weighting(logbase: f64, k1: f64, b: f64, delta: f64) -> Result<(), Erro
     }
     if !(delta.is_finite() && delta >= 0.0) {
         return bad(format!("delta must be finite and >= 0, got {delta}"));
-    }
-    Ok(())
-}
-
-/// The canonical CSR the Python prep passes (`_canonical_csr`): indptr from 0
-/// to nnz, one value per entry, column indices in `0..n_cols`.
-fn check_csr(data: &[f32], indices: &[i32], indptr: &[i64], n_cols: usize) -> Result<(), Error> {
-    check_structure("normalize", indptr, indices, n_cols)?;
-    if data.len() != indices.len() {
-        return Err(Error::InvalidInput(
-            "normalize: len(data) != len(indices)".into(),
-        ));
     }
     Ok(())
 }
@@ -564,9 +603,16 @@ mod tests {
                 assert_eq!(d.weight(10.0), 0.0); // exclusive horizon
             }
         }
-        assert!(Decay::new(Shape::Linear, 0.0).is_err());
-        assert!(Decay::new(Shape::Linear, f64::NAN).is_err());
-        assert!(Decay::new(Shape::Power(0.0), 1.0).is_err());
+        assert!(Decay::linear(0.0).is_err());
+        assert!(Decay::step(f64::NAN).is_err());
+        assert!(Decay::power(1.0, 0.0).is_err());
+        let w = |d: Decay| d.weight(20.0);
+        let e = w(Decay::exponential(10.0).unwrap()); // 2^-2 (Miri adds noise to exp)
+        assert!((e - 0.25).abs() < 1e-12);
+        assert_eq!(w(Decay::linear(40.0).unwrap()), 0.5);
+        assert_eq!(w(Decay::step(20.0).unwrap()), 0.0);
+        let p = w(Decay::power(10.0, 1.0).unwrap()); // (1 + 2)^-1
+        assert!((p - 1.0 / 3.0).abs() < 1e-12);
     }
 
     #[test]
@@ -585,62 +631,95 @@ mod tests {
 
     #[test]
     fn decay_weights_clamp_and_reject() {
-        let d = Decay::new(Shape::Exponential, 10.0).unwrap();
+        let d = Decay::exponential(10.0).unwrap();
         assert_eq!(d.weights(&[0.0, 10.0, -5.0]).unwrap(), [1.0, 0.5, 1.0]);
         assert!(d.weights(&[f64::NAN]).is_err());
         assert!(d.weights(&[f64::INFINITY]).is_err());
     }
 
-    #[test]
-    fn max_norm_divides_by_largest_abs() {
-        // rows: mixed signs, all negative, all positive, empty, zeros
-        let mut data = vec![2.0f32, -4.0, 1.0, -1.0, -0.5, 3.0, 6.0, 0.0, 0.0];
-        let (indices, indptr) = ([0, 1, 2, 0, 1, 0, 1, 0, 1], [0i64, 3, 5, 7, 7, 9]);
-        normalize(Norm::Max, Axis::Rows, &mut data, &indices, &indptr, 3).unwrap();
-        assert_eq!(data, [0.5, -1.0, 0.25, -1.0, -0.5, 0.5, 1.0, 0.0, 0.0]);
+    /// A CSR's arrays as an input.
+    fn sparse(m: &(Vec<i64>, Vec<i32>, Vec<f32>), n_cols: usize) -> Sparse<'_> {
+        Sparse::csr((m.0.len() - 1, n_cols), &m.0, &m.1, &m.2)
     }
 
     #[test]
-    fn check_csr_rejects_non_canonical_input() {
-        let ok = |d: &[f32], ix: &[i32], p: &[i64]| check_csr(d, ix, p, 3).is_ok();
-        assert!(ok(&[1.0, 2.0], &[0, 2], &[0, 1, 2]));
-        assert!(!ok(&[1.0, 2.0], &[0, 2], &[1, 1, 2])); // indptr[0] != 0
-        assert!(!ok(&[1.0, 2.0], &[0, 2], &[0, 1, 1])); // indptr[-1] != nnz
-        assert!(!ok(&[1.0], &[0, 2], &[0, 1, 2])); // one value per entry
-        assert!(!ok(&[1.0, 2.0], &[0, 3], &[0, 1, 2])); // index out of range
+    fn max_norm_divides_by_largest_abs() {
+        // rows: mixed signs, all negative, all positive, empty
+        let data = vec![2.0f32, -4.0, 1.0, -1.0, -0.5, 3.0, 6.0];
+        let m = (vec![0i64, 3, 5, 7, 7], vec![0, 1, 2, 0, 1, 0, 1], data);
+        let out = normalize(sparse(&m, 3), Axis::Rows, Norm::Max).unwrap();
+        assert_eq!(out.data, [0.5, -1.0, 0.25, -1.0, -0.5, 0.5, 1.0]);
+        assert_eq!(out.indptr, m.0);
+    }
+
+    #[test]
+    fn inputs_copied_canonical_and_zeros_made_dropped() {
+        // an unsorted row with a duplicate and a stored zero, as tfidf sees it
+        let m = (
+            vec![0i64, 3, 4],
+            vec![1, 0, 1, 0],
+            vec![1.0f32, 0.0, 1.0, 2.0],
+        );
+        let b = binarize(sparse(&m, 2)).unwrap();
+        assert_eq!(
+            (b.indptr, b.indices, b.data),
+            (vec![0, 1, 2], vec![1, 0], vec![1.0, 1.0])
+        );
+        // Base IDF: a term in every document (column 1 of [[0, 1], [1, 1]]) weighs 0
+        let m = (vec![0i64, 1, 3], vec![1, 0, 1], vec![1.0f32, 1.0, 1.0]);
+        let w = Tfidf {
+            idf: IdfMode::Base,
+            ..Tfidf::default()
+        };
+        let out = tfidf(sparse(&m, 2), Axis::Rows, &w).unwrap();
+        assert_eq!((out.indptr, out.indices), (vec![0, 0, 1], vec![0]));
+        assert!(out.data[0] > 0.0);
+        let out = bm25plus(
+            sparse(&m, 2),
+            Axis::Rows,
+            &Bm25 {
+                idf: IdfMode::Base,
+                ..Bm25::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(out.indices, [0], "BM25 (delta 0) zeros dropped too");
+        assert_eq!(out.shape(), (2, 2));
     }
 
     #[test]
     fn binarize_and_value_rules() {
-        let mut d = [2.5f32, -1.0, 0.5];
-        binarize(&mut d).unwrap();
-        assert_eq!(d, [1.0; 3]);
-        let (ix, p) = ([0i32, 1], [0i64, 2]);
-        let msg = |r: Result<(), Error>| r.unwrap_err().to_string();
-        let mut nan = [f32::NAN, 1.0];
-        assert!(msg(binarize(&mut nan)).contains("values must be finite"));
-        assert!(nan[0].is_nan(), "checked before the values change");
-        let e = msg(normalize(Norm::L2, Axis::Rows, &mut nan, &ix, &p, 2));
-        assert!(e.contains("normalize: values must be finite"), "{e}");
-        let (tf, idf) = (TfMode::Raw, IdfMode::Smooth);
-        let mut neg = [1.0f32, -1.0];
-        let e = msg(tfidf(Axis::Rows, &mut neg, &ix, &p, 2, tf, idf, 2.0));
+        let ok = (vec![0i64, 2], vec![0i32, 1], vec![2.5f32, -1.0]);
+        assert_eq!(binarize(sparse(&ok, 2)).unwrap().data, [1.0; 2]);
+        let msg = |r: Result<Csr, Error>| r.unwrap_err().to_string();
+        let nan = (vec![0i64, 2], vec![0i32, 1], vec![f32::NAN, 1.0]);
+        assert!(msg(binarize(sparse(&nan, 2))).contains("X values must be finite"));
+        let e = msg(normalize(sparse(&nan, 2), Axis::Rows, Norm::L2));
+        assert!(e.contains("X values must be finite"), "{e}");
+        let neg = (vec![0i64, 2], vec![0i32, 1], vec![1.0f32, -1.0]);
+        let e = msg(tfidf(sparse(&neg, 2), Axis::Rows, &Tfidf::default()));
         assert!(e.contains("tfidf needs non-negative values"), "{e}");
+        let e = msg(bm25plus(sparse(&neg, 2), Axis::Rows, &Bm25::default()));
+        assert!(
+            e.starts_with("invalid input: bm25 needs non-negative"),
+            "{e}"
+        );
+        let plus = Bm25 {
+            delta: 1.0,
+            ..Bm25::default()
+        };
+        let e = msg(bm25plus(sparse(&neg, 2), Axis::Rows, &plus));
+        assert!(e.contains("bm25plus needs non-negative values"), "{e}");
+        let pos = (vec![0i64, 2], vec![0i32, 1], vec![1.0f32, 2.0]);
         let bm = |k1, b, delta, logbase| {
-            let mut d = [1.0f32, 2.0];
-            bm25plus(
-                Axis::Rows,
-                &mut d,
-                &ix,
-                &p,
-                2,
+            let w = Bm25 {
                 k1,
                 b,
                 delta,
-                tf,
-                idf,
                 logbase,
-            )
+                ..Bm25::default()
+            };
+            bm25plus(sparse(&pos, 2), Axis::Rows, &w)
         };
         assert!(bm(1.2, 0.75, 1.0, std::f64::consts::E).is_ok());
         for (args, want) in [
@@ -683,14 +762,12 @@ mod tests {
         t
     }
 
-    type Op = Box<dyn Fn(Axis, &mut [f32], &[i32], &[i64], usize)>;
+    type Op = Box<dyn Fn(Sparse, Axis) -> Csr>;
 
     fn ops() -> Vec<Op> {
         let mut ops: Vec<Op> = Vec::new();
         for norm in [Norm::L1, Norm::L2, Norm::Max] {
-            ops.push(Box::new(move |a, d, i, p, n| {
-                normalize(norm, a, d, i, p, n).unwrap()
-            }));
+            ops.push(Box::new(move |m, a| normalize(m, a, norm).unwrap()));
         }
         let tfs = [
             TfMode::Binary,
@@ -709,12 +786,19 @@ mod tests {
         ];
         for tf in tfs {
             for idf in idfs {
-                ops.push(Box::new(move |a, d, i, p, n| {
-                    tfidf(a, d, i, p, n, tf, idf, 2.0).unwrap()
-                }));
-                ops.push(Box::new(move |a, d, i, p, n| {
-                    bm25plus(a, d, i, p, n, 1.2, 0.75, 0.5, tf, idf, std::f64::consts::E).unwrap()
-                }));
+                let t = Tfidf {
+                    tf,
+                    idf,
+                    logbase: 2.0,
+                };
+                ops.push(Box::new(move |m, a| tfidf(m, a, &t).unwrap()));
+                let b = Bm25 {
+                    delta: 0.5,
+                    tf,
+                    idf,
+                    ..Bm25::default()
+                };
+                ops.push(Box::new(move |m, a| bm25plus(m, a, &b).unwrap()));
             }
         }
         ops
@@ -741,11 +825,12 @@ mod tests {
                 m.0.push(m.1.len() as i64);
             }
             for op in ops() {
-                let mut cols = m.clone();
-                op(Axis::Cols, &mut cols.2, &cols.1, &cols.0, n_cols);
-                let mut t = transpose(&m, n_cols);
-                op(Axis::Rows, &mut t.2, &t.1, &t.0, dense.len());
-                let back = transpose(&t, dense.len());
+                let cols = op(sparse(&m, n_cols), Axis::Cols);
+                let cols = (cols.indptr, cols.indices, cols.data);
+                let t = transpose(&m, n_cols);
+                let rows = op(sparse(&t, dense.len()), Axis::Rows);
+                let back = transpose(&(rows.indptr, rows.indices, rows.data), dense.len());
+                proptest::prop_assert_eq!(&cols.0, &back.0);
                 proptest::prop_assert_eq!(cols.2.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
                     back.2.iter().map(|x| x.to_bits()).collect::<Vec<_>>());
             }

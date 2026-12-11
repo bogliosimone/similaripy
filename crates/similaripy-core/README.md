@@ -13,7 +13,7 @@ names:
 |---|---|---|
 | `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs grouped; event decay weights |
 | `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
-| `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, in place |
+| `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
 | `serving` | `similaripy.serving` (`SparseKNN`) | a model built from S, named views, single and batch requests, saved models |
 
 The [SimilariPy guide](https://bogliosimone.github.io/similaripy/) explains each
@@ -22,12 +22,8 @@ similarity and parameter; the Rust names follow the Python ones.
 ## Presets
 
 Each Python similarity is an `Options` preset with the same weights (the
-Python functions take theirs from these). The other options go on top: k,
-binary, rows, neighbors and the additive shrink by struct update
-(`Options { k: 50, ..Options::rp3beta(0.8, 0.6) }`); threshold and the
-stabilized / bayesian shrinks on the preset's own `params`
-(`o.params.threshold = 0.01`), since replacing `params` would reset the
-preset's weights.
+Python functions take theirs from these). The other options go on top by
+struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.0), ..Options::rp3beta(0.8, 0.6) }`.
 
 | Python | Rust |
 |---|---|
@@ -50,7 +46,7 @@ who saw item 0:
 use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{Layout, Model, Request, Worker};
 use similaripy_core::similarity::{Options, similarity};
-use similaripy_core::{BlockSize, CsrView, Error};
+use similaripy_core::{BlockSize, Error};
 
 fn main() -> Result<(), Error> {
     // The user-item matrix (URM) as CSR arrays: user 0 saw items 0 and 1, ...
@@ -63,11 +59,10 @@ fn main() -> Result<(), Error> {
     // Similarity: S = top-k of URM.T · URM, cosine-normalized. Inputs are
     // copied and made canonical inside (any order, duplicates summed).
     let options = Options { k: 3, ..Options::cosine() };
-    let s = similarity(urm_t, urm, options, &|| {}, |_| {})?.csr;
+    let s = similarity(urm_t, urm, options)?.csr;
 
     // Serving: build the model once, then answer requests with a worker.
-    let s = CsrView::new("S", &s.indptr, &s.indices, &s.data, n_items)?;
-    let model = Model::new(s, None, None, Layout::Auto)?;
+    let model = Model::new(s.view()?, None, None, Layout::Auto)?;
     let mut worker = Worker::new(&model, BlockSize::Auto, 1)?;
     let (mut ids, mut scores) = (Vec::new(), Vec::new());
     let request = Request { ids: &[0], k: 2, ..Request::default() };

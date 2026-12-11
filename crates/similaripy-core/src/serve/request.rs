@@ -1029,7 +1029,7 @@ mod tests {
         let n = 2 * MASKED_HEAD_DIV;
         let mut indptr = vec![0i64; n + 1];
         indptr[1..].fill(1);
-        let s = CsrView::new("S", &indptr, &[1], &[1.0f32], n).unwrap();
+        let s = CsrView::new(&indptr, &[1], &[1.0f32], n).unwrap();
         let m = Model::with_order(s, (0..n as i32).collect(), None).unwrap();
         let ids: Vec<i64> = (0..n as i64).collect();
         let (broad, one) = (
@@ -1058,7 +1058,7 @@ mod tests {
     #[test]
     fn panic_mid_request_then_clean() {
         let (indptr, indices, data) = (vec![0i64, 2, 2, 2], vec![1, 2], vec![1.0f32, 2.0]);
-        let s = CsrView::new("S", &indptr, &indices, &data, 3).unwrap();
+        let s = CsrView::new(&indptr, &indices, &data, 3).unwrap();
         let m = Model::with_order(s, vec![0, 1, 2], None).unwrap();
         let req = |include| Request {
             ids: &[0],

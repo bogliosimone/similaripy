@@ -12,14 +12,13 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
+use numpy::{PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use progress::ProgressBar;
 use similaripy_core::Error;
-use similaripy_core::similarity::Params;
 
 pub(crate) fn to_py(e: Error) -> PyErr {
     match e {
@@ -84,35 +83,6 @@ fn cached_pool(n: usize, pid: u32) -> Result<Arc<ThreadPool>, Error> {
     })
 }
 
-/// The scoring weights, read by attribute from `similaripy._s_plus.Params`
-/// (the core's `Params` stays free of Python).
-#[derive(FromPyObject)]
-pub(crate) struct ParamsArg {
-    tversky_weight: f32,
-    cosine_weight: f32,
-    popularity_weight: f32,
-    tversky_alpha: f32,
-    tversky_beta: f32,
-    stabilized_shrink: f32,
-    bayesian_shrink: f32,
-    threshold: f32,
-}
-
-impl From<ParamsArg> for Params {
-    fn from(p: ParamsArg) -> Self {
-        Params {
-            tversky_weight: p.tversky_weight,
-            cosine_weight: p.cosine_weight,
-            popularity_weight: p.popularity_weight,
-            tversky_alpha: p.tversky_alpha,
-            tversky_beta: p.tversky_beta,
-            stabilized_shrink: p.stabilized_shrink,
-            bayesian_shrink: p.bayesian_shrink,
-            threshold: p.threshold,
-        }
-    }
-}
-
 /// Runs `f` on the global rayon pool (`num_threads = 0`) or on the calling
 /// thread's cached pool of `num_threads` workers. Every binding that may run
 /// rayon work goes through here.
@@ -174,17 +144,21 @@ fn group_interactions<'py>(
     let g = py
         .detach(|| {
             with_pool(0, || {
+                let log = similaripy_core::preprocessing::Interactions {
+                    rows,
+                    cols,
+                    values,
+                    timestamps: t,
+                };
                 similaripy_core::preprocessing::group_interactions(
-                    rows, cols, values, t, n_rows, n_cols, duplicates,
+                    &log,
+                    (n_rows, n_cols),
+                    duplicates,
                 )
             })
         })
         .map_err(to_py)?;
-    Ok((
-        g.indptr.into_pyarray(py),
-        g.indices.into_pyarray(py),
-        g.data.into_pyarray(py),
-    ))
+    Ok(similarity::arrays(py, g))
 }
 
 /// `block_size='auto'` of the similarity functions over `n_cols` output

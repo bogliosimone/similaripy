@@ -5,7 +5,7 @@
 use rayon::prelude::*;
 
 use crate::Error;
-use crate::csr::check_indptr;
+use crate::csr::{CsrView, check_indptr};
 
 /// Entries per sequential leaf; rows of ~100 entries sort in L1.
 pub(crate) const LEAF_NNZ: usize = 1 << 16;
@@ -217,8 +217,22 @@ pub enum Duplicates {
     Last,
 }
 
-/// Interaction logs (one row code, col code, value, timestamp per event)
-/// grouped into a canonical CSR: a counting
+/// An interaction log: one row code, col code and (optional) value and
+/// timestamp per event. Without values every event counts 1; timestamps
+/// only order `Duplicates::First` / `Last`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Interactions<'a> {
+    /// Each event's row code (e.g. the user).
+    pub rows: &'a [i32],
+    /// Each event's column code (e.g. the item).
+    pub cols: &'a [i32],
+    /// Each event's value; None = 1 per event.
+    pub values: Option<&'a [f64]>,
+    /// Each event's timestamp.
+    pub timestamps: Option<&'a [f64]>,
+}
+
+/// An interaction log grouped into a canonical CSR of `shape`: a counting
 /// sort by row (stable: input order), then per row, in parallel, a stable
 /// sort by (col, timestamp) and one pass per pair: values summed in that
 /// order, or the first / last value (timestamps only order first / last).
@@ -226,18 +240,21 @@ pub enum Duplicates {
 /// (col + value + timestamp per event) plus the output. Errors: lengths that
 /// differ, a code out of range, a value or timestamp not finite.
 pub fn group_interactions(
-    rows: &[i32],
-    cols: &[i32],
-    values: Option<&[f64]>,
-    t: Option<&[f64]>,
-    n_rows: usize,
-    n_cols: usize,
+    log: &Interactions,
+    shape: (usize, usize),
     duplicates: Duplicates,
 ) -> Result<Csr, Error> {
+    let Interactions {
+        rows,
+        cols,
+        values,
+        timestamps: t,
+    } = *log;
+    let (n_rows, n_cols) = shape;
     let bad = |m: &str| Err(Error::InvalidInput(format!("group_interactions: {m}")));
     let n = rows.len();
     if cols.len() != n || values.is_some_and(|v| v.len() != n) || t.is_some_and(|t| t.len() != n) {
-        return bad("rows, cols, values and t must have the same length");
+        return bad("rows, cols, values and timestamps must have the same length");
     }
     if rows
         .iter()
@@ -558,6 +575,35 @@ impl Csr {
     pub fn as_sparse(&self) -> Sparse<'_> {
         Sparse::csr(self.shape(), &self.indptr, &self.indices, &self.data)
     }
+
+    /// This matrix as a `CsrView` (e.g. a similarity result as a serving
+    /// model's S). Errors: the arrays no longer fit together (`CsrView::new`;
+    /// the fields are public).
+    pub fn view(&self) -> Result<CsrView<'_>, Error> {
+        CsrView::new(&self.indptr, &self.indices, &self.data, self.n_cols)
+    }
+
+    /// Without the zeros an operation made (a canonical CSR stores none):
+    /// one serial pass, none when there is no zero.
+    pub(crate) fn without_zeros(mut self) -> Self {
+        if !self.data.contains(&0.0) {
+            return self;
+        }
+        let (mut w, mut a) = (0, 0); // a: the row's old start (indptr[r] is already rewritten)
+        for r in 0..self.n_rows() {
+            let z = self.indptr[r + 1] as usize;
+            for j in std::mem::replace(&mut a, z)..z {
+                if self.data[j] != 0.0 {
+                    (self.indices[w], self.data[w]) = (self.indices[j], self.data[j]);
+                    w += 1;
+                }
+            }
+            self.indptr[r + 1] = w as i64;
+        }
+        self.indices.truncate(w);
+        self.data.truncate(w);
+        self
+    }
 }
 
 /// Sizes only (a matrix can be gigabytes).
@@ -684,13 +730,21 @@ where
 }
 
 /// Rows strictly increasing by column and no stored zero: the canonical
-/// form, checked on the copy (a caller's flag is never trusted).
+/// form, checked on the copy (a caller's flag is never trusted). In
+/// parallel past `LEAF_NNZ` entries only, as `par_leaves`: rayon's split of
+/// a small matrix costs more than the check (and made a normalization
+/// proptest 12x slower under Miri, which runs every thread switch).
 fn is_canonical(indptr: &[i64], indices: &[i32], data: &[f32]) -> bool {
+    let sorted = |w: &[i64]| {
+        let row = &indices[w[0] as usize..w[1] as usize];
+        row.windows(2).all(|p| p[0] < p[1])
+    };
     !data.contains(&0.0)
-        && indptr.par_windows(2).all(|w| {
-            let row = &indices[w[0] as usize..w[1] as usize];
-            row.windows(2).all(|p| p[0] < p[1])
-        })
+        && if indices.len() > LEAF_NNZ {
+            indptr.par_windows(2).all(sorted)
+        } else {
+            indptr.windows(2).all(sorted)
+        }
 }
 
 /// A caller's `n_major + 1` offsets widened to i64 and checked (`check_indptr`).
@@ -827,7 +881,13 @@ mod tests {
         let cols = [2, 0, 2, 1, 1, 2];
         let vals = [1.0, 5.0, 2.0, 1.0, -1.0, 3.0];
         let t = [7.0, 1.0, 9.0, 0.0, 0.0, 7.0];
-        let g = |d| group_interactions(&rows, &cols, Some(&vals), Some(&t), 2, 3, d).unwrap();
+        let log = Interactions {
+            rows: &rows,
+            cols: &cols,
+            values: Some(&vals),
+            timestamps: Some(&t),
+        };
+        let g = |d| group_interactions(&log, (2, 3), d).unwrap();
         let sum = g(Duplicates::Sum);
         assert_eq!(
             (sum.indptr, sum.indices, sum.data),
@@ -836,15 +896,35 @@ mod tests {
         // (0, 2) by time: 1.0 @7, 3.0 @7 (tie: input order), 2.0 @9
         assert_eq!(g(Duplicates::First).data, [5.0, 1.0, 1.0]); // row 1: first = +1 (tie: input order)
         assert_eq!(g(Duplicates::Last).data, [5.0, 2.0, -1.0]);
-        let no_t = group_interactions(&rows, &cols, None, None, 2, 3, Duplicates::Sum).unwrap();
+        let counts = Interactions {
+            rows: &rows,
+            cols: &cols,
+            ..Default::default()
+        };
+        let no_t = group_interactions(&counts, (2, 3), Duplicates::Sum).unwrap();
         assert_eq!(
             (no_t.data, no_t.indptr),
             (vec![1.0, 3.0, 2.0], vec![0, 2, 3])
         );
-        assert!(group_interactions(&[0], &[3], None, None, 1, 3, Duplicates::Sum).is_err());
-        assert!(group_interactions(&[-1], &[0], None, None, 1, 3, Duplicates::Sum).is_err());
+        let codes = |rows, cols| {
+            let log = Interactions {
+                rows,
+                cols,
+                ..Default::default()
+            };
+            group_interactions(&log, (1, 3), Duplicates::Sum)
+        };
+        assert!(codes(&[0], &[3]).is_err());
+        assert!(codes(&[-1], &[0]).is_err());
         let bad = |v: f64, t: f64| {
-            group_interactions(&[0], &[0], Some(&[v]), Some(&[t]), 1, 1, Duplicates::Last)
+            let (v, t) = ([v], [t]);
+            let log = Interactions {
+                rows: &[0],
+                cols: &[0],
+                values: Some(&v),
+                timestamps: Some(&t),
+            };
+            group_interactions(&log, (1, 1), Duplicates::Last)
                 .unwrap_err()
                 .to_string()
         };
@@ -998,6 +1078,52 @@ mod tests {
         let again = canonical(out.as_sparse()).unwrap();
         assert_eq!(again.shape(), (1, 3));
         assert_eq!((again.indices, again.data), (vec![0, 2], vec![2.0, 1.0]));
+    }
+
+    #[test]
+    fn without_zeros_keeps_rows_apart() {
+        // zeros in the first, a middle and the last row; an empty row; a row of zeros only
+        let m = Csr {
+            indptr: vec![0, 3, 3, 5, 6, 8],
+            indices: vec![0, 1, 2, 0, 2, 1, 0, 2],
+            data: vec![0.0, 1.0, 2.0, 3.0, 0.0, 0.0, 4.0, 0.0],
+            n_cols: 3,
+        };
+        let m = m.without_zeros();
+        assert_eq!(m.indptr, [0, 2, 2, 3, 3, 4]);
+        assert_eq!(m.indices, [1, 2, 0, 0]);
+        assert_eq!(m.data, [1.0, 2.0, 3.0, 4.0]);
+        assert!(m.view().is_ok());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // 65k entries: the serial and the parallel branch, release-sized
+    fn is_canonical_same_answer_at_the_parallel_cut() {
+        // rows of 4 sorted entries; nnz = LEAF_NNZ (serial) and LEAF_NNZ + 4 (parallel)
+        for nnz in [LEAF_NNZ, LEAF_NNZ + 4] {
+            let indptr: Vec<i64> = (0..=nnz as i64).step_by(4).collect();
+            let indices: Vec<i32> = (0..nnz as i32).map(|i| i % 4).collect();
+            let data = vec![1.0f32; nnz];
+            assert!(is_canonical(&indptr, &indices, &data), "nnz {nnz}");
+            // one unsorted (or repeated) row: first, middle, last
+            for at in [0, nnz / 2, nnz - 4] {
+                let mut bad = indices.clone();
+                bad.swap(at, at + 1);
+                assert!(
+                    !is_canonical(&indptr, &bad, &data),
+                    "nnz {nnz}, swap at {at}"
+                );
+                let mut dup = indices.clone();
+                dup[at + 1] = dup[at];
+                assert!(
+                    !is_canonical(&indptr, &dup, &data),
+                    "nnz {nnz}, repeat at {at}"
+                );
+            }
+            let mut zero = data.clone();
+            zero[nnz - 1] = 0.0;
+            assert!(!is_canonical(&indptr, &indices, &zero), "nnz {nnz}, zero");
+        }
     }
 
     #[test]

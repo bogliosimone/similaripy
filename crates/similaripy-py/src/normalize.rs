@@ -1,121 +1,98 @@
-//! Bindings of the in-place normalizations on the canonical copy
-//! (`_canonical_csr`): data float32, indices int32, indptr int64.
+//! Bindings of the normalizations: a caller's matrix (`_s_plus.Sparse`) copied
+//! canonical and normalized in one GIL-free call (`similaripy_core::normalization`);
+//! each returns (indptr int64, indices int32, data float32).
 
-use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadwriteArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use similaripy_core::Error;
-use similaripy_core::normalization::{self as core, Axis, IdfMode, Norm, TfMode};
-use similaripy_core::preprocessing as prep;
+use similaripy_core::normalization::{self as core, Axis, Bm25, IdfMode, Norm, TfMode, Tfidf};
+use similaripy_core::preprocessing::{self as prep, Csr};
 
+use crate::similarity::{Input, SparseArg, arrays};
 use crate::{to_py, with_pool};
 
-/// The canonical arrays, borrowed; `axis` 1 = rows, 0 = columns (numpy's).
-struct Args<'py> {
-    data: PyReadwriteArray1<'py, f32>,
-    indices: PyReadonlyArray1<'py, i32>,
-    indptr: PyReadonlyArray1<'py, i64>,
-    n_cols: usize,
-    axis: Axis,
-}
+type Arrays<'py> = (
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<i32>>,
+    Bound<'py, PyArray1<f32>>,
+);
 
-impl<'py> Args<'py> {
-    fn new(
-        data: PyReadwriteArray1<'py, f32>,
-        indices: PyReadonlyArray1<'py, i32>,
-        indptr: PyReadonlyArray1<'py, i64>,
-        n_cols: usize,
-        axis: usize,
-    ) -> PyResult<Self> {
-        let axis = match axis {
-            1 => Axis::Rows,
-            0 => Axis::Cols,
-            _ => {
-                return Err(PyValueError::new_err(format!(
-                    "axis must be 0 or 1, got {axis}"
-                )));
-            }
-        };
-        Ok(Args {
-            data,
-            indices,
-            indptr,
-            n_cols,
-            axis,
-        })
-    }
-
-    /// `op(axis, data, indices, indptr, n_cols)` with the GIL released.
-    fn run(
-        mut self,
-        py: Python<'_>,
-        op: impl FnOnce(Axis, &mut [f32], &[i32], &[i64], usize) -> Result<(), Error> + Send,
-    ) -> PyResult<()> {
-        let (axis, n_cols) = (self.axis, self.n_cols);
-        let (data, indices, indptr) = (
-            self.data.as_slice_mut()?,
-            self.indices.as_slice()?,
-            self.indptr.as_slice()?,
-        );
-        py.detach(move || with_pool(0, || op(axis, data, indices, indptr, n_cols)))
-            .map_err(to_py)
+/// numpy's axis: 1 = rows, 0 = columns.
+fn axis(axis: usize) -> PyResult<Axis> {
+    match axis {
+        1 => Ok(Axis::Rows),
+        0 => Ok(Axis::Cols),
+        _ => Err(PyValueError::new_err(format!(
+            "axis must be 0 or 1, got {axis}"
+        ))),
     }
 }
 
-/// In-place l1 / l2 / max normalization of each row (axis 1) or column (axis 0).
+/// `op(m)` on the caller's matrix with the GIL released.
+fn run<'py>(
+    py: Python<'py>,
+    m: &SparseArg<'py>,
+    op: impl FnOnce(prep::Sparse) -> Result<Csr, Error> + Send,
+) -> PyResult<Arrays<'py>> {
+    let input = Input::from_arg(m)?;
+    let s = input.sparse()?;
+    // The value checks' messages are Python's own text: no "invalid input: " prefix.
+    let out = py.detach(|| with_pool(0, || op(s))).map_err(|e| match e {
+        Error::InvalidInput(m) => PyValueError::new_err(m),
+        e => to_py(e),
+    })?;
+    Ok(arrays(py, out))
+}
+
+/// l1 / l2 / max normalization of each row (axis 1) or column (axis 0).
 #[pyfunction]
-#[pyo3(signature = (*, data, indices, indptr, n_cols, axis, norm))]
+#[pyo3(signature = (*, m, axis, norm))]
 pub fn normalize<'py>(
     py: Python<'py>,
-    data: PyReadwriteArray1<'py, f32>,
-    indices: PyReadonlyArray1<'py, i32>,
-    indptr: PyReadonlyArray1<'py, i64>,
-    n_cols: usize,
+    m: SparseArg<'py>,
     axis: usize,
     norm: &str,
-) -> PyResult<()> {
+) -> PyResult<Arrays<'py>> {
     let norm = match norm {
         "l1" => Norm::L1,
         "l2" => Norm::L2,
         "max" => Norm::Max,
         _ => return Err(PyValueError::new_err(format!("unknown norm '{norm}'"))),
     };
-    Args::new(data, indices, indptr, n_cols, axis)?
-        .run(py, |a, d, i, p, n| core::normalize(norm, a, d, i, p, n))
+    let axis = self::axis(axis)?;
+    run(py, &m, |s| core::normalize(s, axis, norm))
 }
 
-/// In-place TF-IDF (documents = rows for axis 1, columns for axis 0).
+/// TF-IDF (documents = rows for axis 1, columns for axis 0).
 #[pyfunction]
-#[pyo3(signature = (*, data, indices, indptr, n_cols, axis, tf_mode, idf_mode, logbase))]
-#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (*, m, axis, tf_mode, idf_mode, logbase))]
 pub fn tfidf<'py>(
     py: Python<'py>,
-    data: PyReadwriteArray1<'py, f32>,
-    indices: PyReadonlyArray1<'py, i32>,
-    indptr: PyReadonlyArray1<'py, i64>,
-    n_cols: usize,
+    m: SparseArg<'py>,
     axis: usize,
     tf_mode: &str,
     idf_mode: &str,
     logbase: f64,
-) -> PyResult<()> {
-    let (tf, idf) = (self::tf_mode(tf_mode)?, self::idf_mode(idf_mode)?);
-    Args::new(data, indices, indptr, n_cols, axis)?.run(py, |a, d, i, p, n| {
-        core::tfidf(a, d, i, p, n, tf, idf, logbase)
-    })
+) -> PyResult<Arrays<'py>> {
+    let w = Tfidf {
+        tf: self::tf_mode(tf_mode)?,
+        idf: self::idf_mode(idf_mode)?,
+        logbase,
+    };
+    let axis = self::axis(axis)?;
+    run(py, &m, |s| core::tfidf(s, axis, &w))
 }
 
-/// In-place BM25+ (documents = rows for axis 1, columns for axis 0); `delta = 0` is BM25.
+/// BM25+ (documents = rows for axis 1, columns for axis 0); `delta = 0` is BM25.
+/// `name`: the Python function (`bm25` / `bm25plus`), named in the value errors.
 #[pyfunction]
-#[pyo3(signature = (*, data, indices, indptr, n_cols, axis, k1, b, delta, tf_mode, idf_mode, logbase))]
+#[pyo3(signature = (*, m, axis, k1, b, delta, tf_mode, idf_mode, logbase, name))]
 #[allow(clippy::too_many_arguments)]
 pub fn bm25plus<'py>(
     py: Python<'py>,
-    data: PyReadwriteArray1<'py, f32>,
-    indices: PyReadonlyArray1<'py, i32>,
-    indptr: PyReadonlyArray1<'py, i64>,
-    n_cols: usize,
+    m: SparseArg<'py>,
     axis: usize,
     k1: f64,
     b: f64,
@@ -123,11 +100,33 @@ pub fn bm25plus<'py>(
     tf_mode: &str,
     idf_mode: &str,
     logbase: f64,
-) -> PyResult<()> {
-    let (tf, idf) = (self::tf_mode(tf_mode)?, self::idf_mode(idf_mode)?);
-    Args::new(data, indices, indptr, n_cols, axis)?.run(py, |a, d, i, p, n| {
-        core::bm25plus(a, d, i, p, n, k1, b, delta, tf, idf, logbase)
-    })
+    name: &str,
+) -> PyResult<Arrays<'py>> {
+    let w = Bm25 {
+        k1,
+        b,
+        delta,
+        tf: self::tf_mode(tf_mode)?,
+        idf: self::idf_mode(idf_mode)?,
+        logbase,
+    };
+    let axis = self::axis(axis)?;
+    // The core names the function by delta; Python's bm25plus may pass 0
+    let named = |e| match e {
+        Error::InvalidInput(msg) => Error::InvalidInput(match msg.split_once(" needs ") {
+            Some(("bm25" | "bm25plus", rest)) => format!("{name} needs {rest}"),
+            _ => msg,
+        }),
+        e => e,
+    };
+    run(py, &m, |s| core::bm25plus(s, axis, &w).map_err(named))
+}
+
+/// Every stored value of a canonical copy becomes 1.0.
+#[pyfunction]
+#[pyo3(signature = (*, m))]
+pub fn binarize<'py>(py: Python<'py>, m: SparseArg<'py>) -> PyResult<Arrays<'py>> {
+    run(py, &m, core::binarize)
 }
 
 fn tf_mode(s: &str) -> PyResult<TfMode> {
@@ -154,14 +153,14 @@ fn idf_mode(s: &str) -> PyResult<IdfMode> {
 }
 
 fn curve(shape: &str, scale: f64, exponent: Option<f64>) -> PyResult<prep::Decay> {
-    let shape = match shape {
-        "exponential" => prep::Shape::Exponential,
-        "power" => prep::Shape::Power(exponent.unwrap_or(1.0)),
-        "linear" => prep::Shape::Linear,
-        "step" => prep::Shape::Step,
+    match shape {
+        "exponential" => prep::Decay::exponential(scale),
+        "power" => prep::Decay::power(scale, exponent.unwrap_or(1.0)),
+        "linear" => prep::Decay::linear(scale),
+        "step" => prep::Decay::step(scale),
         _ => return Err(PyValueError::new_err(format!("unknown shape '{shape}'"))),
-    };
-    prep::Decay::new(shape, scale).map_err(to_py)
+    }
+    .map_err(to_py)
 }
 
 /// The f32 decay weight of each age (`Decay::weights`).
@@ -202,12 +201,4 @@ pub fn user_ages<'py>(
         .detach(|| with_pool(0, || prep::user_ages(users, n_users, t, kind)))
         .map_err(to_py)?;
     Ok(ages.into_pyarray(py))
-}
-
-/// Every stored value of the canonical copy becomes 1.0, in place.
-#[pyfunction]
-#[pyo3(signature = (*, data))]
-pub fn binarize(py: Python<'_>, mut data: PyReadwriteArray1<'_, f32>) -> PyResult<()> {
-    let data = data.as_slice_mut()?;
-    py.detach(|| core::binarize(data)).map_err(to_py)
 }

@@ -4,11 +4,10 @@ TF-IDF, BM25, binarize)."""
 from math import e, isfinite
 from typing import Literal
 
-import numpy as np
 import scipy.sparse as sps
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
-from ._s_plus import Csr, SparseInput, _canonical_csr, _csr_output
+from ._s_plus import SparseInput, _csr_output, _sparse
 
 __all__ = ["binarize", "bm25", "bm25plus", "normalize", "tfidf"]
 
@@ -21,53 +20,33 @@ _IDF_MODES = ("unary", "base", "smooth", "prob", "bm25", "bm25_robertson")
 # ---- Private helpers ----
 
 
-def _canonical(X: SparseInput) -> Csr:
-    """
-    The call's own canonical CSR copy of X (`_canonical_csr`): float32 values,
-    int32 indices.
+def _sparse_or_raise(X: SparseInput):
+    """X's arrays for the core, which copies them canonical (float32 values,
+    int32 indices) and checks the values (finite; non-negative for the term
+    weightings).
 
     Raises:
         TypeError: If X is not a sparse matrix.
     """
     if not sps.issparse(X):
         raise TypeError("X must be a sparse matrix")
-    return _canonical_csr(X, 0)
+    return _sparse(X)
 
 
-def _transformed(X: SparseInput, axis: int, op, name: str | None = None, **kwargs) -> sps.csr_array:
+def _transformed(X: SparseInput, axis: int, op, **kwargs) -> sps.csr_array:
     """
-    The canonical copy of X with `op` (an in-place `_core` normalization) applied
-    to its rows (axis 1) or columns (axis 0, column statistics in the core: no
-    transposes); `name`: a term weighting, whose input must be non-negative.
+    `op` (a `_core` normalization) on X's rows (axis 1) or columns (axis 0,
+    column statistics in the core: no transposes): one GIL-free call copies X
+    canonical, checks it and normalizes the copy.
 
     Raises:
         ValueError: If axis is not 0 or 1.
     """
     if axis not in (0, 1):
         raise ValueError(f"axis must be 0 or 1, got {axis}")
-    X = _canonical(X)
-    _check_finite(X)
-    if name is not None:
-        _check_non_negative(X, name)
-    op(data=X.data, indices=X.indices, indptr=X.indptr, n_cols=X.n_cols, axis=axis, **kwargs)
-    return _csr_output(X.data, X.indices, X.indptr, X.shape)
-
-
-def _check_finite(X: Csr) -> None:
-    """NaN/inf would spread through a row's norm or idf, silently (as the
-    similarities, checked on the canonical copy)."""
-    if not np.isfinite(X.data).all():
-        raise ValueError("X values must be finite")
-
-
-def _check_non_negative(X: Csr, name: str) -> None:
-    """Term weightings need counts: a negative value would give a NaN log or a
-    negative document length (signed input). Checked on the canonical data,
-    so +1/-1 duplicates sum to 0 and pass."""
-    if (X.data < 0).any():
-        raise ValueError(
-            f"{name} needs non-negative values (term frequencies); signed input (values < 0) is not supported"
-        )
+    m = _sparse_or_raise(X)
+    indptr, indices, data = op(m=m, axis=axis, **kwargs)
+    return _csr_output(data, indices, indptr, m.shape)
 
 
 def _validate_modes(tf_mode: str, idf_mode: str) -> None:
@@ -124,8 +103,8 @@ def normalize(
         axis: 1 = normalize each row (default), 0 = each column.
 
     Returns:
-        A new float32 CSR matrix (duplicates summed, explicit zeros dropped);
-            X never changes.
+        A new float32 CSR matrix (duplicates summed, no stored zeros: a value
+            the operation makes 0 is dropped too); X never changes.
 
     Raises:
         TypeError: on a non-sparse X.
@@ -157,10 +136,9 @@ def binarize(X: sps.sparray | sps.spmatrix) -> sps.csr_array:
         TypeError: on a non-sparse X.
         ValueError: on a NaN or inf value (checked before the values become 1).
     """
-    C = _canonical(X)
-    _check_finite(C)  # Python's message; the core checks again for Rust callers
-    _core.binarize(data=C.data)
-    return _csr_output(C.data, C.indices, C.indptr, C.shape)
+    m = _sparse_or_raise(X)
+    indptr, indices, data = _core.binarize(m=m)
+    return _csr_output(data, indices, indptr, m.shape)
 
 
 def bm25(
@@ -195,8 +173,8 @@ def bm25(
             than half the documents); see the IDF modes in the Normalizations guide.
 
     Returns:
-        A new float32 CSR matrix (duplicates summed, explicit zeros dropped);
-            X never changes.
+        A new float32 CSR matrix (duplicates summed, no stored zeros: a value
+            the operation makes 0 is dropped too); X never changes.
 
     Raises:
         TypeError: on a non-sparse X.
@@ -207,7 +185,16 @@ def bm25(
     _validate_modes(tf_mode, idf_mode)
     _validate_weighting(logbase, k1, b)
     return _transformed(
-        X, axis, _core.bm25plus, "bm25", k1=k1, b=b, delta=0.0, tf_mode=tf_mode, idf_mode=idf_mode, logbase=logbase
+        X,
+        axis,
+        _core.bm25plus,
+        k1=k1,
+        b=b,
+        delta=0.0,
+        tf_mode=tf_mode,
+        idf_mode=idf_mode,
+        logbase=logbase,
+        name="bm25",
     )
 
 
@@ -245,8 +232,8 @@ def bm25plus(
             than half the documents); see the IDF modes in the Normalizations guide.
 
     Returns:
-        A new float32 CSR matrix (duplicates summed, explicit zeros dropped);
-            X never changes.
+        A new float32 CSR matrix (duplicates summed, no stored zeros: a value
+            the operation makes 0 is dropped too); X never changes.
 
     Raises:
         TypeError: on a non-sparse X.
@@ -260,7 +247,7 @@ def bm25plus(
         X,
         axis,
         _core.bm25plus,
-        "bm25plus",
+        name="bm25plus",
         k1=k1,
         b=b,
         delta=delta,
@@ -293,8 +280,8 @@ def tfidf(
             than half the documents); see the IDF modes in the Normalizations guide.
 
     Returns:
-        A new float32 CSR matrix (duplicates summed, explicit zeros dropped);
-            X never changes.
+        A new float32 CSR matrix (duplicates summed, no stored zeros: a value
+            the operation makes 0 is dropped too); X never changes.
 
     Raises:
         TypeError: on a non-sparse X.
@@ -303,4 +290,4 @@ def tfidf(
     """
     _validate_modes(tf_mode, idf_mode)
     _validate_weighting(logbase)
-    return _transformed(X, axis, _core.tfidf, "tfidf", tf_mode=tf_mode, idf_mode=idf_mode, logbase=logbase)
+    return _transformed(X, axis, _core.tfidf, tf_mode=tf_mode, idf_mode=idf_mode, logbase=logbase)

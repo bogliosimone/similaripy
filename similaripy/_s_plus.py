@@ -83,20 +83,6 @@ class Csr(NamedTuple):
         return len(self.indptr) - 1, self.n_cols
 
 
-class Params(NamedTuple):
-    """The scoring weights (`s_plus` arguments of the same names), read by
-    attribute by `_core.similarity`."""
-
-    tversky_weight: float
-    cosine_weight: float
-    popularity_weight: float
-    tversky_alpha: float
-    tversky_beta: float
-    stabilized_shrink: float
-    bayesian_shrink: float
-    threshold: float
-
-
 def _check_args(
     matrix1: SparseInput,
     matrix2: SparseInput,
@@ -201,22 +187,13 @@ def _check_scalar(name: str, value, strict: bool = False) -> None:
         raise ValueError(f"{name} must be finite and {'>' if strict else '>='} 0, got {value}")
 
 
-def _shrink_values(shrink: float, shrink_type: str, cosine: bool, denominator: bool) -> tuple[float, float, float]:
-    """
-    (stabilized, bayesian, additive) shrink. A shrink that would do nothing is
-    0 (D135: a hyperparameter search samples knobs independently, so no error):
-    additive is added to the cosine norms only, and stabilized without a
-    denominator term would divide every score by the same constant.
-    """
+def _check_shrink(shrink: float, shrink_type: str) -> None:
+    """The shrink's type and value. A shrink that would do nothing is ignored
+    in the core (`Shrink`; D135: a hyperparameter search samples knobs
+    independently, so no error)."""
     if shrink_type not in ("stabilized", "bayesian", "additive"):
         raise ValueError("shrink_type must be one of 'stabilized', 'bayesian', or 'additive'")
     _check_scalar("shrink", shrink)
-    if (shrink_type == "additive" and not cosine) or (shrink_type == "stabilized" and not denominator):
-        shrink = 0.0
-    stabilized, bayesian, additive = (
-        shrink if shrink_type == t else 0.0 for t in ("stabilized", "bayesian", "additive")
-    )
-    return stabilized, bayesian, additive
 
 
 def _ids(name: str, ids) -> np.ndarray:
@@ -272,8 +249,8 @@ def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
     Arrays, not a scipy matrix: the indptr is int64 (as the core reads it), and
     scipy would copy the indices to int64 too.
     Always a copy: the caller's matrix never changes, and every later step may
-    change the arrays in place. Used by the normalizations and serving; the
-    similarities copy inside `_core.similarity`.
+    change the arrays in place. Used by serving and the preprocessing; the
+    similarities and normalizations copy inside their `_core` call.
 
     Explicit zeros are wrong in binary mode (they would become 1.0), and
     unsummed duplicates give wrong norms and binary counts. The Rust core
@@ -359,7 +336,8 @@ def s_plus(
         cosine_row_exponent: Cosine power exponent for matrix1.
         cosine_neighbor_exponent: Cosine power exponent for matrix2.
         k: Number of top similar items to keep per row.
-        shrink: Shrinkage value; ignored where it would do nothing (`_shrink_values`).
+        shrink: Shrinkage value; ignored where it would do nothing (additive without a
+            cosine term, stabilized without any denominator term).
         shrink_type: 'stabilized', 'bayesian' (not on signed input) or 'additive'.
         threshold: Minimum similarity threshold.
         binary: If True, treat all non-zero values as 1.0 (set theory).
@@ -392,12 +370,7 @@ def s_plus(
             for a score computed from pre-scaled inputs (the core's
             `similarity` rules), ids out of range.
     """
-    stabilized_shrink, bayesian_shrink, additive_shrink = _shrink_values(
-        shrink,
-        shrink_type,
-        cosine=cosine_weight != 0,
-        denominator=tversky_weight != 0 or cosine_weight != 0 or popularity_weight != 0,
-    )
+    _check_shrink(shrink, shrink_type)
     if matrix2 is None:
         matrix2 = matrix1.T
 
@@ -439,21 +412,18 @@ def s_plus(
             m1=_sparse(matrix1),
             m2=_sparse(matrix2),
             k=k,
-            params=Params(
-                tversky_weight,
-                cosine_weight,
-                popularity_weight,
-                tversky_alpha,
-                tversky_beta,
-                stabilized_shrink,
-                bayesian_shrink,
-                threshold,
-            ),
+            tversky_weight=tversky_weight,
+            cosine_weight=cosine_weight,
+            popularity_weight=popularity_weight,
+            tversky_alpha=tversky_alpha,
+            tversky_beta=tversky_beta,
+            shrink_type=shrink_type,
+            shrink=shrink,
+            threshold=threshold,
             cosine_row_exponent=cosine_row_exponent,
             cosine_neighbor_exponent=cosine_neighbor_exponent,
             popularity_row_exponent=popularity_row_exponent,
             popularity_neighbor_exponent=popularity_neighbor_exponent,
-            additive_shrink=additive_shrink,
             popularity_row=_pop(popularity_row),
             popularity_neighbor=_pop(popularity_neighbor),
             binary=binary,

@@ -49,7 +49,7 @@ impl<'a> Norms<'a> {
 
 /// Scoring weights, same meaning as the `s_plus` arguments.
 #[derive(Clone, Copy, Debug)]
-pub struct Params {
+pub(crate) struct Params {
     /// Strength (>= 0) of the Tversky term in the denominator.
     pub tversky_weight: f32,
     /// Strength (>= 0) of the cosine term in the denominator.

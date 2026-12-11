@@ -7,14 +7,14 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
-use similaripy_core::preprocessing::{self as prep, Indices, Sparse, Values};
+use similaripy_core::preprocessing::{self as prep, Csr, Indices, Sparse, Values};
 use similaripy_core::similarity::{
-    self as core, ColumnOrder, Options, Phase, Popularity, Selector, Similarity,
+    self as core, ColumnOrder, Options, Phase, Popularity, Progress, Selector, Shrink, Similarity,
 };
 
 use crate::progress::ProgressBar;
 use crate::serve;
-use crate::{ParamsArg, to_py, with_pool};
+use crate::{to_py, with_pool};
 
 type Ro<'py, T> = PyReadonlyArray1<'py, T>;
 
@@ -66,7 +66,7 @@ impl<'py> ValueArr<'py> {
 /// `major` = indptr (COO: rows), `minor` = indices (COO: cols), int32 or
 /// int64; data float32 | float64. Read as a core `Sparse` (never trusted:
 /// the core checks and makes its copy canonical).
-struct Input<'py> {
+pub(crate) struct Input<'py> {
     format: String,
     shape: (usize, usize),
     major: IndexArr<'py>,
@@ -85,7 +85,7 @@ pub(crate) struct SparseArg<'py> {
 }
 
 impl<'py> Input<'py> {
-    fn from_arg(m: &SparseArg<'py>) -> PyResult<Self> {
+    pub(crate) fn from_arg(m: &SparseArg<'py>) -> PyResult<Self> {
         if !matches!(m.format.as_str(), "csr" | "csc" | "coo") {
             return Err(PyValueError::new_err(format!(
                 "canonical: format {:?} is not 'csr', 'csc' or 'coo'",
@@ -102,7 +102,7 @@ impl<'py> Input<'py> {
     }
 
     /// The arrays, borrowed for the GIL-free copy.
-    fn sparse(&self) -> PyResult<Sparse<'_>> {
+    pub(crate) fn sparse(&self) -> PyResult<Sparse<'_>> {
         let (a, b, d) = (self.major.slice()?, self.minor.slice()?, self.data.slice()?);
         Ok(match self.format.as_str() {
             "csr" => Sparse::csr(self.shape, a, b, d),
@@ -132,11 +132,39 @@ pub(crate) fn canonical<'py>(
     let m = py
         .detach(|| with_pool(num_threads, || prep::canonical(s)))
         .map_err(to_py)?;
-    Ok((
+    Ok(arrays(py, m))
+}
+
+/// A core `Csr` as (indptr int64, indices int32, data float32), no copy.
+#[allow(clippy::type_complexity)]
+pub(crate) fn arrays(
+    py: Python<'_>,
+    m: Csr,
+) -> (
+    Bound<'_, PyArray1<i64>>,
+    Bound<'_, PyArray1<i32>>,
+    Bound<'_, PyArray1<f32>>,
+) {
+    (
         m.indptr.into_pyarray(py),
         m.indices.into_pyarray(py),
         m.data.into_pyarray(py),
-    ))
+    )
+}
+
+/// The bar shows the core's phases and ticks per row.
+impl Progress for ProgressBar {
+    fn row(&self) {
+        self.tick();
+    }
+
+    fn phase(&self, p: Phase) {
+        match p {
+            Phase::Prep => self.phase("Preprocessing", "prep"),
+            Phase::Compute { rows } => self.rows_phase("Computing", "compute", rows),
+            _ => {} // a phase this binding doesn't name: the bar stays put
+        }
+    }
 }
 
 /// 'none', 'sum' or one float32 weight per row / column.
@@ -202,7 +230,8 @@ impl<'py> SelArg<'py> {
 /// float32, kernel seconds).
 #[pyfunction]
 #[pyo3(signature = (
-    *, m1, m2, k, params, cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, additive_shrink, popularity_row, popularity_neighbor, binary, input_row, input_neighbor,
+    *, m1, m2, k, tversky_weight, cosine_weight, popularity_weight, tversky_alpha, tversky_beta, shrink_type, shrink, threshold,
+    cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, popularity_row, popularity_neighbor, binary, input_row, input_neighbor,
     rows, exclude_neighbors, include_neighbors, block_size, column_order, num_threads, progress
 ))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -211,12 +240,18 @@ pub(crate) fn similarity<'py>(
     m1: SparseArg<'py>,
     m2: SparseArg<'py>,
     k: usize,
-    params: ParamsArg,
+    tversky_weight: f32,
+    cosine_weight: f32,
+    popularity_weight: f32,
+    tversky_alpha: f32,
+    tversky_beta: f32,
+    shrink_type: &str,
+    shrink: f32,
+    threshold: f32,
     cosine_row_exponent: f32,
     cosine_neighbor_exponent: f32,
     popularity_row_exponent: f32,
     popularity_neighbor_exponent: f32,
-    additive_shrink: f32,
     popularity_row: Bound<'py, PyAny>,
     popularity_neighbor: Bound<'py, PyAny>,
     binary: bool,
@@ -244,6 +279,16 @@ pub(crate) fn similarity<'py>(
             )));
         }
     };
+    let shrink = match shrink_type {
+        "stabilized" => Shrink::Stabilized(shrink),
+        "bayesian" => Shrink::Bayesian(shrink),
+        "additive" => Shrink::Additive(shrink),
+        t => {
+            return Err(PyValueError::new_err(format!(
+                "shrink_type must be 'stabilized', 'bayesian' or 'additive', got {t:?}"
+            )));
+        }
+    };
     let (m1, m2) = (Input::from_arg(&m1)?, Input::from_arg(&m2)?);
     let (s1, s2) = (m1.sparse()?, m2.sparse()?);
     let (popularity_row, popularity_neighbor) = (
@@ -261,12 +306,17 @@ pub(crate) fn similarity<'py>(
     let rows = rows.as_ref().map(|t| t.as_slice()).transpose()?;
     let o = Options {
         k,
-        params: params.into(),
+        tversky_weight,
+        cosine_weight,
+        popularity_weight,
+        tversky_alpha,
+        tversky_beta,
+        shrink,
+        threshold,
         cosine_row_exponent,
         cosine_neighbor_exponent,
         popularity_row_exponent,
         popularity_neighbor_exponent,
-        additive_shrink,
         popularity_row: popularity_row.pop()?,
         popularity_neighbor: popularity_neighbor.pop()?,
         binary,
@@ -290,12 +340,8 @@ pub(crate) fn similarity<'py>(
             with_pool(num_threads, || {
                 // Separate instantiations: without a bar the kernel has no per-row branch.
                 match bar {
-                    Some(bar) => core::similarity(s1, s2, o, &|| bar.tick(), |p| match p {
-                        Phase::Prep => bar.phase("Preprocessing", "prep"),
-                        Phase::Compute { rows } => bar.rows_phase("Computing", "compute", rows),
-                        _ => {} // a phase this binding doesn't name: the bar stays put
-                    }),
-                    None => core::similarity(s1, s2, o, &|| {}, |_| {}),
+                    Some(bar) => core::similarity_with_progress(s1, s2, o, bar),
+                    None => core::similarity(s1, s2, o),
                 }
             })
         })
@@ -344,13 +390,12 @@ pub(crate) fn preset<'py>(
         })
     };
     let numbers = |o: &Options| {
-        let p = &o.params;
         [
-            ("tversky_weight", p.tversky_weight),
-            ("cosine_weight", p.cosine_weight),
-            ("popularity_weight", p.popularity_weight),
-            ("tversky_alpha", p.tversky_alpha),
-            ("tversky_beta", p.tversky_beta),
+            ("tversky_weight", o.tversky_weight),
+            ("cosine_weight", o.cosine_weight),
+            ("popularity_weight", o.popularity_weight),
+            ("tversky_alpha", o.tversky_alpha),
+            ("tversky_beta", o.tversky_beta),
             ("cosine_row_exponent", o.cosine_row_exponent),
             ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
             ("popularity_row_exponent", o.popularity_row_exponent),

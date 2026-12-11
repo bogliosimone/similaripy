@@ -81,10 +81,19 @@ impl std::fmt::Debug for CsrView<'_> {
 }
 
 impl<'a> CsrView<'a> {
-    /// Checks the arrays once (`indptr` non-decreasing from 0 to nnz,
-    /// `indices` in `[0, n_cols)`, equal lengths); `name` goes into the
-    /// error message.
+    /// Checks the arrays once: `indptr` non-decreasing from 0 to nnz,
+    /// `indices` in `[0, n_cols)`, equal lengths.
     pub fn new(
+        indptr: &'a [i64],
+        indices: &'a [i32],
+        data: &'a [f32],
+        n_cols: usize,
+    ) -> Result<Self, Error> {
+        Self::named("csr", indptr, indices, data, n_cols)
+    }
+
+    /// `new` with `name` in the error message (the driver's m1 / m2).
+    pub(crate) fn named(
         name: &'static str,
         indptr: &'a [i64],
         indices: &'a [i32],
@@ -234,8 +243,8 @@ mod tests {
             (&[0, 1], &[0], &[], "len(data) != len(indices)"),
         ];
         for &(indptr, indices, data, msg) in cases {
-            let err = CsrView::new("m", indptr, indices, data, 3).err();
-            assert_eq!(err, Some(Error::InvalidInput(format!("m: {msg}"))));
+            let err = CsrView::new(indptr, indices, data, 3).err();
+            assert_eq!(err, Some(Error::InvalidInput(format!("csr: {msg}"))));
         }
         let err = CsrPattern::new("sel", &[0, 2], &[2, 0], 3).err();
         let msg = "sel: indices not sorted within rows";
@@ -245,7 +254,7 @@ mod tests {
     #[test]
     fn accepts_valid_structure() {
         // Unsorted rows and empty rows are fine for a view.
-        let v = CsrView::new("m", &[0, 2, 2, 3], &[2, 0, 1], &[1.0, 2.0, 3.0], 3).unwrap();
+        let v = CsrView::new(&[0, 2, 2, 3], &[2, 0, 1], &[1.0, 2.0, 3.0], 3).unwrap();
         assert!(!v.indices_sorted());
         // SAFETY: rows 0..3 exist.
         unsafe {

@@ -162,7 +162,7 @@ impl PyModel {
         let ext = ext.map(|e| e.as_slice().map(<[i64]>::to_vec)).transpose()?;
         let keep = slice(&keep)?;
         py.detach(|| {
-            let s = CsrView::new("S", indptr, indices, data, n)?;
+            let s = CsrView::new(indptr, indices, data, n)?;
             with_pool(num_threads, || Model::new(s, ext, keep, order))
                 .and_then(|m| Self::wrap(m, block))
         })

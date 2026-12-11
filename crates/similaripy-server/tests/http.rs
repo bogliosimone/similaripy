@@ -76,7 +76,7 @@ fn model_times(f: f32) -> Model {
         }
         indptr.push(indices.len() as i64);
     }
-    let s = CsrView::new("S", &indptr, &indices, &data, N).unwrap();
+    let s = CsrView::new(&indptr, &indices, &data, N).unwrap();
     let ext = (0..N as i64).map(|i| 1000 + 7 * i).collect();
     Model::new(s, Some(ext), None, Layout::Auto).unwrap()
 }

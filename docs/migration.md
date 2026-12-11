@@ -171,6 +171,10 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
       the columns of the one copy, with no transposed copies.
     - `idf_mode="prob"` weighs a term in every document 0 (the log would be
       -inf).
+    - A weight that comes out 0 is not stored (e.g. an IDF of 0: a term in
+      every document with `idf_mode="base"` or `"prob"`), as the similarities
+      store no zero: `nnz` can be lower than 0.7.0's, the dense matrix is the
+      same.
     - New: `similaripy.normalization.binarize(X)`, the `binary=True` of the similarities as a
       separate step.
     - New: `similaripy.serving.SparseKNN`, an online engine over a similarity

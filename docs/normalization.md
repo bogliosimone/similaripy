@@ -52,6 +52,6 @@ All normalization functions in SimilariPy share the following parameters:
 
 ## Notes
 
-- **Output**: a new CSR matrix, duplicates summed and explicit zeros dropped; the input never changes: use the return value, `X = bm25(X)`.
+- **Output**: a new CSR matrix, duplicates summed and no stored zeros (also where a weight comes out 0, e.g. an IDF of 0); the input never changes: use the return value, `X = bm25(X)`.
 - **Precision**: values are float32 for any input (as the similarities), sums (norms, document lengths) float64; inputs must be finite (NaN or inf raises a `ValueError`).
 - **Negative values**: accepted by `normalize` and `binarize`; `tfidf`, `bm25` and `bm25plus` raise a `ValueError`: see [Signed Input](signed-input.md#normalizations).

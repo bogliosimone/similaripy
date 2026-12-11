@@ -68,9 +68,8 @@ mod driver {
     use super::{Csr, dense, proptest_cases, to_csr};
     use proptest::prelude::*;
     use similaripy_core::BlockSize;
-    use similaripy_core::similarity::Params;
     use similaripy_core::similarity::{
-        ColumnOrder, Input, Options, Popularity, Selector, similarity,
+        ColumnOrder, Input, Options, Popularity, Selector, Shrink, similarity,
     };
 
     const RTOL: f64 = 1e-4;
@@ -93,33 +92,49 @@ mod driver {
     #[derive(Debug, Clone)]
     struct Config {
         name: &'static str,
-        params: P,
+        w: W,
         c: (f32, f32),
         p: (f32, f32),
-        additive: f32,
         pop: (PopSpec, PopSpec),
         inputs: (Input, Input),
     }
 
-    /// `Params` printed on failure (the kernel type has no Debug).
-    #[derive(Clone, Copy)]
-    struct P(Params);
+    /// The scoring weights.
+    #[derive(Debug, Clone, Copy)]
+    struct W {
+        tversky_weight: f32,
+        cosine_weight: f32,
+        popularity_weight: f32,
+        tversky_alpha: f32,
+        tversky_beta: f32,
+        threshold: f32,
+        shrink: Shrink,
+    }
 
-    impl std::fmt::Debug for P {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let p = &self.0;
-            write!(
-                f,
-                "l {} {} {} t {} {} shrink s {} b {} thr {}",
-                p.tversky_weight,
-                p.cosine_weight,
-                p.popularity_weight,
-                p.tversky_alpha,
-                p.tversky_beta,
-                p.stabilized_shrink,
-                p.bayesian_shrink,
-                p.threshold
-            )
+    impl W {
+        fn new() -> Self {
+            W {
+                tversky_weight: 0.0,
+                cosine_weight: 0.0,
+                popularity_weight: 0.0,
+                tversky_alpha: 1.0,
+                tversky_beta: 1.0,
+                threshold: 0.0,
+                shrink: Shrink::None,
+            }
+        }
+
+        /// (stabilized, bayesian, additive), the rule of `Shrink`: a shrink
+        /// that can do nothing is ignored.
+        fn shrinks(&self) -> (f64, f64, f64) {
+            let cosine = self.cosine_weight != 0.0;
+            let den = cosine || self.tversky_weight != 0.0 || self.popularity_weight != 0.0;
+            match self.shrink {
+                Shrink::Stabilized(x) if den => (f64::from(x), 0.0, 0.0),
+                Shrink::Bayesian(x) => (0.0, f64::from(x), 0.0),
+                Shrink::Additive(x) if cosine => (0.0, 0.0, f64::from(x)),
+                _ => (0.0, 0.0, 0.0),
+            }
         }
     }
 
@@ -158,6 +173,7 @@ mod driver {
                 any::<(bool, bool)>(),
             ),
             (pop(r), pop(n)),
+            0usize..4,
         )
             .prop_map(
                 move |(
@@ -166,14 +182,14 @@ mod driver {
                     (a, e1, e2), // an exponent pair (cosine or popularity)
                     (pw, thr, (l1_row, l1_neighbor)),
                     pops,
+                    shrink,
                 )| {
-                    let mut p = Params::default();
+                    let mut p = W::new();
                     let mut cfg = Config {
                         name: "",
-                        params: P(p),
+                        w: p,
                         c: (0.5, 0.5),
                         p: (0.0, 0.0),
-                        additive: 0.0,
                         pop: (PopSpec::None, PopSpec::None),
                         inputs: (Input::default(), Input::default()),
                     };
@@ -186,7 +202,7 @@ mod driver {
                         0 => cfg.name = "dot_product",
                         1 => {
                             cfg.name = "cosine";
-                            (p.cosine_weight, cfg.additive) = (1.0, add);
+                            (p.cosine_weight, p.shrink) = (1.0, Shrink::Additive(add));
                         }
                         2 => {
                             cfg.name = "asymmetric_cosine";
@@ -218,13 +234,15 @@ mod driver {
                         }
                         _ => {
                             cfg.name = "s_plus";
-                            (
-                                p.tversky_weight,
-                                p.cosine_weight,
-                                p.popularity_weight,
-                                p.stabilized_shrink,
-                                p.bayesian_shrink,
-                            ) = (tversky_weight, cosine_weight, popularity_weight, ss, bs);
+                            (p.tversky_weight, p.cosine_weight, p.popularity_weight) =
+                                (tversky_weight, cosine_weight, popularity_weight);
+                            // any shrink with any weights: the ones that can do nothing are ignored
+                            p.shrink = match shrink {
+                                0 => Shrink::None,
+                                1 => Shrink::Stabilized(ss),
+                                2 => Shrink::Bayesian(bs),
+                                _ => Shrink::Additive(add),
+                            };
                             cfg.inputs = (
                                 Input {
                                     l1: l1_row,
@@ -237,14 +255,13 @@ mod driver {
                             );
                             cfg.c = (e1, e2);
                             cfg.p = (e1, e2);
-                            cfg.additive = add;
                             cfg.pop = pops;
                         }
                     }
-                    if signed {
-                        p.bayesian_shrink = 0.0;
+                    if signed && matches!(p.shrink, Shrink::Bayesian(_)) {
+                        p.shrink = Shrink::None;
                     }
-                    cfg.params = P(p);
+                    cfg.w = p;
                     cfg
                 },
             )
@@ -387,7 +404,7 @@ mod driver {
             (f64::from(c.cfg.c.0), f64::from(c.cfg.c.1));
         let (popularity_row_exponent, popularity_neighbor_exponent) =
             (f64::from(c.cfg.p.0), f64::from(c.cfg.p.1));
-        let add = f64::from(c.cfg.additive);
+        let add = c.cfg.w.shrinks().2;
         let xsq: Vec<f64> = a
             .iter()
             .map(|row| row.iter().map(|x| x * x).sum())
@@ -424,7 +441,7 @@ mod driver {
     /// A reference score and its tolerance; None: too close to 0 to judge
     /// (the f32 sum may land on either side).
     fn score(
-        p: &Params,
+        p: &W,
         x: [f64; 3],
         y: [f64; 3],
         xy: f64,
@@ -441,18 +458,15 @@ mod driver {
             popularity_weight,
             tversky_alpha,
             tversky_beta,
-            ss,
-            bs,
         ] = [
             p.tversky_weight,
             p.cosine_weight,
             p.popularity_weight,
             p.tversky_alpha,
             p.tversky_beta,
-            p.stabilized_shrink,
-            p.bayesian_shrink,
         ]
         .map(f64::from);
+        let (ss, bs, _) = p.shrinks();
         let pw = xy;
         let tv = tversky_weight * (tversky_alpha * (x[0] - xy) + tversky_beta * (y[0] - xy) + xy);
         let (cs, dp) = (cosine_weight * x[1] * y[1], popularity_weight * x[2] * y[2]);
@@ -485,16 +499,21 @@ mod driver {
 
     fn check(c: &Case) -> Result<(), TestCaseError> {
         let (r, n) = (c.m1.len(), c.m2[0].len());
-        let p = c.cfg.params.0;
+        let p = c.cfg.w;
         let (filter, target) = (matrix(&c.filter), matrix(&c.target));
         let opts = Options {
             k: c.k,
-            params: p,
+            tversky_weight: p.tversky_weight,
+            cosine_weight: p.cosine_weight,
+            popularity_weight: p.popularity_weight,
+            tversky_alpha: p.tversky_alpha,
+            tversky_beta: p.tversky_beta,
+            shrink: p.shrink,
+            threshold: p.threshold,
             cosine_row_exponent: c.cfg.c.0,
             cosine_neighbor_exponent: c.cfg.c.1,
             popularity_row_exponent: c.cfg.p.0,
             popularity_neighbor_exponent: c.cfg.p.1,
-            additive_shrink: c.cfg.additive,
             popularity_row: pop_of(&c.cfg.pop.0),
             popularity_neighbor: pop_of(&c.cfg.pop.1),
             binary: c.binary,
@@ -507,7 +526,7 @@ mod driver {
             column_order: c.order,
         };
         let (m1, m2) = (to_csr(&c.m1), to_csr(&c.m2));
-        let res = similarity(m1.sparse(), m2.sparse(), opts, &|| {}, |_| {});
+        let res = similarity(m1.sparse(), m2.sparse(), opts);
         let selects_nothing = match &c.target {
             Some(Sel::Matrix(m)) => m.iter().flatten().all(|&v| v == 0.0),
             _ => false,
@@ -620,7 +639,7 @@ mod driver {
     }
 
     fn err(m1: Csr, m2: Csr, o: Options) -> String {
-        match similarity(m1.sparse(), m2.sparse(), o, &|| {}, |_| {}) {
+        match similarity(m1.sparse(), m2.sparse(), o) {
             Ok(_) => panic!("expected an error"),
             Err(e) => e.to_string(),
         }
@@ -643,28 +662,41 @@ mod driver {
 
     #[test]
     fn phases_rows_and_kernel_time() {
-        let phases = std::sync::Mutex::new(vec![]);
-        let rows = std::sync::atomic::AtomicUsize::new(0);
+        use similaripy_core::similarity::{Phase, Progress, similarity_with_progress};
+        #[derive(Default)]
+        struct Seen {
+            phases: std::sync::Mutex<Vec<Phase>>,
+            rows: std::sync::atomic::AtomicUsize,
+        }
+        impl Progress for Seen {
+            fn row(&self) {
+                self.rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            fn phase(&self, p: Phase) {
+                self.phases.lock().unwrap().push(p);
+            }
+        }
+        let seen = Seen::default();
         let o = Options {
             rows: Some(&[1, 1]),
             ..Options::default()
         };
-        let out = similarity(
+        let out = similarity_with_progress(
             csr(&[&[1.0, 0.0], &[0.0, 2.0]]).sparse(),
             csr(&[&[1.0, 1.0], &[3.0, 0.0]]).sparse(),
             o,
-            &|| {
-                rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            },
-            |p| phases.lock().unwrap().push(p),
+            &seen,
         )
         .unwrap();
-        use similaripy_core::similarity::Phase;
         assert_eq!(
-            *phases.lock().unwrap(),
+            *seen.phases.lock().unwrap(),
             [Phase::Prep, Phase::Compute { rows: 1 }]
         );
-        assert_eq!(rows.into_inner(), 1, "duplicate target rows computed once");
+        assert_eq!(
+            seen.rows.into_inner(),
+            1,
+            "duplicate target rows computed once"
+        );
         assert_eq!(out.csr.indptr, [0, 0, 1]);
         assert_eq!((out.csr.indices, out.csr.data), (vec![0], vec![6.0]));
         assert!(out.kernel_seconds >= 0.0);
@@ -681,12 +713,9 @@ mod driver {
                 l1: true,
                 exponent: 1.0,
             },
-            params: Params {
-                tversky_weight: 1.0,
-                tversky_alpha: 0.0,
-                tversky_beta: 2.0,
-                ..Params::default()
-            },
+            tversky_weight: 1.0,
+            tversky_alpha: 0.0,
+            tversky_beta: 2.0,
             ..Options::default()
         };
         let m2 = csr(&[&[2.0, 3.0, 4.0, 5.0]]);
@@ -698,10 +727,7 @@ mod driver {
     fn signed_and_shape_rules_reach_the_caller() {
         let signed = || csr(&[&[1.0, -1.0]]);
         let o = Options {
-            params: Params {
-                bayesian_shrink: 1.0,
-                ..Params::default()
-            },
+            shrink: Shrink::Bayesian(1.0),
             ..Options::default()
         };
         assert!(err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("not supported on signed input"));
@@ -740,12 +766,45 @@ mod driver {
         );
         let clean = csr(&[&[0.0, 3.0, 1.0], &[2.0, 0.0, 0.0]]);
         let m2 = csr(&[&[1.0, 0.0], &[1.0, 1.0], &[0.0, 1.0]]);
-        let run = |m1| similarity(m1, m2.sparse(), Options::cosine(), &|| {}, |_| {}).unwrap();
+        let run = |m1| similarity(m1, m2.sparse(), Options::cosine()).unwrap();
         let (a, b) = (run(messy).csr, run(clean.sparse()).csr);
         assert_eq!((&a.indptr, &a.indices), (&b.indptr, &b.indices));
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&a.data), bits(&b.data));
         assert_eq!(a.shape(), (2, 2));
+    }
+
+    // A shrink that can do nothing is ignored (D135), bit for bit: stabilized
+    // without a denominator term, additive without a cosine term. One that can
+    // act does.
+    #[test]
+    fn shrink_that_can_do_nothing_is_ignored() {
+        let (x, y) = (
+            csr(&[&[1.0, 2.0, 0.0], &[0.0, 1.0, 3.0]]),
+            csr(&[&[1.0, 0.0], &[2.0, 1.0], &[0.0, 4.0]]),
+        );
+        let bits = |o: Options| {
+            let out = similarity(x.sparse(), y.sparse(), o).unwrap().csr;
+            (
+                out.indices,
+                out.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            )
+        };
+        let with = |shrink, base: fn() -> Options<'static>| Options { shrink, ..base() };
+        let dot = bits(Options::dot_product());
+        assert_eq!(
+            bits(with(Shrink::Stabilized(5.0), Options::dot_product)),
+            dot
+        );
+        assert_eq!(bits(with(Shrink::Additive(5.0), Options::dot_product)), dot);
+        let jaccard = bits(Options::jaccard());
+        assert_eq!(bits(with(Shrink::Additive(5.0), Options::jaccard)), jaccard);
+        assert_ne!(
+            bits(with(Shrink::Stabilized(5.0), Options::jaccard)),
+            jaccard
+        );
+        let cosine = bits(Options::cosine());
+        assert_ne!(bits(with(Shrink::Additive(5.0), Options::cosine)), cosine);
     }
 
     // Each preset's textbook score on one pair of binary sets: x = {0, 1, 2},
@@ -776,7 +835,7 @@ mod driver {
         for (name, o, want) in cases {
             let x = csr(&[&[1.0, 1.0, 1.0, 0.0]]);
             let y = csr(&[&[1.0], &[0.0], &[0.0], &[1.0]]);
-            let out = similarity(x.sparse(), y.sparse(), o, &|| {}, |_| {}).unwrap();
+            let out = similarity(x.sparse(), y.sparse(), o).unwrap();
             let got = out.csr.data[0] as f64;
             assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
         }
