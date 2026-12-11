@@ -14,7 +14,7 @@ use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use similaripy_core::serve::views::Modified;
+use similaripy_core::serving::Modified;
 
 use crate::config::LogFormat;
 

@@ -1,5 +1,5 @@
 //! The server over real HTTP on a loopback port: responses equal core
-//! `serve::recommend` as the Python binding calls it (block resolved for
+//! `serving::recommend` as the Python binding calls it (block resolved for
 //! every core busy; the server's block differs on purpose: same bits), JSON
 //! f32 parsed as Python + numpy do, edge rejections, a panicking connection,
 //! metrics; gRPC on the same port: the same answers (ids and f32 bits) as
@@ -8,7 +8,7 @@
 //! bytes; hardening: graceful shutdown (in-flight requests
 //! finish, new connections refused, grace), header-read / first-request /
 //! keep-alive timeouts, and the binary's exit 0 on SIGTERM. `/v1/score`
-//! (JSON and gRPC): the same bits as core `serve::score` (Python's
+//! (JSON and gRPC): the same bits as core `serving::score` (Python's
 //! `SparseKNN.score`) and as recommend's scores, views, the history cap,
 //! presence rules, errors and metrics.
 
@@ -21,10 +21,11 @@ use axum::http::{Method, StatusCode};
 use axum::routing::get;
 use bytes::Bytes;
 use serde::Deserialize;
+use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
-use similaripy_core::serve::view_file::ViewFile;
-use similaripy_core::serve::views::{Kind, Modified};
-use similaripy_core::serve::{BlockSize, Layout, Model, Request, recommend, score};
+use similaripy_core::serving::ViewFile;
+use similaripy_core::serving::{Kind, Modified};
+use similaripy_core::serving::{Layout, Model, Request, recommend, score};
 use similaripy_server::client::{call, connect, metric, send, send_with};
 use similaripy_server::config::HistoryPolicy;
 use similaripy_server::pb::recommender_client::RecommenderClient;
@@ -182,7 +183,7 @@ impl Reply {
     }
 }
 
-/// Python's call: `SparseKNN.recommend` → `serve::recommend` with the block
+/// Python's call: `SparseKNN.recommend` → `serving::recommend` with the block
 /// resolved for every core busy (`ServeModel`).
 fn python(m: &Model, req: &Request) -> (Vec<i64>, Vec<u32>) {
     let block = BlockSize::Auto.resolve(m.n_active(), usize::MAX).unwrap();
@@ -1514,7 +1515,7 @@ fn views_are_anded() {
             let got: ScoreReply = serde_json::from_str(&text).unwrap();
             let swant = python_score(
                 &reference,
-                &similaripy_core::serve::ScoreRequest {
+                &similaripy_core::serving::ScoreRequest {
                     ids: &ids,
                     items: &items,
                     views: &extra,
@@ -3153,7 +3154,7 @@ async fn post_score(addr: SocketAddr, body: &str) -> (StatusCode, axum::http::He
 }
 
 /// Python's `SparseKNN.score` (on the view's model): score bits.
-fn python_score(m: &Model, req: &similaripy_core::serve::ScoreRequest) -> Vec<u32> {
+fn python_score(m: &Model, req: &similaripy_core::serving::ScoreRequest) -> Vec<u32> {
     let block = BlockSize::Auto.resolve(m.n_active(), usize::MAX).unwrap();
     bits(&score(m, block, req).unwrap())
 }
@@ -3188,7 +3189,7 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
             let used = &ids[..len - cut];
             let (m, rest) = core_views(&reference, names, &files);
             let rest: Vec<&Model> = rest.iter().collect();
-            let req = similaripy_core::serve::ScoreRequest {
+            let req = similaripy_core::serving::ScoreRequest {
                 ids: used,
                 weights: weights.as_deref().map(|w| &w[..len - cut]),
                 items: &items,

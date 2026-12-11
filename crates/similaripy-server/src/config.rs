@@ -9,8 +9,9 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use similaripy_core::block::perf_cores;
-use similaripy_core::serve::{BlockSize, FORMAT};
+use similaripy_core::BlockSize;
+use similaripy_core::perf_cores;
+use similaripy_core::serving::FORMAT;
 use toml::{Table, Value};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -40,7 +41,7 @@ pub struct ModelConfig {
 #[serde(deny_unknown_fields, default)]
 pub struct ServerConfig {
     pub addr: String,
-    /// Server threads (one `Worker` each); `block::perf_cores()` by default.
+    /// Server threads (one `Worker` each); `similaripy_core::perf_cores()` by default.
     pub threads: usize,
     /// "auto" | "off" | entries per block.
     #[serde(with = "block_size")]

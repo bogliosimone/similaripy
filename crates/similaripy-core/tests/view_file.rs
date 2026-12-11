@@ -1,8 +1,8 @@
 //! `ViewFile`: the views store's file format (encode / decode, strict).
 
 use proptest::prelude::*;
-use similaripy_core::serve::view_file::ViewFile;
-use similaripy_core::serve::views::{Kind, Modified};
+use similaripy_core::serving::ViewFile;
+use similaripy_core::serving::{Kind, Modified};
 use similaripy_core::{Error, Reason};
 
 fn file(kind: Kind, ids: Vec<i64>) -> ViewFile {

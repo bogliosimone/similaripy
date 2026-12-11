@@ -2,11 +2,11 @@
 //! wrappers call (D130). The driver only fixes the step order; each step is a
 //! file in `similarity/`:
 //!
-//! canonical inputs (`prep::canonical`, the caller) -> checks (options, finite)
+//! canonical inputs (`preprocessing::canonical`, the caller) -> checks (options, finite)
 //! -> binary -> popularity (raw values) -> input step (l1, exponent) -> score
 //! rules -> norms -> popularity-only as cosine
 //! -> product form + prescale -> list selectors dropped from m2 -> popularity
-//! layout -> block size -> `kernel::compute` -> CSR indptr from the counts.
+//! layout -> block size -> the kernel -> CSR indptr from the counts.
 //!
 //! Sums (norms, popularity) accumulate in f64 in data order, cast once to f32
 //! (RC-3). Results: same version + machine = same bits, whatever the threads.
@@ -22,8 +22,10 @@ use std::time::Instant;
 use crate::Error;
 use crate::block::{BlockSize, auto_block_size};
 use crate::csr::{CsrPattern, CsrView};
-use crate::kernel::{Inputs, Params, compute};
+use crate::kernel::{Inputs, compute};
 use crate::prep::Csr;
+
+pub use crate::kernel::Params;
 
 /// Popularity of one side: none (ones), 'sum' (sums of |x|,
 /// row sums for m1, column sums for m2), or one weight per row / column
@@ -144,7 +146,7 @@ pub struct Similarity {
 
 /// Top-`k` scores of `m1 · m2` rows (`n_cols` output columns; m1's columns
 /// index m2's rows), normalized as `o` says, on the current rayon pool. Both
-/// inputs are the call's own canonical copies (`prep::canonical`), changed in
+/// inputs are the call's own canonical copies (`preprocessing::canonical`), changed in
 /// place. `on_row` runs after each finished row, `on_phase` at each phase.
 ///
 /// Errors: invalid options, values not finite, the score rules on signed /

@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use super::ids::{ExtIds, dense_in};
 use super::{EMPTY, invalid, words};
-pub use crate::block::BlockSize;
 use crate::csr::{CsrView, check_indptr};
 use crate::prep::{LEAF_NNZ, canonical_copy, par_leaves_one};
 use crate::store::{self, Buf};
@@ -110,7 +109,7 @@ pub enum Layout {
 /// 64k timed equal on the M2; the x86 day sweeps it (D115). Must stay below
 /// the smallest block `auto_block_size` picks (`DEFAULT_BLOCK_SIZE`), so the
 /// head never straddles two blocks.
-pub const CLUSTER_HEAD: usize = 16_384;
+pub(crate) const CLUSTER_HEAD: usize = 16_384;
 const _: () = assert!(CLUSTER_HEAD <= DEFAULT_BLOCK_SIZE);
 
 /// S's arrays and the columns a build keeps (None: all; `candidate_ids`).
@@ -343,6 +342,7 @@ impl Model {
 
     /// A model (no mask) from `parts` (pickling, loading), checked as a
     /// build's output.
+    #[doc(hidden)] // the binding's pickles
     pub fn from_parts(
         indptr: Vec<i64>,
         pairs: Vec<Entry>,
@@ -477,6 +477,7 @@ impl Model {
     }
 
     /// Items the view's mask allows (n_items without a mask).
+    #[doc(hidden)] // tests
     pub fn n_allowed(&self) -> usize {
         self.n_allowed
     }
@@ -486,6 +487,7 @@ impl Model {
         Arc::ptr_eq(&self.core, &other.core)
     }
 
+    #[doc(hidden)] // the binding's pickles
     pub fn parts(&self) -> Parts<'_> {
         Parts {
             indptr: &self.indptr,

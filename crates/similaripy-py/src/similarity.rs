@@ -7,7 +7,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 use similaripy_core::Error;
-use similaripy_core::prep::{self, Csr, Sparse};
+use similaripy_core::preprocessing::{self as prep, Csr, Sparse};
 use similaripy_core::similarity::{
     self as core, ColumnOrder, Options, Phase, Popularity, Selector, Similarity,
 };

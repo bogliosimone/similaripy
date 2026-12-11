@@ -931,6 +931,9 @@ pub(crate) fn prefetch(p: *const u8) {
 }
 
 #[cfg(test)]
+mod reference;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;

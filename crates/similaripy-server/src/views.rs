@@ -22,8 +22,8 @@ use object_store::aws::AmazonS3Builder;
 use object_store::local::LocalFileSystem;
 use object_store::prefix::PrefixStore;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
-use similaripy_core::serve::view_file::{ViewFile, valid_name};
-use similaripy_core::serve::views::{Kind, Record, View, ViewTable};
+use similaripy_core::serving::{Kind, Record, View, ViewTable};
+use similaripy_core::serving::{ViewFile, valid_name};
 
 use crate::log::{self, Level};
 use crate::metrics::Counter;

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
-use similaripy_core::serve::Stats;
+use similaripy_core::serving::Stats;
 
 /// Bucket upper bounds in µs: dense around a 10 ms budget, so the
 /// share under budget reads straight off `le="0.01"`; up to 1 s for

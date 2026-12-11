@@ -1,4 +1,4 @@
-//! The view table (`serve::views`) against a plain reference: random
+//! The view table (`serving::ViewTable`) against a plain reference: random
 //! sequences of set / update / delete / get over a random model (some items
 //! dropped, some without a column, ids unknown to the model), every record,
 //! error kind and listing checked; requests naming views == the same request
@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
-use similaripy_core::serve::views::{Kind, Modified, Record, View, ViewTable, Views};
-use similaripy_core::serve::{Layout, MAX_VIEWS, Model, Request, recommend};
+use similaripy_core::serving::{Kind, Modified, Record, View, ViewTable, Views};
+use similaripy_core::serving::{Layout, MAX_VIEWS, Model, Request, recommend};
 use similaripy_core::{CsrView, Error, Reason};
 
 /// An id no item has.

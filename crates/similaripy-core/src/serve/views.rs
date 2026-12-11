@@ -21,7 +21,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use arc_swap::{ArcSwap, Guard};
+use arc_swap::ArcSwap;
 
 use super::model::{Model, count};
 use super::request::{MAX_VIEWS, caller_id};
@@ -261,6 +261,7 @@ pub struct View {
 
 impl View {
     /// A view in a given state (a pickle, a server's view file): `install`.
+    #[doc(hidden)] // the binding's pickles, the server's views store
     pub fn new(mask: Mask, version: u64, modified: Modified) -> Self {
         Self {
             mask: Arc::new(mask),
@@ -276,6 +277,7 @@ impl View {
 
     /// The mask's words over internal ids (allowed bits): a pickle's copy,
     /// read back by `ViewTable::mask_of_bits`.
+    #[doc(hidden)] // the binding's pickles, the server's views store
     pub fn bits(&self) -> &[u64] {
         self.mask.bits()
     }
@@ -401,7 +403,8 @@ impl ViewTable {
 
     /// The current picture: a pointer load, no lock. Hold it for one request
     /// only (on the thread that loaded it); a batch takes `load_full`.
-    pub fn load(&self) -> Guard<Arc<Views>> {
+    /// (`arc-swap`'s guard, kept out of the signature: not a public dependency.)
+    pub fn load(&self) -> impl std::ops::Deref<Target = Arc<Views>> + use<> {
         self.views.load()
     }
 
@@ -411,6 +414,7 @@ impl ViewTable {
     }
 
     /// A view's content from `ids`, with the call's counts (given, unknown).
+    #[doc(hidden)] // the server's views store
     pub fn mask_of_ids(&self, kind: Kind, ids: &[i64]) -> (Mask, usize, usize) {
         let (list, unknown) = self.base.bits_of(ids);
         (self.mask_of_list(kind, list), ids.len(), unknown)
@@ -418,6 +422,7 @@ impl ViewTable {
 
     /// A view's content from a mask's words (`View::bits` of a view over
     /// this model: a pickle). Checked for length only.
+    #[doc(hidden)] // the binding's pickles
     pub fn mask_of_bits(&self, kind: Kind, allowed: Vec<u64>) -> Result<Mask, Error> {
         if allowed.len() != words(self.base.n_items()) {
             return invalid("view mask: one bit per item expected");
@@ -586,6 +591,7 @@ impl ViewTable {
     /// server's folder read), each in the state given (`version` >= 1); later
     /// changes stamp a `modified` after every installed one and every one
     /// stamped before.
+    #[doc(hidden)] // the binding's pickles
     pub fn install(&self, views: Vec<(String, View)>) -> Result<(), Error> {
         let mut next = Views::default();
         for (name, v) in views {
@@ -604,6 +610,7 @@ impl ViewTable {
 
     /// Creates or replaces view `name` in the state given (a server's writer:
     /// the state it wrote to the view file, `next_modified` + version).
+    #[doc(hidden)] // the server's views store
     pub fn put(&self, name: &str, view: View) -> Result<Record, Error> {
         self.check_view(name, &view)?;
         let record = view.record(name);
@@ -619,6 +626,7 @@ impl ViewTable {
 
     /// The `modified` the next change would stamp now. Unique only while no
     /// other change runs in between (a server's writer holds its own lock).
+    #[doc(hidden)] // the server's views store
     pub fn next_modified(&self) -> Result<Modified, Error> {
         Modified::next(self.load().last)
     }

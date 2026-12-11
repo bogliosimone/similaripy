@@ -5,10 +5,11 @@
 //! a model of S · diag(keep) in its own order, array for array.
 
 use proptest::prelude::*;
+use similaripy_core::BlockSize;
 use similaripy_core::CsrView;
-use similaripy_core::serve::{
-    BatchRequest, BlockSize, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreRequest, Stats,
-    Worker, recommend, recommend_batch, score, score_batch,
+use similaripy_core::serving::{
+    BatchRequest, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreRequest, Stats, Worker,
+    recommend, recommend_batch, score, score_batch,
 };
 
 #[derive(Debug, Clone)]
