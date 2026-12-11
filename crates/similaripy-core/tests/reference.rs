@@ -715,4 +715,38 @@ mod driver {
         let e = err(signed(), csr(&[&[1.0]]), 1, Options::default());
         assert!(e.contains("m1"), "{e}");
     }
+
+    // Each preset's textbook score on one pair of binary sets: x = {0, 1, 2},
+    // y = {0, 3} (|x| = 3, |y| = 2, one shared item; y's popularity = 2).
+    #[test]
+    fn presets_give_the_textbook_scores() {
+        let cases: [(&str, Options, f64); 10] = [
+            ("dot_product", Options::dot_product(), 1.0),
+            ("cosine", Options::cosine(), 1.0 / 6f64.sqrt()),
+            (
+                "asymmetric_cosine(1)",
+                Options::asymmetric_cosine(1.0),
+                1.0 / 3.0,
+            ),
+            (
+                "asymmetric_cosine(0)",
+                Options::asymmetric_cosine(0.0),
+                1.0 / 2.0,
+            ),
+            ("jaccard", Options::jaccard(), 1.0 / 4.0),
+            ("dice", Options::dice(), 2.0 / 5.0),
+            ("tversky(1, 0)", Options::tversky(1.0, 0.0), 1.0 / 3.0),
+            // x's step 1/3 each, y's rows hold one item each: 1
+            ("p3alpha(1)", Options::p3alpha(1.0), 1.0 / 3.0),
+            ("p3alpha(2)", Options::p3alpha(2.0), 1.0 / 9.0),
+            ("rp3beta(1, 1)", Options::rp3beta(1.0, 1.0), 1.0 / 6.0),
+        ];
+        for (name, o, want) in cases {
+            let x = csr(&[&[1.0, 1.0, 1.0, 0.0]]);
+            let y = csr(&[&[1.0], &[0.0], &[0.0], &[1.0]]);
+            let out = similarity(x, y, 1, o, &|| {}, |_| {}).unwrap();
+            let got = out.csr.data[0] as f64;
+            assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
+        }
+    }
 }

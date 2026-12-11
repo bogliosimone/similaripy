@@ -5,6 +5,7 @@
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 use similaripy_core::Error;
 use similaripy_core::preprocessing::{self as prep, Csr, Sparse};
@@ -368,4 +369,91 @@ pub(crate) fn similarity<'py>(
         out.csr.data.into_pyarray(py),
         out.kernel_seconds,
     ))
+}
+
+/// The `s_plus` weights of the Rust preset `name` (`Options::cosine()`, ...):
+/// the one source of the Python similarity functions' weights. `alpha` /
+/// `beta`: the preset's arguments (None for those without). Returns the
+/// `s_plus` keyword arguments a preset sets, every one of them. A value the
+/// preset takes from `alpha` / `beta` (it moves when they move, and has their
+/// f32 bits) is returned as the caller's own object, so `s_plus` checks and
+/// reports it as before (rounded, -0.1 would read `got -0.10000000149011612`).
+#[pyfunction]
+#[pyo3(signature = (name, alpha = None, beta = None))]
+pub(crate) fn preset<'py>(
+    py: Python<'py>,
+    name: &str,
+    alpha: Option<Bound<'py, PyAny>>,
+    beta: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let f32_of = |x: &Option<Bound<'py, PyAny>>| -> PyResult<f32> {
+        Ok(x.as_ref()
+            .map(|x| x.extract::<f32>())
+            .transpose()?
+            .unwrap_or(0.0))
+    };
+    let (a, b) = (f32_of(&alpha)?, f32_of(&beta)?);
+    let build = |a: f32, b: f32| -> PyResult<Options<'static>> {
+        Ok(match name {
+            "dot_product" => Options::dot_product(),
+            "cosine" => Options::cosine(),
+            "asymmetric_cosine" => Options::asymmetric_cosine(a),
+            "tversky" => Options::tversky(a, b),
+            "jaccard" => Options::jaccard(),
+            "dice" => Options::dice(),
+            "p3alpha" => Options::p3alpha(a),
+            "rp3beta" => Options::rp3beta(a, b),
+            _ => return Err(PyValueError::new_err(format!("unknown preset {name:?}"))),
+        })
+    };
+    let numbers = |o: &Options| {
+        let p = &o.params;
+        [
+            ("tversky_weight", p.tversky_weight),
+            ("cosine_weight", p.cosine_weight),
+            ("popularity_weight", p.popularity_weight),
+            ("tversky_alpha", p.tversky_alpha),
+            ("tversky_beta", p.tversky_beta),
+            ("cosine_row_exponent", o.cosine_row_exponent),
+            ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
+            ("popularity_row_exponent", o.popularity_row_exponent),
+            (
+                "popularity_neighbor_exponent",
+                o.popularity_neighbor_exponent,
+            ),
+            ("input_row_exponent", o.input_row.exponent),
+            ("input_neighbor_exponent", o.input_neighbor.exponent),
+        ]
+    };
+    let probe = |x: f32| if x == 0.5 { 0.25 } else { 0.5 }; // any other value
+    let o = build(a, b)?;
+    let (base, moved_a, moved_b) = (
+        numbers(&o),
+        numbers(&build(probe(a), b)?),
+        numbers(&build(a, probe(b))?),
+    );
+    let d = PyDict::new(py);
+    for (i, (key, v)) in base.into_iter().enumerate() {
+        let from = |obj: &Option<Bound<'py, PyAny>>, x: f32, moved: f32| {
+            obj.as_ref()
+                .filter(|_| moved.to_bits() != v.to_bits() && x.to_bits() == v.to_bits())
+                .cloned()
+        };
+        let value = match from(&alpha, a, moved_a[i].1).or_else(|| from(&beta, b, moved_b[i].1)) {
+            Some(obj) => obj,
+            None => v.into_pyobject(py)?.into_any(),
+        };
+        d.set_item(key, value)?;
+    }
+    let pop = |p: &Popularity| match p {
+        Popularity::None => Ok("none"),
+        Popularity::Sum => Ok("sum"),
+        _ => Err(PyValueError::new_err("a preset has no popularity weights")),
+    };
+    let norm = |i: &core::Input| if i.l1 { "l1" } else { "none" };
+    d.set_item("popularity_row", pop(&o.popularity_row)?)?;
+    d.set_item("popularity_neighbor", pop(&o.popularity_neighbor)?)?;
+    d.set_item("input_row_norm", norm(&o.input_row))?;
+    d.set_item("input_neighbor_norm", norm(&o.input_neighbor))?;
+    Ok(d)
 }

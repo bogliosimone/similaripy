@@ -75,7 +75,7 @@ pub enum IdfMode {
 
 /// Divides each row or column by its l1 / l2 / max norm (sum of |x|, sqrt of
 /// the sum of x^2, largest |x|: signed values keep their signs). Empty
-/// vectors and zero norms are left unchanged.
+/// vectors and zero norms are left unchanged. Errors: a value not finite.
 pub fn normalize(
     norm: Norm,
     axis: Axis,
@@ -85,7 +85,18 @@ pub fn normalize(
     n_cols: usize,
 ) -> Result<(), Error> {
     check_csr(data, indices, indptr, n_cols)?;
+    check_values("normalize", data, false)?;
     normalize_checked(norm, axis, data, indices, indptr, n_cols);
+    Ok(())
+}
+
+/// Every stored value becomes 1.0 (set semantics; a negative value is an
+/// interaction too), as `Options::binary` in the similarities. `data`: a
+/// canonical CSR's values (no stored zeros: a stored 0 would become 1).
+/// Errors: a value not finite (checked before the values become 1).
+pub fn binarize(data: &mut [f32]) -> Result<(), Error> {
+    check_values("binarize", data, false)?;
+    data.fill(1.0);
     Ok(())
 }
 
@@ -132,7 +143,8 @@ pub(crate) fn normalize_checked(
 
 /// TF-IDF in place; the documents are the rows (`Axis::Rows`) or the columns,
 /// the terms the other side.
-/// Weight `tf * idf`; logs in base `logbase`.
+/// Weight `tf * idf`; logs in base `logbase`. Errors: `logbase` not finite
+/// or <= 1, a value not finite or < 0.
 #[allow(clippy::too_many_arguments)]
 pub fn tfidf(
     axis: Axis,
@@ -144,7 +156,9 @@ pub fn tfidf(
     idf_mode: IdfMode,
     logbase: f64,
 ) -> Result<(), Error> {
+    check_weighting(logbase, 0.0, 0.0, 0.0)?;
     check_csr(data, indices, indptr, n_cols)?;
+    check_values("tfidf", data, true)?;
     let lb = logbase.ln();
     let s = Stats::new(axis, data, indices, indptr, n_cols, idf_mode, lb);
     par_entries(data, indices, indptr, &|r, c, x| {
@@ -159,6 +173,8 @@ pub fn tfidf(
 /// Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`: the TF
 /// part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it is in
 /// [0, 1); 0.7.0's values are `(k1 + 1)` times these with `delta / (k1 + 1)`.
+/// Errors: `logbase` not finite or <= 1, `k1` or `delta` not finite or < 0,
+/// `b` outside [0, 1], a value not finite or < 0.
 #[allow(clippy::too_many_arguments)]
 pub fn bm25plus(
     axis: Axis,
@@ -173,7 +189,9 @@ pub fn bm25plus(
     idf_mode: IdfMode,
     logbase: f64,
 ) -> Result<(), Error> {
+    check_weighting(logbase, k1, b, delta)?;
     check_csr(data, indices, indptr, n_cols)?;
+    check_values("bm25plus", data, true)?;
     if data.is_empty() {
         return Ok(()); // no document has a length: the average would be 0 / 0
     }
@@ -447,6 +465,44 @@ pub fn user_ages(
     Ok(ages)
 }
 
+/// Values finite (NaN / inf would spread through a norm or an IDF, silently);
+/// for the term weightings (`counts`) also >= 0: a negative value gives a NaN
+/// log or a negative document length.
+fn check_values(name: &str, data: &[f32], counts: bool) -> Result<(), Error> {
+    if !data.iter().all(|x| x.is_finite()) {
+        return Err(Error::InvalidInput(format!(
+            "{name}: values must be finite"
+        )));
+    }
+    if counts && data.iter().any(|&x| x < 0.0) {
+        return Err(Error::InvalidInput(format!(
+            "{name} needs non-negative values (term frequencies); signed input (values < 0) is not supported"
+        )));
+    }
+    Ok(())
+}
+
+/// The values that give silently wrong weights: logbase <= 1 flips every
+/// log's sign (1 divides by 0), k1 < 0 or b outside [0, 1] can make the BM25
+/// denominator <= 0, delta < 0 can make a weight negative. TF-IDF passes 0
+/// for the BM25 ones.
+fn check_weighting(logbase: f64, k1: f64, b: f64, delta: f64) -> Result<(), Error> {
+    let bad = |m: String| Err(Error::InvalidInput(m));
+    if !(logbase.is_finite() && logbase > 1.0) {
+        return bad(format!("logbase must be finite and > 1, got {logbase}"));
+    }
+    if !(k1.is_finite() && k1 >= 0.0) {
+        return bad(format!("k1 must be finite and >= 0, got {k1}"));
+    }
+    if !(0.0..=1.0).contains(&b) {
+        return bad(format!("b must be in [0, 1], got {b}"));
+    }
+    if !(delta.is_finite() && delta >= 0.0) {
+        return bad(format!("delta must be finite and >= 0, got {delta}"));
+    }
+    Ok(())
+}
+
 /// The canonical CSR the Python prep passes (`_canonical_csr`): indptr from 0
 /// to nnz, one value per entry, column indices in `0..n_cols`.
 fn check_csr(data: &[f32], indices: &[i32], indptr: &[i64], n_cols: usize) -> Result<(), Error> {
@@ -552,6 +608,56 @@ mod tests {
         assert!(!ok(&[1.0, 2.0], &[0, 2], &[0, 1, 1])); // indptr[-1] != nnz
         assert!(!ok(&[1.0], &[0, 2], &[0, 1, 2])); // one value per entry
         assert!(!ok(&[1.0, 2.0], &[0, 3], &[0, 1, 2])); // index out of range
+    }
+
+    #[test]
+    fn binarize_and_value_rules() {
+        let mut d = [2.5f32, -1.0, 0.5];
+        binarize(&mut d).unwrap();
+        assert_eq!(d, [1.0; 3]);
+        let (ix, p) = ([0i32, 1], [0i64, 2]);
+        let msg = |r: Result<(), Error>| r.unwrap_err().to_string();
+        let mut nan = [f32::NAN, 1.0];
+        assert!(msg(binarize(&mut nan)).contains("values must be finite"));
+        assert!(nan[0].is_nan(), "checked before the values change");
+        let e = msg(normalize(Norm::L2, Axis::Rows, &mut nan, &ix, &p, 2));
+        assert!(e.contains("normalize: values must be finite"), "{e}");
+        let (tf, idf) = (TfMode::Raw, IdfMode::Smooth);
+        let mut neg = [1.0f32, -1.0];
+        let e = msg(tfidf(Axis::Rows, &mut neg, &ix, &p, 2, tf, idf, 2.0));
+        assert!(e.contains("tfidf needs non-negative values"), "{e}");
+        let bm = |k1, b, delta, logbase| {
+            let mut d = [1.0f32, 2.0];
+            bm25plus(
+                Axis::Rows,
+                &mut d,
+                &ix,
+                &p,
+                2,
+                k1,
+                b,
+                delta,
+                tf,
+                idf,
+                logbase,
+            )
+        };
+        assert!(bm(1.2, 0.75, 1.0, std::f64::consts::E).is_ok());
+        for (args, want) in [
+            ((1.2, 0.75, 1.0, 1.0), "logbase must be finite and > 1"),
+            (
+                (1.2, 0.75, 1.0, f64::INFINITY),
+                "logbase must be finite and > 1",
+            ),
+            ((-0.1, 0.75, 1.0, 2.0), "k1 must be finite and >= 0"),
+            ((1.2, 1.5, 1.0, 2.0), "b must be in [0, 1]"),
+            ((1.2, f64::NAN, 1.0, 2.0), "b must be in [0, 1]"),
+            ((1.2, 0.75, -1.0, 2.0), "delta must be finite and >= 0"),
+        ] {
+            let (k1, b, delta, lb) = args;
+            let e = msg(bm(k1, b, delta, lb));
+            assert!(e.contains(want), "{args:?}: {e}");
+        }
     }
 
     /// The transpose of a canonical CSR (rows ascending within each column).

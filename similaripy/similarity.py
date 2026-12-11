@@ -8,6 +8,7 @@ from typing import Literal, ParamSpec, TypeVar
 import numpy as np
 from scipy.sparse import coo_array, csr_array, sparray, spmatrix
 
+from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 from ._s_plus import _check_scalar
 from ._s_plus import s_plus as _s_plus
 
@@ -140,6 +141,7 @@ def dot_product(
     return _s_plus(
         matrix1,
         matrix2=matrix2,
+        **_core.preset("dot_product"),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -222,9 +224,7 @@ def cosine(
     return _s_plus(
         matrix1,
         matrix2=matrix2,
-        cosine_weight=1,
-        cosine_row_exponent=0.5,
-        cosine_neighbor_exponent=0.5,
+        **_core.preset("cosine"),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -312,9 +312,7 @@ def asymmetric_cosine(
     return _s_plus(
         matrix1,
         matrix2=matrix2,
-        cosine_weight=1,
-        cosine_row_exponent=alpha,
-        cosine_neighbor_exponent=1 - alpha,
+        **_core.preset("asymmetric_cosine", alpha),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -404,9 +402,7 @@ def tversky(
     return _s_plus(
         matrix1,
         matrix2=matrix2,
-        tversky_weight=1,
-        tversky_alpha=alpha,
-        tversky_beta=beta,
+        **_core.preset("tversky", alpha, beta),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -491,9 +487,7 @@ def jaccard(
     return _s_plus(
         matrix1,
         matrix2=matrix2,
-        tversky_weight=1,
-        tversky_alpha=1,
-        tversky_beta=1,
+        **_core.preset("jaccard"),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -577,9 +571,7 @@ def dice(
     return _s_plus(
         matrix1,
         matrix2=matrix2,
-        tversky_weight=1,
-        tversky_alpha=0.5,
-        tversky_beta=0.5,
+        **_core.preset("dice"),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -669,6 +661,7 @@ def p3alpha(
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,
+        **_core.preset("p3alpha", alpha),
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -681,10 +674,6 @@ def p3alpha(
         num_threads=num_threads,
         block_size=block_size,
         binary=binary,
-        input_row_norm="l1",
-        input_neighbor_norm="l1",
-        input_row_exponent=alpha,
-        input_neighbor_exponent=alpha,
     )
 
 
@@ -769,11 +758,7 @@ def rp3beta(
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,
-        popularity_weight=1,
-        popularity_row="sum",
-        popularity_neighbor=popularity_neighbor,
-        popularity_row_exponent=0,
-        popularity_neighbor_exponent=beta,
+        **_core.preset("rp3beta", alpha, beta) | {"popularity_neighbor": popularity_neighbor},
         k=k,
         shrink=shrink,
         shrink_type=shrink_type,
@@ -786,10 +771,6 @@ def rp3beta(
         num_threads=num_threads,
         block_size=block_size,
         binary=binary,
-        input_row_norm="l1",
-        input_neighbor_norm="l1",
-        input_row_exponent=alpha,
-        input_neighbor_exponent=alpha,
     )
 
 
