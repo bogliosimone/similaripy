@@ -31,6 +31,7 @@ pub use crate::kernel::Params;
 /// row sums for m1, column sums for m2), or one weight per row / column
 /// (finite, >= 0; > 0 where the row / column has entries). Raised to popularity_row_exponent / popularity_neighbor_exponent.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum Popularity<'a> {
     None,
     Sum,
@@ -60,6 +61,8 @@ impl Default for Input {
 /// Columns to exclude (`exclude_neighbors`) or keep (`include_neighbors`): one id list
 /// for every row (in [0, n_cols)), or a canonical matrix (one row of columns
 /// per m1 row; values ignored, an entry is selected iff stored).
+#[derive(Debug)]
+#[non_exhaustive]
 pub enum Selector<'a> {
     Ids(&'a [i64]),
     Matrix(Csr<f32>),
@@ -70,6 +73,7 @@ pub enum Selector<'a> {
 /// the more popular column, then the lower id); `Original` keeps the ids
 /// (ties to the lower id). Results are the same up to tie order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ColumnOrder {
     Popularity,
     Original,
@@ -77,6 +81,7 @@ pub enum ColumnOrder {
 
 /// What the driver is doing, for a progress display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Phase {
     Prep,
     /// Scoring `rows` target rows (`on_row` runs once per row).
@@ -86,6 +91,7 @@ pub enum Phase {
 }
 
 /// The `s_plus` arguments. Defaults: dot product, k = 100, every row.
+#[derive(Debug)]
 pub struct Options<'a> {
     pub k: usize,
     /// Scoring weights (tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta shrinks threshold).
@@ -139,6 +145,7 @@ impl Default for Options<'_> {
 /// The result: an `n_rows x n_cols` canonical CSR (at most k entries per
 /// row, rows sorted by column, no zeros; rows not targeted are empty) and
 /// the kernel's wall time.
+#[derive(Debug)]
 pub struct Similarity {
     pub csr: Csr<f32>,
     pub kernel_seconds: f64,

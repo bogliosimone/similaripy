@@ -69,6 +69,17 @@ pub struct CsrView<'a> {
     n_cols: usize,
 }
 
+/// Sizes only, as `Model`'s: S can be gigabytes.
+impl std::fmt::Debug for CsrView<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CsrView")
+            .field("n_rows", &self.n_rows())
+            .field("n_cols", &self.n_cols)
+            .field("nnz", &self.data.len())
+            .finish()
+    }
+}
+
 impl<'a> CsrView<'a> {
     pub fn new(
         name: &'static str,

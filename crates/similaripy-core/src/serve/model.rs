@@ -75,6 +75,30 @@ pub struct Model {
     pub(super) n_allowed: usize,
 }
 
+/// Sizes only: S and the id maps can be gigabytes.
+impl std::fmt::Debug for Core {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Core")
+            .field("n_items", &self.n_items())
+            .field("n_cols", &self.n_cols())
+            .field("n_active", &self.n_active)
+            .field("nnz", &self.pairs.len())
+            .field("ids", &self.ext.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The core's sizes + the mask's count.
+impl std::fmt::Debug for Model {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Model")
+            .field("core", &*self.core)
+            .field("masked", &self.allowed.is_some())
+            .field("n_allowed", &self.n_allowed)
+            .finish()
+    }
+}
+
 impl std::ops::Deref for Model {
     type Target = Core;
 
@@ -88,6 +112,7 @@ impl std::ops::Deref for Model {
 /// the last bits (the history sums in internal order). A pure function of S
 /// and the kept columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Layout {
     /// The library's pick for typical recommender catalogs: `Clustered`
     /// today; may change between versions, never with the machine.
@@ -206,6 +231,7 @@ fn serving_order(
 /// layout, S's original item count and the external ids, not a mask (a view
 /// is a mask over these: `ViewTable`); `Model::from_parts` takes the same
 /// back.
+#[derive(Debug)]
 pub struct Parts<'a> {
     pub indptr: &'a [i64],
     pub pairs: &'a [Entry],

@@ -25,6 +25,7 @@ pub enum Axis {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Norm {
     L1,
     L2,
@@ -32,6 +33,7 @@ pub enum Norm {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum TfMode {
     Binary,
     Raw,
@@ -41,6 +43,7 @@ pub enum TfMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum IdfMode {
     Unary,
     Base,
@@ -274,6 +277,7 @@ pub struct Decay {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[non_exhaustive]
 pub enum Shape {
     /// 0.5^(age / scale): scale = half-life.
     Exponential,
@@ -334,6 +338,7 @@ impl Decay {
 
 /// How `user_ages` measures an event's age within its user's events.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
 pub enum UserAge {
     /// The user's latest timestamp minus the event's (needs timestamps).
     SinceLatest,

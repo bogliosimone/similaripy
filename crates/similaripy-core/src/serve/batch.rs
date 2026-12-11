@@ -17,10 +17,20 @@ use crate::block::BlockSize;
 use crate::{Error, Reason};
 
 /// One list per user, flat: user u's ids are `ids[offsets[u]..offsets[u + 1]]`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Lists<'a> {
     pub offsets: &'a [i64],
     pub ids: &'a [i64],
+}
+
+/// No users: `offsets` `[0]`.
+impl Default for Lists<'_> {
+    fn default() -> Self {
+        Self {
+            offsets: &[0],
+            ids: &[],
+        }
+    }
 }
 
 impl<'a> Lists<'a> {
@@ -61,6 +71,7 @@ fn users(histories: Lists, weights: Option<&[f32]>) -> Result<usize, Error> {
 /// Many histories, each answered as a `Request` with the same options:
 /// `weights` aligned with `histories.ids`; `include_ids`, `exclude_ids` and `views`
 /// for every user. `Default`: no users, `Request::default()`'s options.
+#[derive(Debug)]
 pub struct BatchRequest<'a> {
     pub histories: Lists<'a>,
     pub weights: Option<&'a [f32]>,
@@ -78,10 +89,7 @@ impl Default for BatchRequest<'_> {
     fn default() -> Self {
         let r = Request::default();
         Self {
-            histories: Lists {
-                offsets: &[0],
-                ids: &[],
-            },
+            histories: Lists::default(),
             weights: None,
             k: r.k,
             exclude_history: r.exclude_history,
@@ -91,6 +99,17 @@ impl Default for BatchRequest<'_> {
             views: &[],
         }
     }
+}
+
+/// Many histories, each scored as a `ScoreRequest`: `weights` aligned with
+/// `histories.ids`, user u's items `items`' list u, `views` for every user.
+/// `Default`: no users.
+#[derive(Debug, Default)]
+pub struct ScoreBatchRequest<'a> {
+    pub histories: Lists<'a>,
+    pub weights: Option<&'a [f32]>,
+    pub items: Lists<'a>,
+    pub views: &'a [&'a Model],
 }
 
 /// Batch results, one list per user: (offsets, the caller's ids, scores).
@@ -173,17 +192,19 @@ fn assemble(model: &Model, rows: Vec<Vec<(u32, f32)>>) -> Batch {
 
 /// `score` per user on the current rayon pool (user u's scores equal
 /// `score` of that history and items bit for bit), flat: aligned with
-/// `items.ids` (user u's at `items.offsets[u]..items.offsets[u + 1]`);
-/// `views` (`ScoreRequest::views`) for every user. The block is resolved
-/// once, for the pool's threads.
+/// `items.ids` (user u's at `items.offsets[u]..items.offsets[u + 1]`).
+/// The block is resolved once, for the pool's threads.
 pub fn score_batch(
     model: &Model,
     block_size: BlockSize,
-    histories: Lists,
-    weights: Option<&[f32]>,
-    items: Lists,
-    views: &[&Model],
+    b: &ScoreBatchRequest,
 ) -> Result<Vec<f32>, Error> {
+    let &ScoreBatchRequest {
+        histories,
+        weights,
+        items,
+        views,
+    } = b;
     let users = users(histories, weights)?;
     items.check("items", users)?;
     check_views(model, views)?;
