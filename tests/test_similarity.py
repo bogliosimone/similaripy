@@ -442,3 +442,73 @@ def test_signed_row_with_only_negative_scores_is_empty():
     out = sim.dot_product(m, -m.T, k=3, show_progress=False)
     # row 0 . -row 0 = -2, row 0 . -row 1 = 2, row 0 . -row 2 = 0 (cancelled): only column 1
     np.testing.assert_array_equal(out.toarray(), [[0, 2, 0], [2, 0, 0], [0, 0, 0]])
+
+
+# The weights each function passed to s_plus before they moved to the Rust
+# presets (`_core.preset`): the presets must keep them.
+_OLD_WEIGHTS = {
+    ("dot_product", ()): {},
+    ("cosine", ()): {"cosine_weight": 1, "cosine_row_exponent": 0.5, "cosine_neighbor_exponent": 0.5},
+    ("asymmetric_cosine", (0.5,)): {"cosine_weight": 1, "cosine_row_exponent": 0.5, "cosine_neighbor_exponent": 0.5},
+    ("asymmetric_cosine", (0.25,)): {"cosine_weight": 1, "cosine_row_exponent": 0.25, "cosine_neighbor_exponent": 0.75},
+    ("tversky", (0.3, 0.7)): {"tversky_weight": 1, "tversky_alpha": 0.3, "tversky_beta": 0.7},
+    ("jaccard", ()): {"tversky_weight": 1, "tversky_alpha": 1, "tversky_beta": 1},
+    ("dice", ()): {"tversky_weight": 1, "tversky_alpha": 0.5, "tversky_beta": 0.5},
+    ("p3alpha", (0.8,)): {
+        "input_row_norm": "l1",
+        "input_neighbor_norm": "l1",
+        "input_row_exponent": 0.8,
+        "input_neighbor_exponent": 0.8,
+    },
+    ("rp3beta", (0.8, 0.6)): {
+        "popularity_weight": 1,
+        "popularity_row": "sum",
+        "popularity_neighbor": "sum",
+        "popularity_row_exponent": 0,
+        "popularity_neighbor_exponent": 0.6,
+        "input_row_norm": "l1",
+        "input_neighbor_norm": "l1",
+        "input_row_exponent": 0.8,
+        "input_neighbor_exponent": 0.8,
+    },
+}
+# s_plus's own defaults (a dot product): what a preset sets where the old call set nothing
+_S_PLUS_DEFAULTS = {
+    "tversky_weight": 0, "cosine_weight": 0, "popularity_weight": 0, "tversky_alpha": 1, "tversky_beta": 1,
+    "cosine_row_exponent": 0.5, "cosine_neighbor_exponent": 0.5, "popularity_row": "none", "popularity_neighbor": "none",
+    "popularity_row_exponent": 0, "popularity_neighbor_exponent": 0, "input_row_norm": "none",
+    "input_neighbor_norm": "none", "input_row_exponent": 1, "input_neighbor_exponent": 1,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "args"), list(_OLD_WEIGHTS))
+def test_presets_keep_the_old_weights(name, args):
+    want = _S_PLUS_DEFAULTS | _OLD_WEIGHTS[(name, args)]
+    got = sim._core.preset(name, *args)
+    assert got.keys() == want.keys()
+    for key, value in want.items():  # equal as float32: the kernel's precision
+        same = got[key] == value if isinstance(value, str) else np.float32(got[key]) == np.float32(value)
+        assert same, (key, got[key], value)
+
+
+def test_preset_returns_the_callers_values_only_where_it_uses_them():
+    # 1e-50 rounds to float32 0, like the constant weights: only tversky_alpha is alpha
+    alpha, beta = 1e-50, -1
+    got = sim._core.preset("tversky", alpha, beta)
+    assert got["tversky_alpha"] is alpha and got["tversky_beta"] is beta
+    assert all(type(got[k]) is float and got[k] == 0 for k in ("cosine_weight", "popularity_weight"))
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda m: sim.tversky(m, alpha=-0.1), r"tversky_alpha \(tversky alpha\) must be finite and >= 0, got -0.1$"),
+        (lambda m: sim.tversky(m, beta=-1), r"tversky_beta \(tversky beta\) must be finite and >= 0, got -1$"),
+        (lambda m: sim.rp3beta(m, beta=-0.3), r"\(rp3beta beta\) must be finite and >= 0, got -0.3$"),
+    ],
+)
+def test_preset_arguments_reported_as_passed(call, message):
+    # The preset hands back the caller's own alpha / beta, not their float32 rounding.
+    m = sp.csr_array(np.eye(3, dtype=np.float32))
+    with pytest.raises(ValueError, match=message):
+        call(m)

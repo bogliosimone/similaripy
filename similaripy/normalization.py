@@ -158,8 +158,8 @@ def binarize(X: sps.sparray | sps.spmatrix) -> sps.csr_array:
         ValueError: on a NaN or inf value (checked before the values become 1).
     """
     C = _canonical(X)
-    _check_finite(C)  # before the values become 1
-    C.data[:] = 1
+    _check_finite(C)  # Python's message; the core checks again for Rust callers
+    _core.binarize(data=C.data)
     return _csr_output(C.data, C.indices, C.indptr, C.shape)
 
 

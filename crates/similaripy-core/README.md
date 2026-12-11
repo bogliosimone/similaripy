@@ -19,6 +19,28 @@ names:
 The [SimilariPy guide](https://bogliosimone.github.io/similaripy/) explains each
 similarity and parameter; the Rust names follow the Python ones.
 
+## Presets
+
+Each Python similarity is an `Options` preset with the same weights (the
+Python functions take theirs from these). The other options go on top: k,
+binary, rows, neighbors and the additive shrink by struct update
+(`Options { k: 50, ..Options::rp3beta(0.8, 0.6) }`); threshold and the
+stabilized / bayesian shrinks on the preset's own `params`
+(`o.params.threshold = 0.01`), since replacing `params` would reset the
+preset's weights.
+
+| Python | Rust |
+|---|---|
+| `dot_product` | `Options::dot_product()` (= `Options::default()`) |
+| `cosine` | `Options::cosine()` |
+| `asymmetric_cosine(alpha)` | `Options::asymmetric_cosine(alpha)` |
+| `jaccard` | `Options::jaccard()` |
+| `dice` | `Options::dice()` |
+| `tversky(alpha, beta)` | `Options::tversky(alpha, beta)` |
+| `p3alpha(alpha)` | `Options::p3alpha(alpha)` |
+| `rp3beta(alpha, beta)` | `Options::rp3beta(alpha, beta)` |
+| `s_plus(...)` | `Options { .. }`, every field |
+
 ## Example
 
 Item-item cosine on a 3 users x 3 items matrix, then the top items for a user
@@ -27,7 +49,7 @@ who saw item 0:
 ```rust
 use similaripy_core::preprocessing::{Sparse, canonical};
 use similaripy_core::serving::{Layout, Model, Request, Worker};
-use similaripy_core::similarity::{Options, Params, similarity};
+use similaripy_core::similarity::{Options, similarity};
 use similaripy_core::{BlockSize, CsrView, Error};
 
 fn main() -> Result<(), Error> {
@@ -42,11 +64,7 @@ fn main() -> Result<(), Error> {
     // arrays are already sorted with no duplicates (scipy's canonical format).
     let m1 = canonical(urm_t, (n_items, n_users), true)?;
     let m2 = canonical(urm, (n_users, n_items), true)?;
-    let options = Options {
-        k: 3,
-        params: Params { cosine_weight: 1.0, ..Params::default() },
-        ..Options::default()
-    };
+    let options = Options { k: 3, ..Options::cosine() };
     let s = similarity(m1, m2, n_items, options, &|| {}, |_| {})?.csr;
 
     // Serving: build the model once, then answer requests with a worker.

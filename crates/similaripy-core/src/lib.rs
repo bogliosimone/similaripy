@@ -44,7 +44,8 @@ pub mod preprocessing {
     pub use crate::prep::{Csr, Duplicates, Sparse, canonical, group_interactions};
 }
 
-/// Normalizations of a CSR's values, in place (rows or columns).
+/// Normalizations of a CSR's values, in place: norms and term weightings on
+/// rows or columns, and `binarize`.
 ///
 /// ```
 /// use similaripy_core::normalization::{Axis, Norm, normalize};
@@ -55,7 +56,7 @@ pub mod preprocessing {
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod normalization {
-    pub use crate::normalize::{Axis, IdfMode, Norm, TfMode, bm25plus, normalize, tfidf};
+    pub use crate::normalize::{Axis, IdfMode, Norm, TfMode, binarize, bm25plus, normalize, tfidf};
 }
 
 /// Serving: top-K items for a history from an item-item model, named views,

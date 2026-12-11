@@ -210,6 +210,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let d = similaripy_core::serving::Request::default();
     m.add("REQUEST_DEFAULTS", (d.k, d.exclude_history, d.sorted))?;
     m.add_function(wrap_pyfunction!(similarity::similarity, m)?)?;
+    m.add_function(wrap_pyfunction!(similarity::preset, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize::binarize, m)?)?;
     m.add_function(wrap_pyfunction!(auto_block_size, m)?)?;
     m.add_class::<serve::PyModel>()?;
     m.add_function(wrap_pyfunction!(similarity::canonical, m)?)?;

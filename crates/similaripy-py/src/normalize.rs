@@ -203,3 +203,11 @@ pub fn user_ages<'py>(
         .map_err(to_py)?;
     Ok(ages.into_pyarray(py))
 }
+
+/// Every stored value of the canonical copy becomes 1.0, in place.
+#[pyfunction]
+#[pyo3(signature = (*, data))]
+pub fn binarize(py: Python<'_>, mut data: PyReadwriteArray1<'_, f32>) -> PyResult<()> {
+    let data = data.as_slice_mut()?;
+    py.detach(|| core::binarize(data)).map_err(to_py)
+}

@@ -166,6 +166,87 @@ impl Default for Options<'_> {
     }
 }
 
+/// The classic similarities as `Options` presets: the same weights as the
+/// Python functions of the same name (which take theirs from here). The
+/// other options go on top: k, binary, rows, selectors, `additive_shrink`
+/// by struct update; threshold and the stabilized / bayesian shrinks on the
+/// preset's own `params` (a `params: Params { .. }` update would reset its
+/// weights):
+///
+/// ```
+/// use similaripy_core::similarity::Options;
+/// let mut o = Options { k: 50, ..Options::rp3beta(0.8, 0.6) };
+/// o.params.threshold = 0.01;
+/// assert_eq!((o.params.popularity_weight, o.popularity_neighbor_exponent), (1.0, 0.6));
+/// ```
+impl Options<'_> {
+    /// The plain dot product `x · y` (the default).
+    pub fn dot_product() -> Self {
+        Self::default()
+    }
+
+    /// `x · y / (|x| |y|)`.
+    pub fn cosine() -> Self {
+        Self::asymmetric_cosine(0.5)
+    }
+
+    /// `x · y / (|x|^(2 alpha) |y|^(2 (1 - alpha)))`, alpha in [0, 1]: 1
+    /// normalizes by the row only, 0.5 is `cosine`.
+    pub fn asymmetric_cosine(alpha: f32) -> Self {
+        let mut o = Self::default();
+        o.params.cosine_weight = 1.0;
+        o.cosine_row_exponent = alpha;
+        o.cosine_neighbor_exponent = 1.0 - alpha;
+        o
+    }
+
+    /// `x · y / (x · y + alpha |x \ y| + beta |y \ x|)` (set terms on binary
+    /// input), alpha and beta >= 0: the row side and the neighbor side.
+    pub fn tversky(alpha: f32, beta: f32) -> Self {
+        let mut o = Self::default();
+        o.params.tversky_weight = 1.0;
+        o.params.tversky_alpha = alpha;
+        o.params.tversky_beta = beta;
+        o
+    }
+
+    /// `|x ∩ y| / |x ∪ y|`: `tversky(1, 1)`.
+    pub fn jaccard() -> Self {
+        Self::tversky(1.0, 1.0)
+    }
+
+    /// `2 |x ∩ y| / (|x| + |y|)`: `tversky(0.5, 0.5)`.
+    pub fn dice() -> Self {
+        Self::tversky(0.5, 0.5)
+    }
+
+    /// P3alpha: a random walk with both steps l1-normalized and each
+    /// probability raised to `alpha` (> 0).
+    pub fn p3alpha(alpha: f32) -> Self {
+        let step = Input {
+            l1: true,
+            exponent: alpha,
+        };
+        Self {
+            input_row: step,
+            input_neighbor: step,
+            ..Self::default()
+        }
+    }
+
+    /// RP3beta: `p3alpha(alpha)` divided by the neighbor's popularity (its
+    /// column sum) raised to `beta` (>= 0).
+    pub fn rp3beta(alpha: f32, beta: f32) -> Self {
+        let mut o = Self::p3alpha(alpha);
+        o.params.popularity_weight = 1.0;
+        o.popularity_row = Popularity::Sum;
+        o.popularity_neighbor = Popularity::Sum;
+        o.popularity_row_exponent = 0.0;
+        o.popularity_neighbor_exponent = beta;
+        o
+    }
+}
+
 /// The result: an `n_rows x n_cols` canonical CSR (at most k entries per
 /// row, rows sorted by column, no zeros; rows not targeted are empty) and
 /// the kernel's wall time.

@@ -223,7 +223,8 @@ pub enum Duplicates {
 /// sort by (col, timestamp) and one pass per pair: values summed in that
 /// order, or the first / last value (timestamps only order first / last).
 /// Pairs whose value is 0 in f32 aren't stored. Peak: the per-row buckets
-/// (col + value + timestamp per event) plus the output.
+/// (col + value + timestamp per event) plus the output. Errors: lengths that
+/// differ, a code out of range, a value or timestamp not finite.
 pub fn group_interactions(
     rows: &[i32],
     cols: &[i32],
@@ -244,6 +245,15 @@ pub fn group_interactions(
         .any(|(&r, &c)| r < 0 || c < 0 || r as usize >= n_rows || c as usize >= n_cols)
     {
         return bad("code out of range");
+    }
+    // A NaN would be summed into the matrix, a NaN timestamp would order
+    // first / last arbitrarily.
+    let finite = |x: Option<&[f64]>| x.is_none_or(|x| x.iter().all(|v| v.is_finite()));
+    if !finite(values) {
+        return bad("values must be finite");
+    }
+    if !finite(t) {
+        return bad("timestamps must be finite");
     }
     // Counting sort by row: bucket offsets, then a stable scatter.
     let mut start = vec![0usize; n_rows + 1];
@@ -640,6 +650,13 @@ mod tests {
         );
         assert!(group_interactions(&[0], &[3], None, None, 1, 3, Duplicates::Sum).is_err());
         assert!(group_interactions(&[-1], &[0], None, None, 1, 3, Duplicates::Sum).is_err());
+        let bad = |v: f64, t: f64| {
+            group_interactions(&[0], &[0], Some(&[v]), Some(&[t]), 1, 1, Duplicates::Last)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(bad(f64::NAN, 0.0).contains("values must be finite"));
+        assert!(bad(1.0, f64::INFINITY).contains("timestamps must be finite"));
     }
 
     // Each leaf's first row index matches its slices, however the rows split.

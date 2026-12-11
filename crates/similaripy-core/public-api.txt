@@ -84,6 +84,7 @@ impl core::marker::Unpin for similaripy_core::normalization::TfMode
 impl core::marker::UnsafeUnpin for similaripy_core::normalization::TfMode
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::normalization::TfMode
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::normalization::TfMode
+pub fn similaripy_core::normalization::binarize(&mut [f32]) -> core::result::Result<(), similaripy_core::Error>
 pub fn similaripy_core::normalization::bm25plus(similaripy_core::normalization::Axis, &mut [f32], &[i32], &[i64], usize, f64, f64, f64, similaripy_core::normalization::TfMode, similaripy_core::normalization::IdfMode, f64) -> core::result::Result<(), similaripy_core::Error>
 pub fn similaripy_core::normalization::normalize(similaripy_core::normalization::Norm, similaripy_core::normalization::Axis, &mut [f32], &[i32], &[i64], usize) -> core::result::Result<(), similaripy_core::Error>
 pub fn similaripy_core::normalization::tfidf(similaripy_core::normalization::Axis, &mut [f32], &[i32], &[i64], usize, similaripy_core::normalization::TfMode, similaripy_core::normalization::IdfMode, f64) -> core::result::Result<(), similaripy_core::Error>
@@ -707,6 +708,15 @@ pub similaripy_core::similarity::Options::popularity_neighbor_exponent: f32
 pub similaripy_core::similarity::Options::popularity_row: similaripy_core::similarity::Popularity<'a>
 pub similaripy_core::similarity::Options::popularity_row_exponent: f32
 pub similaripy_core::similarity::Options::rows: core::option::Option<&'a [i64]>
+impl similaripy_core::similarity::Options<'_>
+pub fn similaripy_core::similarity::Options<'_>::asymmetric_cosine(f32) -> Self
+pub fn similaripy_core::similarity::Options<'_>::cosine() -> Self
+pub fn similaripy_core::similarity::Options<'_>::dice() -> Self
+pub fn similaripy_core::similarity::Options<'_>::dot_product() -> Self
+pub fn similaripy_core::similarity::Options<'_>::jaccard() -> Self
+pub fn similaripy_core::similarity::Options<'_>::p3alpha(f32) -> Self
+pub fn similaripy_core::similarity::Options<'_>::rp3beta(f32, f32) -> Self
+pub fn similaripy_core::similarity::Options<'_>::tversky(f32, f32) -> Self
 impl core::default::Default for similaripy_core::similarity::Options<'_>
 pub fn similaripy_core::similarity::Options<'_>::default() -> Self
 impl<'a> core::fmt::Debug for similaripy_core::similarity::Options<'a>
