@@ -4,6 +4,7 @@
 argument checks, errors and connection pool (no server needed)."""
 
 import contextlib
+import http.client
 import inspect
 import os
 import re
@@ -354,14 +355,19 @@ def test_idle_connections_closed_by_the_server_are_replaced(url):
     drops every idle one and reconnects once instead of failing (several were idle: the second
     try must not take another dead one)."""
     with Client(url) as c:
-        barrier = threading.Barrier(3)
+        barrier = threading.Barrier(3, timeout=10)
 
-        def call(_):
-            barrier.wait()  # three calls at once: three connections
-            return c.recommend([20], k=1)[0].tolist()
+        class Held(http.client.HTTPConnection):
+            def connect(self):
+                # each call holds its new connection until all three are open: three connections,
+                # even when one call would have finished before the third one started (CI flake)
+                super().connect()
+                barrier.wait()
 
+        c._cls = Held
         with ThreadPoolExecutor(3) as pool:
-            assert list(pool.map(call, range(3))) == [[30]] * 3
+            assert list(pool.map(lambda _: c.recommend([20], k=1)[0].tolist(), range(3))) == [[30]] * 3
+        c._cls = http.client.HTTPConnection
         idle = list(c._idle)
         assert len(idle) == 3
         time.sleep(1.5)
