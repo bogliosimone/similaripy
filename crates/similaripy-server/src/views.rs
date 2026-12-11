@@ -320,7 +320,7 @@ pub async fn check(
                 side.clear();
                 r.held.insert(name.clone(), (meta.size, head, false));
                 out.changed = true;
-                let items = table.load().get(name).map_or(0, |v| v.model().n_items());
+                let items = table.load().get(name).map_or(0, |v| v.model().n_kept());
                 let (level, warn) = match rec.allowed {
                     0 => (Level::Warning, " (every answer will be empty)"),
                     _ => (Level::Info, ""),

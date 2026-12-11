@@ -14,7 +14,7 @@ use crate::prep::{Csr, remap_sort_rows};
 /// Renumbers m2's columns, the per-column norms and the selector patterns;
 /// returns the kernel's `col_map` (new -> original id), None for `Original`.
 pub(crate) fn layout(
-    m2: &mut Csr<f32>,
+    m2: &mut Csr,
     norms: &mut Owned,
     patterns: &mut [Option<Pattern>],
     n_cols: usize,
@@ -50,6 +50,7 @@ mod tests {
             indptr: vec![0, 3, 5],
             indices: vec![0, 1, 3, 1, 3],
             data: vec![10.0, 11.0, 13.0, 21.0, 23.0],
+            n_cols: 4,
         };
         let mut norms = Owned {
             y_cosine: Some(vec![0.0, 1.0, 2.0, 3.0]),
@@ -84,6 +85,7 @@ mod tests {
             indptr: vec![0, 1],
             indices: vec![1],
             data: vec![1.0],
+            n_cols: 2,
         };
         let mut norms = Owned::default();
         let map = layout(

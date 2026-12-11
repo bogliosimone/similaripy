@@ -1,8 +1,8 @@
-//! Top-K similarities from canonical inputs: the S-Plus pipeline every
+//! Top-K similarities from any two sparse inputs: the S-Plus pipeline every
 //! Python similarity calls (example: [the crate's front page](crate)). The driver only
 //! fixes the step order; each step is a file in `similarity/`:
 //!
-//! canonical inputs (`preprocessing::canonical`, the caller) -> checks (options, finite)
+//! shapes -> canonical copies (`preprocessing::canonical`, inside) -> checks (options, finite)
 //! -> binary -> popularity (raw values) -> input step (l1, exponent) -> score
 //! rules -> norms -> popularity-only as cosine
 //! -> product form + prescale -> list selectors dropped from m2 -> popularity
@@ -23,7 +23,7 @@ use crate::Error;
 use crate::block::{BlockSize, auto_block_size};
 use crate::csr::{CsrPattern, CsrView};
 use crate::kernel::{Inputs, compute};
-use crate::prep::Csr;
+use crate::prep::{Csr, Sparse, canonical};
 
 pub use crate::kernel::Params;
 
@@ -65,15 +65,15 @@ impl Default for Input {
 }
 
 /// Columns to exclude (`exclude_neighbors`) or keep (`include_neighbors`): one id list
-/// for every row (in [0, n_cols)), or a canonical matrix (one row of columns
-/// per m1 row; values ignored, an entry is selected iff stored).
-#[derive(Debug)]
+/// for every row (in [0, n_cols)), or a matrix (one row of columns per m1
+/// row; copied canonical, values ignored: an entry is selected iff stored).
+#[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum Selector<'a> {
     /// The same column ids for every row.
     Ids(&'a [i64]),
-    /// The stored columns of each row (n_rows x n_cols).
-    Matrix(Csr<f32>),
+    /// The stored columns of each row (shape n_rows x n_cols).
+    Matrix(Sparse<'a>),
 }
 
 /// Kernel column order: `Popularity` (default) renumbers m2's columns by
@@ -251,33 +251,38 @@ impl Options<'_> {
 /// row, rows sorted by column, no zeros; rows not targeted are empty) and
 /// the kernel's wall time.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Similarity {
     /// The top-K scores.
-    pub csr: Csr<f32>,
+    pub csr: Csr,
     /// The kernel's wall time, in seconds.
     pub kernel_seconds: f64,
 }
 
-/// Top-`k` scores of `m1 · m2` rows (`n_cols` output columns; m1's columns
-/// index m2's rows), normalized as `o` says, on the current rayon pool. Both
-/// inputs are the call's own canonical copies (`preprocessing::canonical`), changed in
-/// place. `on_row` runs after each finished row, `on_phase` at each phase.
+/// Top-`k` scores of `m1 · m2` rows (m1's columns index m2's rows; the
+/// output has m2's columns), normalized as `o` says, on the current rayon
+/// pool. Both inputs are copied into canonical form first
+/// (`preprocessing::canonical`): any order, duplicates and zeros are fine.
+/// `on_row` runs after each finished row, `on_phase` at each phase.
 ///
-/// Errors: invalid options, values not finite, the score rules on signed /
-/// weighted input, values out of float32 range for a pre-scaled score.
+/// Errors: shapes that don't match, an input `canonical` rejects, invalid
+/// options, values not finite, the score rules on signed / weighted input,
+/// values out of float32 range for a pre-scaled score.
 pub fn similarity<F: Fn() + Sync>(
-    mut m1: Csr<f32>,
-    mut m2: Csr<f32>,
-    n_cols: usize,
+    m1: Sparse,
+    m2: Sparse,
     o: Options,
     on_row: &F,
     on_phase: impl Fn(Phase),
 ) -> Result<Similarity, Error> {
     on_phase(Phase::Prep);
-    // Structure first: every later step indexes by these ids.
-    CsrView::new("m2", &m2.indptr, &m2.indices, &m2.data, n_cols)?;
-    CsrView::new("m1", &m1.indptr, &m1.indices, &m1.data, m2.indptr.len() - 1)?;
-    let n_rows = m1.indptr.len() - 1;
+    let ((n_rows, inner), (inner2, n_cols)) = (m1.shape(), m2.shape());
+    if inner != inner2 {
+        return Err(Error::InvalidInput(format!(
+            "matrix1 has {inner} columns and matrix2 {inner2} rows: they must be equal"
+        )));
+    }
+    let (mut m1, mut m2) = (canonical(m1)?, canonical(m2)?);
     checks::options(&o, n_rows, n_cols)?;
     let targets = select::targets(o.rows, n_rows)?;
     let (filter, target) = (
@@ -370,6 +375,7 @@ pub fn similarity<F: Fn() + Sync>(
             indptr,
             indices: out.cols,
             data: out.values,
+            n_cols,
         },
         kernel_seconds,
     })

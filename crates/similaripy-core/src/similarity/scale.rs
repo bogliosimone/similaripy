@@ -27,8 +27,8 @@ pub(crate) fn product_form(p: &Params) -> bool {
 /// x 1e-25 or x 1e19), or a scaled value that overflows. Every m1 row is
 /// checked, targeted or not (scaled whole).
 pub(crate) fn prescale(
-    m1: &mut Csr<f32>,
-    m2: &mut Csr<f32>,
+    m1: &mut Csr,
+    m2: &mut Csr,
     cosine_weight: f32,
     n: &Owned,
 ) -> Result<(), Error> {
@@ -73,11 +73,12 @@ pub(crate) fn prescale(
 mod tests {
     use super::*;
 
-    fn csr(indptr: Vec<i64>, indices: Vec<i32>, data: Vec<f32>) -> Csr<f32> {
+    fn csr(indptr: Vec<i64>, indices: Vec<i32>, data: Vec<f32>) -> Csr {
         Csr {
             indptr,
             indices,
             data,
+            n_cols: 0, // unused by the scaling
         }
     }
 

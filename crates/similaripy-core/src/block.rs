@@ -23,12 +23,13 @@ pub enum BlockSize {
 }
 
 impl BlockSize {
-    /// The block for a model with `n_active` columns served by `threads`
-    /// threads at once (`usize::MAX`: every core on the L2 busy, clamped to
-    /// its cores); 0 = one block.
-    pub fn resolve(self, n_active: usize, threads: usize) -> Result<usize, Error> {
+    /// The block for a model with `n_recommendable` columns
+    /// (`Model::n_recommendable`) served by `threads` threads at once
+    /// (`usize::MAX`: every core on the L2 busy, clamped to its cores); 0 =
+    /// one block.
+    pub fn resolve(self, n_recommendable: usize, threads: usize) -> Result<usize, Error> {
         match self {
-            BlockSize::Auto => Ok(auto_block_size(n_active, threads, 4)),
+            BlockSize::Auto => Ok(auto_block_size(n_recommendable, threads, 4)),
             BlockSize::Off => Ok(0),
             BlockSize::Size(0) => Err(Error::InvalidInput("block_size must be > 0".into())),
             BlockSize::Size(n) => Ok(n),

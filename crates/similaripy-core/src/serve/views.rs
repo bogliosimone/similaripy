@@ -209,12 +209,12 @@ impl Mask {
     /// Bits past `n_items` cleared first, so two masks of the same items
     /// compare equal (`set`'s and `update`'s no-change check).
     fn new(base: &Model, kind: Kind, mut allowed: Vec<u64>) -> Self {
-        clear_tail(&mut allowed, base.n_items());
-        let (n, set) = (base.n_items(), count(&allowed, base.n_items()));
+        clear_tail(&mut allowed, base.core.n_items());
+        let (n, set) = (base.core.n_items(), count(&allowed, base.core.n_items()));
         let known = if kind == Kind::Include { set } else { n - set };
         Self {
             known,
-            allowed: count(&allowed, base.n_active()),
+            allowed: count(&allowed, base.core.n_active()),
             model: Model::masked(Arc::clone(&base.core), Some(allowed)),
             kind,
         }
@@ -301,6 +301,7 @@ impl View {
 
 /// What `list` shows of a view: numbers, not the ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Record {
     /// The view's name.
     pub name: String,
@@ -320,6 +321,7 @@ pub struct Record {
 /// The answer of `set` / `update`: the view's record and the counts of the
 /// ids of that call, as passed (duplicates counted).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Change {
     /// The view after the call.
     pub record: Record,
@@ -438,7 +440,7 @@ impl ViewTable {
     /// A view's content from `ids`, with the call's counts (given, unknown).
     #[doc(hidden)] // the server's views store
     pub fn mask_of_ids(&self, kind: Kind, ids: &[i64]) -> (Mask, usize, usize) {
-        let (list, unknown) = self.base.bits_of(ids);
+        let (list, unknown) = self.base.core.bits_of(ids);
         (self.mask_of_list(kind, list), ids.len(), unknown)
     }
 
@@ -446,7 +448,7 @@ impl ViewTable {
     /// this model: a pickle). Checked for length only.
     #[doc(hidden)] // the binding's pickles
     pub fn mask_of_bits(&self, kind: Kind, allowed: Vec<u64>) -> Result<Mask, Error> {
-        if allowed.len() != words(self.base.n_items()) {
+        if allowed.len() != words(self.base.core.n_items()) {
             return invalid("view mask: one bit per item expected");
         }
         Ok(Mask::new(&self.base, kind, allowed))
@@ -493,10 +495,10 @@ impl ViewTable {
                 format!("id {id} is in both add and remove"),
             );
         }
-        let n = self.base.n_items();
+        let n = self.base.core.n_items();
         let lookup = |ids: &[i64]| -> Vec<u32> {
             ids.iter()
-                .filter_map(|&id| self.base.internal(id))
+                .filter_map(|&id| self.base.core.internal(id))
                 .collect()
         };
         let (add_i, remove_i) = (lookup(add), lookup(remove));
@@ -593,7 +595,7 @@ impl ViewTable {
         let Some(v) = views.get(name) else {
             return no_view(name);
         };
-        let n = self.base.n_items();
+        let n = self.base.core.n_items();
         let list = v.mask.list(n);
         let id = caller_id(&self.base);
         let mut ids: Vec<i64> = (0..n)

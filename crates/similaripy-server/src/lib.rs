@@ -333,8 +333,8 @@ struct Served {
 pub struct App {
     cfg: Config,
     block: usize,
-    /// The model's `n_active` at start: `block` was resolved from it.
-    n_active: usize,
+    /// The model's `n_recommendable` at start: `block` was resolved from it.
+    n_recommendable: usize,
     metrics: Box<[metrics::Thread]>,
     /// The serving state. Each thread keeps an `Arc` of it and loads
     /// `version` once per request (one atomic load, no lock); after a
@@ -390,7 +390,7 @@ impl App {
         let block = cfg
             .server
             .block_size
-            .resolve(model.n_active(), cfg.server.threads)
+            .resolve(model.n_recommendable(), cfg.server.threads)
             .map_err(|e| e.to_string())?;
         // One per server thread, then the write address's (`THREAD` there).
         let metrics = (0..=cfg.server.threads)
@@ -439,7 +439,7 @@ impl App {
             None => 0,
         };
         Ok(Self {
-            n_active: model.n_active(),
+            n_recommendable: model.n_recommendable(),
             state: Mutex::new(Arc::new(Served {
                 model,
                 table,
@@ -499,14 +499,14 @@ impl App {
     /// model hot swap calls this); the names' counters are kept. An error
     /// leaves the served state as it was.
     // ponytail: the workers' block size was resolved from the first model's
-    // n_active: another n_active is refused, not re-resolved (1.1's hot swap
-    // re-resolves it per worker if models of other sizes must swap).
+    // n_recommendable: another count is refused, not re-resolved (1.1's hot
+    // swap re-resolves it per worker if models of other sizes must swap).
     pub async fn swap(&self, model: Model) -> Result<(), String> {
-        if model.n_active() != self.n_active {
+        if model.n_recommendable() != self.n_recommendable {
             return Err(format!(
-                "n_active {} != {} at start: restart to serve it",
-                model.n_active(),
-                self.n_active
+                "recommendable ids {} != {} at start: restart to serve it",
+                model.n_recommendable(),
+                self.n_recommendable
             ));
         }
         let mut reader = self.reader.lock().await;
@@ -621,7 +621,7 @@ impl App {
     /// The start-up log's view lines (none without views).
     pub fn describe_views(&self) -> Vec<(log::Level, String)> {
         let s = self.state();
-        views::describe(&s.table, &s.sides, s.model.n_items())
+        views::describe(&s.table, &s.sides, s.model.n_kept())
     }
 
     /// The column block size every worker resolved (`Worker::new` with the
@@ -779,9 +779,9 @@ impl App {
         );
         *spent = Some(spent.unwrap_or_default() + t.elapsed());
         let stats = c.worker.stats();
-        m.set_stats(since(stats, c.base));
+        m.set_stats(stats.since(c.base));
         // This query's counts: the worker's counters, before vs after.
-        let d = since(stats, before);
+        let d = stats.since(before);
         let history = History {
             given: n as u64,
             truncated: cut as u64,
@@ -1341,10 +1341,10 @@ impl App {
         let ext = |n: usize| -> Vec<i64> {
             match model.ids() {
                 Some(e) => e.iter().copied().cycle().take(n).collect(),
-                None => (0..model.n_items() as i64).cycle().take(n).collect(),
+                None => (0..model.n_kept() as i64).cycle().take(n).collect(),
             }
         };
-        let ids = ext(WARM_HISTORY.min(model.n_items()));
+        let ids = ext(WARM_HISTORY.min(model.n_kept()));
         let (mut out_ids, mut out_scores) = (Vec::new(), Vec::new());
         for include in [None, Some(&ids[..])] {
             let req = Request {
@@ -1898,15 +1898,6 @@ fn json(status: StatusCode, body: &impl Serialize) -> Response {
     (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
 }
 
-fn since(s: Stats, base: Stats) -> Stats {
-    Stats {
-        requests: s.requests - base.requests,
-        errors: s.errors - base.errors,
-        ids: s.ids - base.ids,
-        known_ids: s.known_ids - base.known_ids,
-    }
-}
-
 /// A server thread's own state.
 struct Local {
     worker: Worker,
@@ -1915,7 +1906,7 @@ struct Local {
     version: u64,
     /// The worker's stats after warm-up (not served requests).
     base: Stats,
-    /// Reused outputs (the worker appends).
+    /// Reused outputs (the worker replaces them per call).
     ids: Vec<i64>,
     scores: Vec<f32>,
 }
@@ -2266,8 +2257,8 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
         model: &app.cfg.model.name,
         threads: app.cfg.server.threads,
         block: app.block,
-        items: s.model.n_items(),
-        recommendable_items: s.model.n_active(),
+        ids: s.model.n_ids(),
+        recommendable: s.model.n_recommendable(),
         views: views::entries(&s.table, &s.sides)
             .into_iter()
             .map(|e| {

@@ -8,6 +8,14 @@ struct Csr {
     indptr: Vec<i64>,
     indices: Vec<i32>,
     data: Vec<f32>,
+    n_cols: usize,
+}
+
+impl Csr {
+    fn sparse(&self) -> similaripy_core::preprocessing::Sparse<'_> {
+        let shape = (self.indptr.len() - 1, self.n_cols);
+        similaripy_core::preprocessing::Sparse::csr(shape, &self.indptr, &self.indices, &self.data)
+    }
 }
 
 fn to_csr(dense: &[Vec<f32>]) -> Csr {
@@ -15,6 +23,7 @@ fn to_csr(dense: &[Vec<f32>]) -> Csr {
         indptr: vec![0],
         indices: vec![],
         data: vec![],
+        n_cols: dense.first().map_or(0, Vec::len),
     };
     for row in dense {
         for (c, &v) in row.iter().enumerate() {
@@ -56,10 +65,9 @@ fn proptest_cases(cases: u32) -> ProptestConfig {
 }
 
 mod driver {
-    use super::{dense, proptest_cases, to_csr};
+    use super::{Csr, dense, proptest_cases, to_csr};
     use proptest::prelude::*;
     use similaripy_core::BlockSize;
-    use similaripy_core::preprocessing::Csr as Owned;
     use similaripy_core::similarity::Params;
     use similaripy_core::similarity::{
         ColumnOrder, Input, Options, Popularity, Selector, similarity,
@@ -297,15 +305,6 @@ mod driver {
         })
     }
 
-    fn owned(d: &[Vec<f32>]) -> Owned<f32> {
-        let c = to_csr(d);
-        Owned {
-            indptr: c.indptr,
-            indices: c.indices,
-            data: c.data,
-        }
-    }
-
     fn pop_of(p: &PopSpec) -> Popularity<'_> {
         match p {
             PopSpec::None => Popularity::None,
@@ -314,10 +313,19 @@ mod driver {
         }
     }
 
-    fn selector(s: &Option<Sel>) -> Option<Selector<'_>> {
-        s.as_ref().map(|s| match s {
-            Sel::Ids(ids) => Selector::Ids(ids),
-            Sel::Matrix(m) => Selector::Matrix(owned(m)),
+    /// A selector matrix's CSR, made before the options borrow it.
+    fn matrix(s: &Option<Sel>) -> Option<Csr> {
+        match s {
+            Some(Sel::Matrix(m)) => Some(to_csr(m)),
+            _ => None,
+        }
+    }
+
+    fn selector<'a>(s: &'a Option<Sel>, m: &'a Option<Csr>) -> Option<Selector<'a>> {
+        s.as_ref().map(|s| match (s, m) {
+            (Sel::Matrix(_), Some(m)) => Selector::Matrix(m.sparse()),
+            (Sel::Ids(ids), _) => Selector::Ids(ids),
+            (Sel::Matrix(_), None) => unreachable!(),
         })
     }
 
@@ -478,6 +486,7 @@ mod driver {
     fn check(c: &Case) -> Result<(), TestCaseError> {
         let (r, n) = (c.m1.len(), c.m2[0].len());
         let p = c.cfg.params.0;
+        let (filter, target) = (matrix(&c.filter), matrix(&c.target));
         let opts = Options {
             k: c.k,
             params: p,
@@ -492,12 +501,13 @@ mod driver {
             input_row: c.cfg.inputs.0,
             input_neighbor: c.cfg.inputs.1,
             rows: c.targets.as_deref(),
-            exclude_neighbors: selector(&c.filter),
-            include_neighbors: selector(&c.target),
+            exclude_neighbors: selector(&c.filter, &filter),
+            include_neighbors: selector(&c.target, &target),
             block_size: c.block,
             column_order: c.order,
         };
-        let res = similarity(owned(&c.m1), owned(&c.m2), n, opts, &|| {}, |_| {});
+        let (m1, m2) = (to_csr(&c.m1), to_csr(&c.m2));
+        let res = similarity(m1.sparse(), m2.sparse(), opts, &|| {}, |_| {});
         let selects_nothing = match &c.target {
             Some(Sel::Matrix(m)) => m.iter().flatten().all(|&v| v == 0.0),
             _ => false,
@@ -605,12 +615,12 @@ mod driver {
         }
     }
 
-    fn csr(rows: &[&[f32]]) -> Owned<f32> {
-        owned(&rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
+    fn csr(rows: &[&[f32]]) -> Csr {
+        to_csr(&rows.iter().map(|r| r.to_vec()).collect::<Vec<_>>())
     }
 
-    fn err(m1: Owned<f32>, m2: Owned<f32>, n: usize, o: Options) -> String {
-        match similarity(m1, m2, n, o, &|| {}, |_| {}) {
+    fn err(m1: Csr, m2: Csr, o: Options) -> String {
+        match similarity(m1.sparse(), m2.sparse(), o, &|| {}, |_| {}) {
             Ok(_) => panic!("expected an error"),
             Err(e) => e.to_string(),
         }
@@ -626,7 +636,7 @@ mod driver {
                 input_row: Input { l1, exponent: 1.0 },
                 ..Options::default()
             };
-            let e = err(csr(&[&[f32::NAN, 1.0]]), csr(&[&[1.0], &[1.0]]), 1, o);
+            let e = err(csr(&[&[f32::NAN, 1.0]]), csr(&[&[1.0], &[1.0]]), o);
             assert!(e.contains("matrix1 values must be finite"), "{e}");
         }
     }
@@ -640,9 +650,8 @@ mod driver {
             ..Options::default()
         };
         let out = similarity(
-            csr(&[&[1.0, 0.0], &[0.0, 2.0]]),
-            csr(&[&[1.0, 1.0], &[3.0, 0.0]]),
-            2,
+            csr(&[&[1.0, 0.0], &[0.0, 2.0]]).sparse(),
+            csr(&[&[1.0, 1.0], &[3.0, 0.0]]).sparse(),
             o,
             &|| {
                 rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -681,7 +690,7 @@ mod driver {
             ..Options::default()
         };
         let m2 = csr(&[&[2.0, 3.0, 4.0, 5.0]]);
-        let e = err(csr(&[&[7.0]]), m2, 4, o);
+        let e = err(csr(&[&[7.0]]), m2, o);
         assert!(e.contains("denominator <= 0 on some pairs"), "{e}");
     }
 
@@ -695,25 +704,48 @@ mod driver {
             },
             ..Options::default()
         };
-        assert!(
-            err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("not supported on signed input")
-        );
+        assert!(err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("not supported on signed input"));
         let o = Options {
             rows: Some(&[1]),
             ..Options::default()
         };
         assert!(
-            err(signed(), csr(&[&[1.0], &[1.0]]), 1, o)
-                .contains("rows must be positions in [0, 1)")
+            err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("rows must be positions in [0, 1)")
         );
         let o = Options {
             include_neighbors: Some(Selector::Ids(&[])),
             ..Options::default()
         };
-        assert!(err(signed(), csr(&[&[1.0], &[1.0]]), 1, o).contains("include_neighbors is empty"));
+        assert!(err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("include_neighbors is empty"));
         // m1 column 1 has no m2 row
-        let e = err(signed(), csr(&[&[1.0]]), 1, Options::default());
-        assert!(e.contains("m1"), "{e}");
+        let e = err(signed(), csr(&[&[1.0]]), Options::default());
+        assert!(
+            e.contains("matrix1 has 2 columns and matrix2 1 rows"),
+            "{e}"
+        );
+    }
+
+    // Any input is copied canonical inside: an unsorted row with a duplicate
+    // and a stored zero scores as its canonical form (cosine: the norms see
+    // the summed value, the zero is no entry).
+    #[test]
+    fn non_canonical_input_scores_as_canonical() {
+        use similaripy_core::preprocessing::Sparse;
+        // m1 = [[0, 3, 1], [2, 0, 0]] stored as row 0: (2, 1), (1, 1), (1, 2), (0, 0)
+        let messy = Sparse::csr(
+            (2, 3),
+            &[0i64, 4, 5],
+            &[2i64, 1, 1, 0, 0],
+            &[1.0f32, 1.0, 2.0, 0.0, 2.0],
+        );
+        let clean = csr(&[&[0.0, 3.0, 1.0], &[2.0, 0.0, 0.0]]);
+        let m2 = csr(&[&[1.0, 0.0], &[1.0, 1.0], &[0.0, 1.0]]);
+        let run = |m1| similarity(m1, m2.sparse(), Options::cosine(), &|| {}, |_| {}).unwrap();
+        let (a, b) = (run(messy).csr, run(clean.sparse()).csr);
+        assert_eq!((&a.indptr, &a.indices), (&b.indptr, &b.indices));
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&a.data), bits(&b.data));
+        assert_eq!(a.shape(), (2, 2));
     }
 
     // Each preset's textbook score on one pair of binary sets: x = {0, 1, 2},
@@ -744,7 +776,7 @@ mod driver {
         for (name, o, want) in cases {
             let x = csr(&[&[1.0, 1.0, 1.0, 0.0]]);
             let y = csr(&[&[1.0], &[0.0], &[0.0], &[1.0]]);
-            let out = similarity(x, y, 1, o, &|| {}, |_| {}).unwrap();
+            let out = similarity(x.sparse(), y.sparse(), o, &|| {}, |_| {}).unwrap();
             let got = out.csr.data[0] as f64;
             assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
         }

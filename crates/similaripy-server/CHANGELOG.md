@@ -99,7 +99,8 @@ First release, beside similaripy 1.0.0. Reads models saved by similaripy 1.x
   request / compute histograms per endpoint and format (10 µs to 1 s),
   `queries_total{thread}`, `errors_total{code}`, `empty_results_total` (recommend
   queries answered with no items), `open_connections`, `accepted_connections_total` and
-  `max_connections`, the views'
+  `max_connections`, the model's `ids` (its catalog) and `recommendable`
+  (the ids an answer can hold), the views'
   gauges and counters (`view_last_check_timestamp_seconds`: the store still
   lists), other counters,
   `process_start_time_seconds`,

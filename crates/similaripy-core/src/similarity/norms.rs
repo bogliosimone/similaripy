@@ -68,7 +68,7 @@ pub(crate) struct Terms<'a> {
 }
 
 /// Row sums of `f(x)` in f64, rows in parallel (each row sequential).
-fn row_sums(m: &Csr<f32>, f: impl Fn(f32) -> f64 + Sync) -> Vec<f64> {
+fn row_sums(m: &Csr, f: impl Fn(f32) -> f64 + Sync) -> Vec<f64> {
     m.indptr
         .par_windows(2)
         .map(|w| {
@@ -81,7 +81,7 @@ fn row_sums(m: &Csr<f32>, f: impl Fn(f32) -> f64 + Sync) -> Vec<f64> {
 /// Column sums of `f(x)` in f64, in data order.
 // ponytail: serial O(nnz) (~0.3 s est. on Y500M, U3); per-chunk partials
 // combined in a fixed order if a profile shows it
-fn col_sums(m: &Csr<f32>, n_cols: usize, f: impl Fn(f32) -> f64) -> Vec<f64> {
+fn col_sums(m: &Csr, n_cols: usize, f: impl Fn(f32) -> f64) -> Vec<f64> {
     let mut s = vec![0.0f64; n_cols];
     for (&c, &x) in m.indices.iter().zip(&m.data) {
         s[c as usize] += f(x);
@@ -96,8 +96,8 @@ fn cast(v: impl IntoIterator<Item = f64>) -> Vec<f32> {
 /// The terms `p` uses: tversky = sums of squares; cosine = (sums of squares +
 /// additive)^c; popularity = `popularity_terms`' (taken before the input step).
 pub(crate) fn norms(
-    m1: &Csr<f32>,
-    m2: &Csr<f32>,
+    m1: &Csr,
+    m2: &Csr,
     n_cols: usize,
     p: &Params,
     t: &Terms,
@@ -130,8 +130,8 @@ pub(crate) fn norms(
 /// the values given (the driver calls this before the input step), or the
 /// custom weights.
 pub(crate) fn popularity_terms(
-    m1: &Csr<f32>,
-    m2: &Csr<f32>,
+    m1: &Csr,
+    m2: &Csr,
     n_cols: usize,
     p: &Params,
     t: &Terms,
@@ -186,7 +186,7 @@ pub(crate) fn popularity_as_cosine(p: &mut Params, n: &mut Owned) {
 /// One side's input step on the call's copy, in place: rows l1-normalized
 /// (transition probabilities) if `l1`, then every value raised to the
 /// exponent keeping its sign (`sign(x) |x|^exponent`; skipped at 1).
-pub(crate) fn input(m: &mut Csr<f32>, i: Input) {
+pub(crate) fn input(m: &mut Csr, i: Input) {
     if i.l1 {
         // Rows only: the column count is unused (the driver checked the structure)
         normalize_checked(Norm::L1, Axis::Rows, &mut m.data, &m.indices, &m.indptr, 0);
@@ -203,11 +203,12 @@ mod tests {
     use super::*;
 
     // [[1, -2], [0, 3]] (m1 rows; also m2 = 2 x 2, columns 0 and 1)
-    fn m() -> Csr<f32> {
+    fn m() -> Csr {
         Csr {
             indptr: vec![0, 2, 3],
             indices: vec![0, 1, 1],
             data: vec![1.0, -2.0, 3.0],
+            n_cols: 2,
         }
     }
 

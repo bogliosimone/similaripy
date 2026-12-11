@@ -490,7 +490,7 @@ proptest! {
             r.iter().enumerate().map(|(j, &v)| if keep.is_none_or(|k| k[j]) { v } else { 0.0 }).collect()
         }).collect();
         let n_cols = (0..s.len()).filter(|&j| s.iter().any(|r| r[j] != 0.0)).count();
-        prop_assert_eq!(m.n_active(), n_cols);
+        prop_assert_eq!(m.n_recommendable(), n_cols);
         let new_to_old = reference_order(&s, order, head);
         let want = build(&s, &new_to_old, c.ext.as_deref()).unwrap();
         let (p, q) = (m.parts(), want.parts());
@@ -859,7 +859,7 @@ fn worker_block_and_stats() {
         vec![0.0; 4],
     ];
     let m = build(&s, &[1, 0, 2], None).unwrap();
-    assert_eq!(m.n_active(), 2);
+    assert_eq!(m.n_recommendable(), 2);
     let new = |b, t| Worker::new(&m, b, t).map(|w| w.block());
     assert_eq!(new(BlockSize::Off, 8).unwrap(), 0);
     assert_eq!(new(BlockSize::Size(7), 8).unwrap(), 7); // clamped per request, kept as given
@@ -877,14 +877,16 @@ fn worker_block_and_stats() {
     // ids 0, 0, 2 known, 3 and 9 unknown.
     w.recommend(&m, &r(&[0, 3, 0, 2, 9], None), &mut out.0, &mut out.1)
         .unwrap();
-    // The caller's outputs are appended to, the worker's own buffers reused.
+    assert_eq!(out, (vec![1, 0], vec![5.0, 1.0]));
+    // The caller's outputs are replaced, not appended to.
     w.recommend(&m, &r(&[1], None), &mut out.0, &mut out.1)
         .unwrap();
-    assert_eq!(out, (vec![1, 0, 0], vec![5.0, 1.0, 1.0]));
+    assert_eq!(out, (vec![0], vec![1.0]));
     assert!(
         w.recommend(&m, &r(&[1], Some(&[f32::NAN])), &mut out.0, &mut out.1)
             .is_err()
     );
+    assert_eq!(out, (vec![], vec![]), "an error leaves the outputs empty");
     let mut sc = vec![];
     let sr = |ids, items| ScoreRequest {
         ids,
@@ -895,15 +897,30 @@ fn worker_block_and_stats() {
     assert_eq!(sc, vec![1.0, 0.0, 0.0]);
     w.score(&m, &sr(&[0], &[2]), &mut sc).unwrap(); // no candidate column: still looked up
     assert_eq!(sc, vec![0.0]);
+    let st = w.stats();
     assert_eq!(
-        w.stats(),
-        Stats {
-            requests: 5,
-            errors: 1,
-            ids: 5 + 1 + 1 + 2 + 1,
-            known_ids: 3 + 1 + 1 + 1,
-        }
+        (st.requests, st.errors, st.ids, st.known_ids),
+        (5, 1, 5 + 1 + 1 + 2 + 1, 3 + 1 + 1 + 1)
     );
+    assert_eq!(st.since(Stats::default()), st);
+    // One more failed call: the difference is that call alone.
+    assert!(
+        w.score(&m, &sr(&[0], &[]), &mut sc).is_ok()
+            && w.score(
+                &m,
+                &ScoreRequest {
+                    ids: &[0],
+                    weights: Some(&[f32::NAN]),
+                    items: &[1],
+                    ..Default::default()
+                },
+                &mut sc
+            )
+            .is_err()
+    );
+    assert!(sc.is_empty(), "an error leaves the scores empty");
+    let d = w.stats().since(st);
+    assert_eq!((d.requests, d.errors, d.ids, d.known_ids), (2, 1, 2, 1));
 }
 
 #[test]
@@ -912,7 +929,7 @@ fn rejects_bad_input() {
     assert!(build(&s, &[0], None).is_err()); // leaves out item 1 (has entries)
     assert!(build(&[vec![0.0, 1.0], vec![0.0; 2]], &[1], None).is_err()); // leaves out item 0 (a row, no column)
     let m = build(&s, &[1, 0], None).unwrap(); // item 2 dropped
-    assert_eq!((m.n_items(), m.n_cols(), m.n_active()), (2, 3, 2));
+    assert_eq!((m.n_kept(), m.n_ids(), m.n_recommendable()), (2, 3, 2));
     let run = |r: &Request| {
         let mut out = (vec![], vec![]);
         recommend(&m, 0, r, &mut out.0, &mut out.1).map(|()| out)
@@ -1062,6 +1079,16 @@ fn from_parts_checks_every_invariant() {
     assert!(o.load().is_ok());
 }
 
+/// `Model::load`, or `load_mapped` (the test never changes a saved file).
+fn load(dir: &std::path::Path, mmap: bool) -> Result<Model, similaripy_core::Error> {
+    if mmap {
+        // SAFETY: the files stay unchanged while the model is alive.
+        unsafe { Model::load_mapped(dir) }
+    } else {
+        Model::load(dir)
+    }
+}
+
 fn tmp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("similaripy-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -1094,7 +1121,7 @@ fn save_load_round_trip_and_versions() {
     };
     // Miri can't map files; plain reads run under it
     for mmap in [false, true].into_iter().filter(|&m| !(cfg!(miri) && m)) {
-        let back = Model::load(&dir, mmap).unwrap();
+        let back = load(&dir, mmap).unwrap();
         assert_eq!(Owned::of(&back), Owned::of(&m));
         assert_eq!(rec(&back), rec(&m));
     }
@@ -1103,10 +1130,7 @@ fn save_load_round_trip_and_versions() {
     let other = tmp("other");
     std::fs::create_dir_all(&other).unwrap();
     m.save(&other, "test").unwrap();
-    assert_eq!(
-        Owned::of(&Model::load(&other, false).unwrap()),
-        Owned::of(&m)
-    );
+    assert_eq!(Owned::of(&Model::load(&other).unwrap()), Owned::of(&m));
     // Forward compatibility (spec: docs/saved-format.md): keys and files a
     // reader doesn't know are ignored, `written_by` is optional; a newer
     // format is a clear error.
@@ -1139,14 +1163,14 @@ fn save_load_round_trip_and_versions() {
     std::fs::write(dir.join("meta.json"), v.to_string()).unwrap();
     std::fs::write(dir.join("README.txt"), "notes").unwrap();
     std::fs::write(dir.join("extra.npy"), "not even numpy").unwrap();
-    assert_eq!(Owned::of(&Model::load(&dir, false).unwrap()), Owned::of(&m));
+    assert_eq!(Owned::of(&Model::load(&dir).unwrap()), Owned::of(&m));
     for (from, to, says) in [
         ("\"format\": 1", "\"format\": 2", "newer"),
         ("\"nnz\": 5", "\"nnz\": 4", "match"),
     ] {
         assert!(meta.contains(from), "{from}");
         std::fs::write(dir.join("meta.json"), meta.replace(from, to)).unwrap();
-        let e = Model::load(&dir, false).err().unwrap().to_string();
+        let e = Model::load(&dir).err().unwrap().to_string();
         assert!(e.contains(says), "{e}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
@@ -1177,7 +1201,7 @@ fn concurrent_saves_to_one_path_keep_the_winners_model() {
                 .count()
         });
         assert_eq!(ok, 1, "round {round}: {ok} savers returned Ok");
-        let back = Model::load(&dir, false).unwrap_or_else(|e| panic!("round {round}: {e}"));
+        let back = Model::load(&dir).unwrap_or_else(|e| panic!("round {round}: {e}"));
         assert_eq!(Owned::of(&back), Owned::of(&m));
     }
     std::fs::remove_dir_all(&base).unwrap();
@@ -1191,7 +1215,7 @@ fn loads_the_committed_format_1_model() {
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/sparseknn-format1");
     for mmap in [false, true].into_iter().filter(|&m| !(cfg!(miri) && m)) {
-        let m = Model::load(&dir, mmap).unwrap();
+        let m = load(&dir, mmap).unwrap();
         let mut out = (vec![], vec![]);
         let r = Request {
             ids: &[20, 40],

@@ -676,7 +676,7 @@ class SparseKNN:
         # `candidate_ids` trim), the only ones that can be returned; views aside
         m = self._model
         return (
-            f"SparseKNN(items={m.n_cols}, recommendable={m.n_active}, nnz={m.nnz}, "
+            f"SparseKNN(ids={m.n_cols}, recommendable={m.n_active}, nnz={m.nnz}, "
             f"views={len(m.list_views())}, block_size={m.block_size!r})"
         )
 
