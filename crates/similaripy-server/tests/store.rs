@@ -22,7 +22,7 @@ use object_store::path::Path;
 use object_store::prefix::PrefixStore;
 use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
 use serde_json::Value;
-use similaripy_core::CsrView;
+use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{Build, Model};
 use similaripy_core::serving::{Modified, ViewKind};
 use similaripy_server::log::Level;
@@ -43,7 +43,7 @@ fn model() -> Model {
         }
         indptr.push(indices.len() as i64);
     }
-    let s = CsrView::new(&indptr, &indices, &data, N).unwrap();
+    let s = Sparse::csr((N, N), &indptr, &indices, &data);
     let ext: Vec<i64> = (0..N as i64).map(|i| 1000 + 7 * i).collect();
     Model::new(
         s,
