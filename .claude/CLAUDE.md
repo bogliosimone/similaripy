@@ -23,7 +23,7 @@ SimilariPy is a high-performance KNN similarity library for Python, optimized fo
   - [preprocessing.py](similaripy/preprocessing.py) - Interaction logs → URM + id maps (`interactions_to_urm`), histories for `recommend_batch` from a log or a URM (`interactions_to_histories`, `urm_to_histories`), event-level `time_decay` / `rank_decay` (one weight per event, offline and online); one import path
   - [serving.py](similaripy/serving.py) - `SparseKNN` (one import path: `similaripy.serving`): thin wrapper (the Rust core builds the model), named views (`set_view` / `update_view` / `delete_view` / `get_view` / `list_views`, `views=` by name), `recommend` / `recommend_batch` / `score` / `score_batch`, `save_model` / `load_model`, pickle (model + views); public names per design rule 19 (`ids`, `candidate_ids`, `layout`), the Rust core uses the same names (`Layout`, `candidate_ids`, `Model::ids()`); the saved files and the binding's private methods keep `item_ids`
 
-- **Rust core** ([crates/similaripy-core](crates/similaripy-core)): pure Rust, no Python. Public API = [lib.rs](crates/similaripy-core/src/lib.rs) only: modules `preprocessing`, `similarity`, `normalization`, `serving` (the Python names) + root `BlockSize`, `CsrView`, `Error`, `Reason`, each an explicit re-export list over the internal files below; `#[doc(hidden)]` = the bindings', the server's or the tests' own (no promise)
+- **Rust core** ([crates/similaripy-core](crates/similaripy-core)): pure Rust, no Python. Public API = [lib.rs](crates/similaripy-core/src/lib.rs) only: modules `preprocessing`, `similarity`, `normalization`, `serving` (the Python names) + root `BlockSize`, `CsrView`, `Error`, `Reason`, each an explicit re-export list over the internal files below; `#[doc(hidden)]` = the bindings', the server's or the tests' own (no promise). Published on crates.io (0.x, [README](crates/similaripy-core/README.md) = the crate docs, [CHANGELOG](crates/similaripy-core/CHANGELOG.md)); every public item documented (`missing_docs`); [public-api.txt](crates/similaripy-core/public-api.txt) = the surface, hidden items included: a change to it = `make rust-api-update` + the file in the diff (CI's `make rust-api`)
   - [kernel.rs](crates/similaripy-core/src/kernel.rs) - S-Plus kernel (single-block and blocked paths, rayon)
   - [similarity.rs](crates/similaripy-core/src/similarity.rs) - The S-Plus driver (in [similarity/](crates/similaripy-core/src/similarity)): `Options`, data rules, popularity (raw values) / input step (l1, exponent; p3alpha, rp3beta) / norms / prescale, selectors, popularity layout, auto block ([block.rs](crates/similaripy-core/src/block.rs)), `compute`; canonical `Csr<f32>` in, top-K out
   - [normalize.rs](crates/similaripy-core/src/normalize.rs) - Normalizations over canonical float32 CSR data, in place, `Axis` rows / cols (column stats: one serial pass in row order; sums, IDF, logs in float64); `Decay` (the one decay formula, for a future server too) + `user_ages`
@@ -85,6 +85,10 @@ make test-dev
 
 # Everything CI's lint, docs, Rust and test jobs run: ruff, ty, cargo fmt/clippy/test, pytest, strict docs build
 make check
+
+# The core crate job (not in `make check`: pinned nightly + tool, `make rust-api-setup` once):
+# MSRV build, public API vs crates/similaripy-core/public-api.txt (`make rust-api-update` after an API change)
+make rust-msrv rust-api
 ```
 
 ### Benchmarking

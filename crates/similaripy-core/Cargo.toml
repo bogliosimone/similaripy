@@ -4,8 +4,14 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-# Internal: shaped for the Python prep, no Rust semver promise
-publish = false
+description = "Sparse KNN similarities (cosine, S-Plus, RP3beta, ...) and an exact top-K recommender serving engine: the core of the similaripy Python package"
+repository = "https://github.com/bogliosimone/similaripy"
+documentation = "https://docs.rs/similaripy-core"
+readme = "README.md"
+keywords = ["knn", "similarity", "sparse", "recommender", "nearest-neighbor"]
+categories = ["algorithms", "science"]
+# The packaged crate: tests stay in the repo (one reads the repo's tests/data)
+include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [lints]
 workspace = true

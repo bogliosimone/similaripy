@@ -1,6 +1,5 @@
-//! SimilariPy core: top-K sparse similarity kernels in pure Rust.
-
-#![warn(missing_debug_implementations)]
+#![doc = include_str!("../README.md")]
+#![warn(missing_docs, missing_debug_implementations)]
 
 mod block;
 mod csr;
@@ -29,18 +28,38 @@ pub use csr::CsrView;
 /// Matrices in: a caller's CSR / CSC / COO arrays copied once into a
 /// canonical float32 CSR; interaction logs grouped into one; event decay
 /// weights.
+///
+/// ```
+/// use similaripy_core::preprocessing::{Sparse, canonical};
+/// // A 2 x 3 COO with the pair (0, 1) twice: summed, rows sorted by column.
+/// let (rows, cols, data) = ([0i32, 0, 1, 0], [2i32, 1, 0, 1], [1.0f64, 2.0, 3.0, 4.0]);
+/// let m = canonical(Sparse::Coo { rows: &rows, cols: &cols, data: &data }, (2, 3), false)?;
+/// assert_eq!(m.indptr, [0, 2, 3]);
+/// assert_eq!(m.indices, [1, 2, 0]);
+/// assert_eq!(m.data, [6.0, 1.0, 3.0]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub mod preprocessing {
     pub use crate::normalize::{Decay, Shape, UserAge, user_ages};
     pub use crate::prep::{Csr, Duplicates, Sparse, canonical, group_interactions};
 }
 
 /// Normalizations of a CSR's values, in place (rows or columns).
+///
+/// ```
+/// use similaripy_core::normalization::{Axis, Norm, normalize};
+/// // The rows of a 2 x 2 CSR scaled to sum 1.
+/// let (indptr, indices, mut data) = ([0i64, 2, 3], [0i32, 1, 1], [1.0f32, 3.0, 5.0]);
+/// normalize(Norm::L1, Axis::Rows, &mut data, &indices, &indptr, 2)?;
+/// assert_eq!(data, [0.25, 0.75, 1.0]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub mod normalization {
     pub use crate::normalize::{Axis, IdfMode, Norm, TfMode, bm25plus, normalize, tfidf};
 }
 
 /// Serving: top-K items for a history from an item-item model, named views,
-/// batches, saved models.
+/// batches, saved models. Example: [the crate's front page](crate).
 pub mod serving {
     /// Views restored in a given state (pickles, the server's views store).
     #[doc(hidden)]
@@ -63,9 +82,12 @@ pub mod serving {
 #[doc(hidden)]
 pub const DEFAULT_BLOCK_SIZE: usize = 262_144;
 
+/// Every error of the crate: a kind + a message for people.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {
+    /// Arguments or arrays that break a documented rule (shapes, ranges,
+    /// finite values, the score rules).
     InvalidInput(String),
     /// A file system error (saved models): kind + message with the path.
     Io(std::io::ErrorKind, String),

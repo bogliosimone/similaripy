@@ -144,6 +144,32 @@ jobs:
     - name: cargo fmt --check, clippy, test
       run: make rust
 
+  core-crate:
+    # The crates.io crate: it packs and builds alone, builds on its MSRV, and
+    # its public API is the committed list (a change shows in the PR diff,
+    # never by accident)
+    name: Rust core crate (publish dry-run, MSRV, public API)
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Install the pinned toolchain
+      uses: ./.github/actions/rust-toolchain
+
+    - name: cargo publish --dry-run
+      run: cargo publish --dry-run -p similaripy-core
+
+    - name: Install the API nightly, cargo-public-api and the MSRV toolchain (pins in the Makefile)
+      # No cargo-public-api release binaries: ~2-3 min of building
+      run: make rust-api-setup
+
+    - name: The core builds on its MSRV
+      run: make rust-msrv
+
+    - name: The public API matches crates/similaripy-core/public-api.txt
+      run: make rust-api
+
   views-s3:
     # The server's views store on S3 (B3b, B5, LB17): a reader, then a writer
     # and two readers, against a local S3-compatible server. The keys are

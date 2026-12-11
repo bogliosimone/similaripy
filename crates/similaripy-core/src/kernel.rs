@@ -50,13 +50,21 @@ impl<'a> Norms<'a> {
 /// Scoring weights, same meaning as the `s_plus` arguments.
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
+    /// Strength (>= 0) of the Tversky term in the denominator.
     pub tversky_weight: f32,
+    /// Strength (>= 0) of the cosine term in the denominator.
     pub cosine_weight: f32,
+    /// Strength (>= 0) of the popularity term in the denominator.
     pub popularity_weight: f32,
+    /// Tversky weight of the row side (a row of m1).
     pub tversky_alpha: f32,
+    /// Tversky weight of the neighbor side (a column of m2).
     pub tversky_beta: f32,
+    /// `shrink_type='stabilized'`: added to the denominator.
     pub stabilized_shrink: f32,
+    /// `shrink_type='bayesian'`: the score times `xy / (xy + shrink)`, xy = the dot product.
     pub bayesian_shrink: f32,
+    /// Minimum score kept (>= 0).
     pub threshold: f32,
 }
 

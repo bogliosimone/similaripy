@@ -20,6 +20,28 @@ rust:
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo test --workspace
 
+# The core crate's public API (crates.io), hidden items included: `rust-api-update`
+# rewrites crates/similaripy-core/public-api.txt, `rust-api` fails if it changed
+# (CI). The nightly and the tool are pinned together (the tool reads that nightly's
+# rustdoc JSON); `rust-api-setup` installs both (once), and the MSRV toolchain.
+API_TOOLCHAIN = nightly-2026-10-12
+PUBLIC_API_VERSION = 0.53.0
+MSRV = $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+API_FILE = crates/similaripy-core/public-api.txt
+.PHONY: rust-api rust-api-update rust-api-setup rust-msrv
+rust-api-setup:
+	rustup toolchain install $(API_TOOLCHAIN) $(MSRV) --profile minimal
+	cargo install --locked cargo-public-api --version $(PUBLIC_API_VERSION)
+rust-api-update:
+	RUSTDOCFLAGS="-Z unstable-options --document-hidden-items" cargo +$(API_TOOLCHAIN) public-api \
+		-p similaripy-core --simplified --color never > $(API_FILE).tmp
+	mv $(API_FILE).tmp $(API_FILE)
+rust-api: rust-api-update
+	git diff --exit-code $(API_FILE)
+# The workspace's rust-version: the core still builds on it
+rust-msrv:
+	cargo +$(MSRV) check -p similaripy-core --all-targets
+
 docs-build:
 	rm -rf .cache  # as make docs: zensical caches API pages by their .md, not the docstrings
 	uv run --only-group docs zensical build --strict

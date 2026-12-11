@@ -209,8 +209,11 @@ fn par_leaves_from<I: Send, V: Send, F>(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Duplicates {
+    /// The values summed, in input order.
     Sum,
+    /// The earliest event's value (by timestamp, then input order).
     First,
+    /// The latest event's value (by timestamp, then input order).
     Last,
 }
 
@@ -326,19 +329,31 @@ pub fn group_interactions(
 /// or COO `rows` + `cols`, of one index type `I` (i32 | i64: scipy never mixes
 /// them), values `V` (f32 | f64).
 pub enum Sparse<'a, I, V> {
+    /// Compressed rows: row `r`'s entries are `indptr[r]..indptr[r + 1]`.
     Csr {
+        /// Row offsets, length n_rows + 1.
         indptr: &'a [I],
+        /// The column of each entry.
         indices: &'a [I],
+        /// The value of each entry.
         data: &'a [V],
     },
+    /// Compressed columns: column `c`'s entries are `indptr[c]..indptr[c + 1]`.
     Csc {
+        /// Column offsets, length n_cols + 1.
         indptr: &'a [I],
+        /// The row of each entry.
         indices: &'a [I],
+        /// The value of each entry.
         data: &'a [V],
     },
+    /// Coordinates: one (row, col, value) per entry, any order, duplicates allowed.
     Coo {
+        /// The row of each entry.
         rows: &'a [I],
+        /// The column of each entry.
         cols: &'a [I],
+        /// The value of each entry.
         data: &'a [V],
     },
 }
@@ -346,8 +361,11 @@ pub enum Sparse<'a, I, V> {
 /// An owned canonical CSR: rows sorted by column, duplicates summed, no
 /// stored zeros. `indices`/`data` may have spare capacity past `indptr[-1]`.
 pub struct Csr<T> {
+    /// Row offsets, length n_rows + 1, from 0 to nnz.
     pub indptr: Vec<i64>,
+    /// The column of each entry, sorted within each row.
     pub indices: Vec<i32>,
+    /// The value of each entry.
     pub data: Vec<T>,
 }
 

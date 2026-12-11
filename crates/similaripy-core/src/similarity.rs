@@ -1,6 +1,6 @@
-//! Top-K similarities from canonical inputs: the S-Plus pipeline the Python
-//! wrappers call (D130). The driver only fixes the step order; each step is a
-//! file in `similarity/`:
+//! Top-K similarities from canonical inputs: the S-Plus pipeline every
+//! Python similarity calls (example: [the crate's front page](crate)). The driver only
+//! fixes the step order; each step is a file in `similarity/`:
 //!
 //! canonical inputs (`preprocessing::canonical`, the caller) -> checks (options, finite)
 //! -> binary -> popularity (raw values) -> input step (l1, exponent) -> score
@@ -8,8 +8,8 @@
 //! -> product form + prescale -> list selectors dropped from m2 -> popularity
 //! layout -> block size -> the kernel -> CSR indptr from the counts.
 //!
-//! Sums (norms, popularity) accumulate in f64 in data order, cast once to f32
-//! (RC-3). Results: same version + machine = same bits, whatever the threads.
+//! Sums (norms, popularity) accumulate in f64 in data order, cast once to f32.
+//! Results: same version + machine = same bits, whatever the threads.
 
 mod checks;
 mod layout;
@@ -33,8 +33,12 @@ pub use crate::kernel::Params;
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum Popularity<'a> {
+    /// 1 for every row / column.
     None,
+    /// The sum of |x| over the row (m1) or the column (m2), from the values
+    /// passed in (after `binary`, before the input step).
     Sum,
+    /// One weight per row (m1) or column (m2).
     Weights(&'a [f32]),
 }
 
@@ -45,7 +49,9 @@ pub enum Popularity<'a> {
 /// 'sum' is taken before this step, from the raw values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Input {
+    /// Scale each row to sum 1 in |x| (`input_*_norm='l1'`).
     pub l1: bool,
+    /// Every value becomes `sign(x) |x|^exponent` (> 0; 1 = unchanged).
     pub exponent: f32,
 }
 
@@ -64,7 +70,9 @@ impl Default for Input {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Selector<'a> {
+    /// The same column ids for every row.
     Ids(&'a [i64]),
+    /// The stored columns of each row (n_rows x n_cols).
     Matrix(Csr<f32>),
 }
 
@@ -75,7 +83,9 @@ pub enum Selector<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColumnOrder {
+    /// Columns by descending count (the default).
     Popularity,
+    /// Columns in id order.
     Original,
 }
 
@@ -83,9 +93,11 @@ pub enum ColumnOrder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Phase {
+    /// Checks and the steps before the kernel.
     Prep,
     /// Scoring `rows` target rows (`on_row` runs once per row).
     Compute {
+        /// The number of target rows.
         rows: usize,
     },
 }
@@ -93,28 +105,40 @@ pub enum Phase {
 /// The `s_plus` arguments. Defaults: dot product, k = 100, every row.
 #[derive(Debug)]
 pub struct Options<'a> {
+    /// Neighbors per row: the top-k scores kept in each output row.
     pub k: usize,
     /// Scoring weights (tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta shrinks threshold).
     pub params: Params,
-    /// Cosine exponents (x per m1 row, y per m2 column).
+    /// Exponent (>= 0) of the row's sum of squares in the cosine term (an m1 row).
     pub cosine_row_exponent: f32,
+    /// Exponent (>= 0) of the neighbor's sum of squares in the cosine term (an m2 column).
     pub cosine_neighbor_exponent: f32,
-    /// Popularity exponents.
+    /// Exponent (>= 0) of the row's popularity.
     pub popularity_row_exponent: f32,
+    /// Exponent (>= 0) of the neighbor's popularity (rp3beta's `beta`).
     pub popularity_neighbor_exponent: f32,
     /// Added to both cosine sums of squares before the power.
     pub additive_shrink: f32,
+    /// Where the rows' popularity comes from.
     pub popularity_row: Popularity<'a>,
+    /// Where the neighbors' popularity comes from.
     pub popularity_neighbor: Popularity<'a>,
     /// Every stored value becomes 1 (after the finite check, before the input step).
     pub binary: bool,
+    /// The input step on m1 (p3alpha's first step).
     pub input_row: Input,
+    /// The input step on m2's rows (the random walk's step back).
     pub input_neighbor: Input,
     /// m1 rows to compute (any order, duplicates ignored); None = all.
     pub rows: Option<&'a [i64]>,
+    /// Columns never kept (e.g. the items a user has seen).
     pub exclude_neighbors: Option<Selector<'a>>,
+    /// The only columns kept.
     pub include_neighbors: Option<Selector<'a>>,
+    /// The kernel's accumulator block.
     pub block_size: BlockSize,
+    /// The kernel's column order (results equal up to ties: which tied score
+    /// is kept at the k-th place, and their order).
     pub column_order: ColumnOrder,
 }
 
@@ -147,7 +171,9 @@ impl Default for Options<'_> {
 /// the kernel's wall time.
 #[derive(Debug)]
 pub struct Similarity {
+    /// The top-K scores.
     pub csr: Csr<f32>,
+    /// The kernel's wall time, in seconds.
     pub kernel_seconds: f64,
 }
 

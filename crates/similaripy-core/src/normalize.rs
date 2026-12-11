@@ -20,38 +20,56 @@ use crate::prep::{LEAF_NNZ, par_leaves_one};
 /// weightings): each row (Python's `axis=1`) or each column (`axis=0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Axis {
+    /// Each row (`axis=1`).
     Rows,
+    /// Each column (`axis=0`).
     Cols,
 }
 
+/// The norm `normalize` divides by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Norm {
+    /// The sum of |x|.
     L1,
+    /// The square root of the sum of x^2.
     L2,
+    /// The largest |x|.
     Max,
 }
 
+/// The term frequency of a value `x` in a document (`tf_mode`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TfMode {
+    /// 1 for a stored value.
     Binary,
+    /// `x`.
     Raw,
+    /// `sqrt(x)`.
     Sqrt,
+    /// `x / document length` (the sum of its values).
     Freq,
+    /// `log(1 + x)` in `logbase`.
     Log,
 }
 
+/// The inverse document frequency of a term in `N` documents, `df` of
+/// which hold it (`idf_mode`); logs in `logbase`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum IdfMode {
+    /// 1 (no IDF).
     Unary,
+    /// `log(N / df)`.
     Base,
+    /// `log(N / (1 + df))`.
     Smooth,
+    /// `log((N - df) / df)`; 0 for a term in every document.
     Prob,
-    /// `ln(1 + (N - df + 0.5) / (df + 0.5))`, always > 0 (Lucene, bm25s).
+    /// `log(1 + (N - df + 0.5) / (df + 0.5))`, always > 0 (Lucene, bm25s).
     Bm25,
-    /// Robertson's `ln((N - df + 0.5) / (df + 0.5))`: negative for df > N/2.
+    /// Robertson's `log((N - df + 0.5) / (df + 0.5))`: negative for df > N/2.
     Bm25Robertson,
 }
 
@@ -114,6 +132,7 @@ pub(crate) fn normalize_checked(
 
 /// TF-IDF in place; the documents are the rows (`Axis::Rows`) or the columns,
 /// the terms the other side.
+/// Weight `tf * idf`; logs in base `logbase`.
 #[allow(clippy::too_many_arguments)]
 pub fn tfidf(
     axis: Axis,
@@ -276,6 +295,7 @@ pub struct Decay {
     c: f64,
 }
 
+/// The decay curve's shape.
 #[derive(Clone, Copy, PartialEq, Debug)]
 #[non_exhaustive]
 pub enum Shape {
@@ -290,6 +310,10 @@ pub enum Shape {
 }
 
 impl Decay {
+    /// A curve of `shape` over `scale`: the half-life (`Exponential`,
+    /// `Power`), the age where the weight reaches 0 (`Linear`) or the window
+    /// (`Step`). Errors: `scale` NaN or <= 0, a `Power` exponent not finite
+    /// or <= 0.
     pub fn new(shape: Shape, scale: f64) -> Result<Self, Error> {
         let bad = |m: String| Err(Error::InvalidInput(m));
         if scale.is_nan() || scale <= 0.0 {

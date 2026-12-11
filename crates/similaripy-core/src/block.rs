@@ -9,11 +9,12 @@ use crate::{DEFAULT_BLOCK_SIZE, Error};
 
 /// Column block size, as the similarity functions' `block_size`: shared by the
 /// similarity driver and serving (a runtime setting of whoever serves the
-/// model, never saved, W1; resolved once per worker, W3).
+/// model, never saved; resolved once per worker). Never changes the results
+/// (an unsorted top-K may come in another order), only the speed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockSize {
     /// Picked from the machine's L2 cache for the threads that serve the model at once
-    /// (D65: one block wins alone, loses 9-38% under concurrent requests).
+    /// (one block wins alone, loses 9-38% under concurrent requests).
     Auto,
     /// One block (no blocking): for a lone request on an idle machine.
     Off,
