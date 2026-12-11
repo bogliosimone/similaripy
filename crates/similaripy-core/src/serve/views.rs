@@ -38,6 +38,7 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// `"include"` or `"exclude"`.
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Include => "include",
@@ -69,6 +70,7 @@ const MICROS_PER_DAY: u64 = 86_400_000_000;
 const MAX_MICROS: u64 = 253_402_300_800_000_000 - 1;
 
 impl Modified {
+    /// A time in microseconds since the Unix epoch; past the year 9999 is an error.
     pub fn from_micros(micros: u64) -> Result<Self, Error> {
         if micros > MAX_MICROS {
             return invalid(format!("modified: {micros} us is past the year 9999"));
@@ -76,6 +78,7 @@ impl Modified {
         Ok(Self(micros))
     }
 
+    /// Microseconds since the Unix epoch.
     pub fn micros(self) -> u64 {
         self.0
     }
@@ -236,6 +239,7 @@ impl Mask {
         l
     }
 
+    /// Include or exclude.
     pub fn kind(&self) -> Kind {
         self.kind
     }
@@ -298,9 +302,13 @@ impl View {
 /// What `list` shows of a view: numbers, not the ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// The view's name.
     pub name: String,
+    /// Include or exclude.
     pub kind: Kind,
+    /// 1 at creation, +1 per change.
     pub version: u64,
+    /// When it last changed.
     pub modified: Modified,
     /// Distinct ids of the view's list the model has.
     pub known: usize,
@@ -313,8 +321,11 @@ pub struct Record {
 /// ids of that call, as passed (duplicates counted).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
+    /// The view after the call.
     pub record: Record,
+    /// Ids passed.
     pub given: usize,
+    /// Ids passed that the model doesn't have.
     pub unknown: usize,
 }
 
@@ -351,6 +362,7 @@ impl Views {
         Ok(())
     }
 
+    /// The view named `name`.
     pub fn get(&self, name: &str) -> Option<&View> {
         self.views.get(name).map(|v| &**v)
     }
@@ -360,10 +372,12 @@ impl Views {
         self.views.iter().map(|(n, v)| (n.as_str(), &**v))
     }
 
+    /// The number of views.
     pub fn len(&self) -> usize {
         self.views.len()
     }
 
+    /// No views.
     pub fn is_empty(&self) -> bool {
         self.views.is_empty()
     }

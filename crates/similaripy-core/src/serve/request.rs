@@ -36,9 +36,11 @@ pub const MAX_VIEWS: usize = 8;
 /// no rules: set what differs, `..Default::default()` for the rest.
 #[derive(Debug)]
 pub struct Request<'a> {
+    /// The history: the items the user interacted with.
     pub ids: &'a [i64],
     /// One finite weight per id; None = all 1.0.
     pub weights: Option<&'a [f32]>,
+    /// Items returned at most.
     pub k: usize,
     /// Never recommend a history item.
     pub exclude_history: bool,
@@ -51,9 +53,9 @@ pub struct Request<'a> {
     pub sorted: bool,
     /// More views of the served model (`Model::view` of the same base, at
     /// most `MAX_VIEWS`): an item must be allowed by every one, ANDed with the
-    /// served model's mask and `include_ids` (V16). Up to two masks in all cost
+    /// served model's mask and `include_ids`. Up to two masks in all cost
     /// what one view costs; three or more pay a test per mask for each
-    /// candidate (+15..+50% per request vs the same AND as one view, Y500M):
+    /// candidate (+15..+50% per request vs the same AND as one view):
     /// for a combination served often, build it once (`view` of a view).
     pub views: &'a [&'a Model],
 }
@@ -77,10 +79,13 @@ impl Default for Request<'_> {
 /// `views` as `Request::views` (an item one of them excludes scores 0.0).
 #[derive(Debug, Default)]
 pub struct ScoreRequest<'a> {
+    /// The history.
     pub ids: &'a [i64],
     /// One finite weight per id; None = all 1.0.
     pub weights: Option<&'a [f32]>,
+    /// The items to score, in the output's order.
     pub items: &'a [i64],
+    /// More views of the served model (`Request::views`).
     pub views: &'a [&'a Model],
 }
 
@@ -127,7 +132,7 @@ pub struct Stats {
 /// buffers (how this thread computes). Owned by one thread, never shared;
 /// once warm a request allocates nothing but what the caller's outputs grow.
 /// Any model can be served (buffers grow to the largest one); the block is
-/// resolved once, for the model given to `new` (a new model = new workers, W3).
+/// resolved once, for the model given to `new` (a new model = new workers).
 pub struct Worker {
     /// Taken out for a request, put back only on a normal return: a panic
     /// mid-request drops the dirty scratch instead of reusing it (G4).
@@ -176,6 +181,7 @@ impl Worker {
         self.block
     }
 
+    /// This worker's counters so far.
     pub fn stats(&self) -> Stats {
         self.stats
     }

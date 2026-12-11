@@ -81,6 +81,9 @@ impl std::fmt::Debug for CsrView<'_> {
 }
 
 impl<'a> CsrView<'a> {
+    /// Checks the arrays once (`indptr` non-decreasing from 0 to nnz,
+    /// `indices` in `[0, n_cols)`, equal lengths); `name` goes into the
+    /// error message.
     pub fn new(
         name: &'static str,
         indptr: &'a [i64],
@@ -102,10 +105,12 @@ impl<'a> CsrView<'a> {
         })
     }
 
+    /// The number of rows.
     pub fn n_rows(&self) -> usize {
         self.indptr.len() - 1
     }
 
+    /// The number of columns.
     pub fn n_cols(&self) -> usize {
         self.n_cols
     }

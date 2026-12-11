@@ -27,7 +27,9 @@ const KIND: &str = "SparseKNN";
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Entry {
+    /// The neighbor's internal id.
     pub col: i32,
+    /// The similarity.
     pub val: f32,
 }
 
@@ -107,7 +109,7 @@ impl std::ops::Deref for Model {
     }
 }
 
-/// The internal item order of a build (D115): speed only, plus which of two
+/// The internal item order of a build: speed only, plus which of two
 /// exactly tied items comes first (the lower internal id) and float noise in
 /// the last bits (the history sums in internal order). A pure function of S
 /// and the kept columns.
@@ -117,10 +119,10 @@ pub enum Layout {
     /// The library's pick for typical recommender catalogs: `Clustered`
     /// today; may change between versions, never with the machine.
     Auto,
-    /// The `CLUSTER_HEAD` most popular items in popularity order, then the
+    /// The most popular items (16,384 today) in popularity order, then the
     /// rest by (popularity rank of the item's most popular neighbour, own
     /// rank): items that share a popular neighbour sit side by side, so a
-    /// request touches fewer accumulator cache lines (`explore/gate5.md`).
+    /// request touches fewer accumulator cache lines.
     Clustered,
     /// Descending column count of the canonical S (how many items have the
     /// item as a neighbour), ties to the lower column.
@@ -233,10 +235,15 @@ fn serving_order(
 /// back.
 #[derive(Debug)]
 pub struct Parts<'a> {
+    /// S's row offsets, in internal ids.
     pub indptr: &'a [i64],
+    /// S's entries.
     pub pairs: &'a [Entry],
+    /// The layout: internal id -> S's original column.
     pub new_to_old: &'a [i32],
+    /// S's original item count.
     pub n_cols: usize,
+    /// The external ids, by original column; None = the column indices.
     pub ext: Option<&'a [i64]>,
 }
 

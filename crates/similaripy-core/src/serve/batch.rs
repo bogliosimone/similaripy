@@ -19,7 +19,9 @@ use crate::{Error, Reason};
 /// One list per user, flat: user u's ids are `ids[offsets[u]..offsets[u + 1]]`.
 #[derive(Clone, Copy, Debug)]
 pub struct Lists<'a> {
+    /// n_users + 1 offsets into `ids`, from 0 to `ids.len()`.
     pub offsets: &'a [i64],
+    /// Every user's ids, one after another.
     pub ids: &'a [i64],
 }
 
@@ -73,15 +75,21 @@ fn users(histories: Lists, weights: Option<&[f32]>) -> Result<usize, Error> {
 /// for every user. `Default`: no users, `Request::default()`'s options.
 #[derive(Debug)]
 pub struct BatchRequest<'a> {
+    /// The users' histories.
     pub histories: Lists<'a>,
+    /// One finite weight per `histories.ids` entry; None = all 1.0.
     pub weights: Option<&'a [f32]>,
+    /// Items per user at most.
     pub k: usize,
+    /// Never recommend a user's history items.
     pub exclude_history: bool,
     /// Only these items, for every user (None = all).
     pub include_ids: Option<&'a [i64]>,
     /// Never these items, for every user.
     pub exclude_ids: Option<&'a [i64]>,
+    /// Best first; false = any order.
     pub sorted: bool,
+    /// More views, for every user (`Request::views`).
     pub views: &'a [&'a Model],
 }
 
@@ -106,9 +114,13 @@ impl Default for BatchRequest<'_> {
 /// `Default`: no users.
 #[derive(Debug, Default)]
 pub struct ScoreBatchRequest<'a> {
+    /// The users' histories.
     pub histories: Lists<'a>,
+    /// One finite weight per `histories.ids` entry; None = all 1.0.
     pub weights: Option<&'a [f32]>,
+    /// The items to score, one list per user.
     pub items: Lists<'a>,
+    /// More views, for every user (`Request::views`).
     pub views: &'a [&'a Model],
 }
 
