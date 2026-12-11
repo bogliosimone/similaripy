@@ -730,13 +730,21 @@ where
 }
 
 /// Rows strictly increasing by column and no stored zero: the canonical
-/// form, checked on the copy (a caller's flag is never trusted).
+/// form, checked on the copy (a caller's flag is never trusted). In
+/// parallel past `LEAF_NNZ` entries only, as `par_leaves`: rayon's split of
+/// a small matrix costs more than the check (and made a normalization
+/// proptest 12x slower under Miri, which runs every thread switch).
 fn is_canonical(indptr: &[i64], indices: &[i32], data: &[f32]) -> bool {
+    let sorted = |w: &[i64]| {
+        let row = &indices[w[0] as usize..w[1] as usize];
+        row.windows(2).all(|p| p[0] < p[1])
+    };
     !data.contains(&0.0)
-        && indptr.par_windows(2).all(|w| {
-            let row = &indices[w[0] as usize..w[1] as usize];
-            row.windows(2).all(|p| p[0] < p[1])
-        })
+        && if indices.len() > LEAF_NNZ {
+            indptr.par_windows(2).all(sorted)
+        } else {
+            indptr.windows(2).all(sorted)
+        }
 }
 
 /// A caller's `n_major + 1` offsets widened to i64 and checked (`check_indptr`).
@@ -1086,6 +1094,36 @@ mod tests {
         assert_eq!(m.indices, [1, 2, 0, 0]);
         assert_eq!(m.data, [1.0, 2.0, 3.0, 4.0]);
         assert!(m.view().is_ok());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)] // 65k entries: the serial and the parallel branch, release-sized
+    fn is_canonical_same_answer_at_the_parallel_cut() {
+        // rows of 4 sorted entries; nnz = LEAF_NNZ (serial) and LEAF_NNZ + 4 (parallel)
+        for nnz in [LEAF_NNZ, LEAF_NNZ + 4] {
+            let indptr: Vec<i64> = (0..=nnz as i64).step_by(4).collect();
+            let indices: Vec<i32> = (0..nnz as i32).map(|i| i % 4).collect();
+            let data = vec![1.0f32; nnz];
+            assert!(is_canonical(&indptr, &indices, &data), "nnz {nnz}");
+            // one unsorted (or repeated) row: first, middle, last
+            for at in [0, nnz / 2, nnz - 4] {
+                let mut bad = indices.clone();
+                bad.swap(at, at + 1);
+                assert!(
+                    !is_canonical(&indptr, &bad, &data),
+                    "nnz {nnz}, swap at {at}"
+                );
+                let mut dup = indices.clone();
+                dup[at + 1] = dup[at];
+                assert!(
+                    !is_canonical(&indptr, &dup, &data),
+                    "nnz {nnz}, repeat at {at}"
+                );
+            }
+            let mut zero = data.clone();
+            zero[nnz - 1] = 0.0;
+            assert!(!is_canonical(&indptr, &indices, &zero), "nnz {nnz}, zero");
+        }
     }
 
     #[test]
