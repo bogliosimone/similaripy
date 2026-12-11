@@ -162,12 +162,30 @@ def test_term_weightings_reject_negatives():
 
     X = _signed()
     for f in (norm.tfidf, norm.bm25, norm.bm25plus):
-        with pytest.raises(ValueError, match=f"{f.__name__} needs non-negative values"):
+        with pytest.raises(ValueError, match=f"^{f.__name__} needs non-negative values"):
             f(X)
+    with pytest.raises(ValueError, match="^bm25plus needs"):
+        norm.bm25plus(X, delta=0.0)  # the core alone would say bm25
+    # Python's exact messages (the core's text, no prefix)
+    nan = sp.csr_array(np.array([[np.nan, 1.0]], dtype=np.float32))
+    for f in (norm.normalize, norm.binarize, norm.tfidf, norm.bm25, norm.bm25plus):
+        with pytest.raises(ValueError, match="^X values must be finite$"):
+            f(nan)
     # a +1/-1 duplicate pair sums to 0 (dropped), not a negative value
-    dup = sp.coo_array((np.array([1, -1, 2], dtype=np.float32), ([0, 0, 1], [0, 0, 1])), shape=(2, 2))
+    dup = sp.coo_array((np.array([1, -1, 1, 2], dtype=np.float32), ([0, 0, 0, 1], [0, 0, 1, 1])), shape=(2, 2))
     for f in (norm.tfidf, norm.bm25, norm.bm25plus):
-        assert f(dup).nnz == 1
+        assert f(dup).nnz == 2
+
+
+@pytest.mark.parametrize("axis", [1, 0])
+def test_zero_weights_not_stored(axis):
+    # IDF 'base' of a term in every document is 0: that weight is dropped, as
+    # any explicit zero (the dense result is the same)
+    X = sp.csr_array(np.array([[1, 1], [0, 1]], dtype=np.float32))
+    X = X if axis == 1 else X.T.tocsr()
+    out = norm.tfidf(X, axis=axis, idf_mode="base")
+    assert out.nnz == 1 and out.data[0] > 0
+    assert (out.data != 0).all() and out.has_canonical_format
 
 
 @pytest.mark.parametrize("name", ["normalize", "binarize", "tfidf", "bm25", "bm25plus"])

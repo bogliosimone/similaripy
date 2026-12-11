@@ -139,7 +139,7 @@ fn build(
     ext: Option<&[i64]>,
 ) -> Result<Model, similaripy_core::Error> {
     let m = csr(s);
-    let view = CsrView::new("S", &m.indptr, &m.indices, &m.data, s.len())?;
+    let view = CsrView::new(&m.indptr, &m.indices, &m.data, s.len())?;
     Model::with_order(view, new_to_old.to_vec(), ext.map(<[i64]>::to_vec))
 }
 
@@ -483,7 +483,7 @@ proptest! {
     fn raw_input_orders_and_parts(c in case(true), o in 0usize..4, head in 0usize..12) {
         let order = [Layout::Auto, Layout::Clustered, Layout::Popularity, Layout::Original][o];
         let raw = messy(&c.s);
-        let view = CsrView::new("S", &raw.indptr, &raw.indices, &raw.data, c.s.len()).unwrap();
+        let view = CsrView::new(&raw.indptr, &raw.indices, &raw.data, c.s.len()).unwrap();
         let keep = c.allowed.as_deref();
         let m = Model::new_with_head(view, c.ext.clone(), keep, order, head).unwrap();
         let s: Vec<Vec<f32>> = c.s.iter().map(|r| {

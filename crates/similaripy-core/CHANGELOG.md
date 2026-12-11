@@ -10,20 +10,25 @@ First release, beside SimilariPy 1.0.0.
 
 - `preprocessing`: `Sparse` (a caller's CSR / CSC / COO, f32 or f64 values,
   i32 or i64 indices, never trusted), `canonical` (one checked copy into a
-  canonical float32 `Csr`, the result type; `Csr::as_sparse` feeds it back),
-  `group_interactions`
-  (interaction logs into a CSR, duplicates summed or the first / last kept;
-  values and timestamps must be finite),
-  `Decay` and `user_ages` (event decay weights, offline and online).
-- `similarity`: `similarity(m1, m2, options, on_row, on_phase)` on two `Sparse` inputs (copied
+  canonical float32 `Csr`, the result type; `Csr::as_sparse` feeds it back,
+  `Csr::view` makes a serving model's S), `group_interactions` on an `Interactions`
+  log (into a CSR, duplicates summed or the first / last kept; values and
+  timestamps must be finite), `Decay` (`exponential`, `power`, `linear`,
+  `step`) and `user_ages` (event decay weights, offline and online).
+- `similarity`: `similarity(m1, m2, options)` on two `Sparse` inputs (copied
   canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
-  similarity, from dot product to RP3beta), top-K per row, row selection,
-  include / exclude neighbors; the Python similarities as `Options` presets
-  (`Options::cosine()`, `Options::rp3beta(alpha, beta)`, ...).
-- `normalization`: `normalize` (l1, l2, max), `tfidf`, `bm25plus`, on rows or
-  columns, in place; `binarize`. Every one checks its values are finite;
-  `tfidf` and `bm25plus` also need non-negative values and check `logbase`,
-  `k1`, `b`, `delta`.
+  similarity, from dot product to RP3beta; one `Shrink`, ignored where it can
+  do nothing), top-K per row, row selection, include / exclude neighbors; the
+  Python similarities as `Options` presets (`Options::cosine()`,
+  `Options::rp3beta(alpha, beta)`, ...); `similarity_with_progress` reports
+  phases and rows to a `Progress`.
+- `normalization`: `normalize` (l1, l2, max), `tfidf` (`Tfidf`), `bm25plus`
+  (`Bm25`), on rows or columns, and `binarize`: each copies a `Sparse` input
+  canonical and returns a `Csr` (a weight of 0 is not stored). Every one
+  checks its values are finite; `tfidf` and `bm25plus` also need
+  non-negative values and check `logbase`, `k1`, `b`, `delta`.
+- `CsrView::new(indptr, indices, data, n_cols)`: a checked view (a serving
+  model's S).
 - `serving`: `Model` (build, trim to candidate columns, `Layout`, save,
   `load` / `unsafe load_mapped`, views, counts `n_ids` / `n_recommendable`),
   `Worker` (outputs replaced per call, `Stats::since`) and the free

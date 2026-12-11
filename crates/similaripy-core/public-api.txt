@@ -84,10 +84,57 @@ impl core::marker::Unpin for similaripy_core::normalization::TfMode
 impl core::marker::UnsafeUnpin for similaripy_core::normalization::TfMode
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::normalization::TfMode
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::normalization::TfMode
-pub fn similaripy_core::normalization::binarize(&mut [f32]) -> core::result::Result<(), similaripy_core::Error>
-pub fn similaripy_core::normalization::bm25plus(similaripy_core::normalization::Axis, &mut [f32], &[i32], &[i64], usize, f64, f64, f64, similaripy_core::normalization::TfMode, similaripy_core::normalization::IdfMode, f64) -> core::result::Result<(), similaripy_core::Error>
-pub fn similaripy_core::normalization::normalize(similaripy_core::normalization::Norm, similaripy_core::normalization::Axis, &mut [f32], &[i32], &[i64], usize) -> core::result::Result<(), similaripy_core::Error>
-pub fn similaripy_core::normalization::tfidf(similaripy_core::normalization::Axis, &mut [f32], &[i32], &[i64], usize, similaripy_core::normalization::TfMode, similaripy_core::normalization::IdfMode, f64) -> core::result::Result<(), similaripy_core::Error>
+pub struct similaripy_core::normalization::Bm25
+pub similaripy_core::normalization::Bm25::b: f64
+pub similaripy_core::normalization::Bm25::delta: f64
+pub similaripy_core::normalization::Bm25::idf: similaripy_core::normalization::IdfMode
+pub similaripy_core::normalization::Bm25::k1: f64
+pub similaripy_core::normalization::Bm25::logbase: f64
+pub similaripy_core::normalization::Bm25::tf: similaripy_core::normalization::TfMode
+impl core::clone::Clone for similaripy_core::normalization::Bm25
+pub fn similaripy_core::normalization::Bm25::clone(&self) -> Self
+impl core::clone::TrivialClone for similaripy_core::normalization::Bm25
+impl core::cmp::PartialEq for similaripy_core::normalization::Bm25
+pub fn similaripy_core::normalization::Bm25::eq(&self, &Self) -> bool
+impl core::default::Default for similaripy_core::normalization::Bm25
+pub fn similaripy_core::normalization::Bm25::default() -> Self
+impl core::fmt::Debug for similaripy_core::normalization::Bm25
+pub fn similaripy_core::normalization::Bm25::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for similaripy_core::normalization::Bm25
+impl core::marker::StructuralPartialEq for similaripy_core::normalization::Bm25
+impl core::marker::Freeze for similaripy_core::normalization::Bm25
+impl core::marker::Send for similaripy_core::normalization::Bm25
+impl core::marker::Sync for similaripy_core::normalization::Bm25
+impl core::marker::Unpin for similaripy_core::normalization::Bm25
+impl core::marker::UnsafeUnpin for similaripy_core::normalization::Bm25
+impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::normalization::Bm25
+impl core::panic::unwind_safe::UnwindSafe for similaripy_core::normalization::Bm25
+pub struct similaripy_core::normalization::Tfidf
+pub similaripy_core::normalization::Tfidf::idf: similaripy_core::normalization::IdfMode
+pub similaripy_core::normalization::Tfidf::logbase: f64
+pub similaripy_core::normalization::Tfidf::tf: similaripy_core::normalization::TfMode
+impl core::clone::Clone for similaripy_core::normalization::Tfidf
+pub fn similaripy_core::normalization::Tfidf::clone(&self) -> Self
+impl core::clone::TrivialClone for similaripy_core::normalization::Tfidf
+impl core::cmp::PartialEq for similaripy_core::normalization::Tfidf
+pub fn similaripy_core::normalization::Tfidf::eq(&self, &Self) -> bool
+impl core::default::Default for similaripy_core::normalization::Tfidf
+pub fn similaripy_core::normalization::Tfidf::default() -> Self
+impl core::fmt::Debug for similaripy_core::normalization::Tfidf
+pub fn similaripy_core::normalization::Tfidf::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for similaripy_core::normalization::Tfidf
+impl core::marker::StructuralPartialEq for similaripy_core::normalization::Tfidf
+impl core::marker::Freeze for similaripy_core::normalization::Tfidf
+impl core::marker::Send for similaripy_core::normalization::Tfidf
+impl core::marker::Sync for similaripy_core::normalization::Tfidf
+impl core::marker::Unpin for similaripy_core::normalization::Tfidf
+impl core::marker::UnsafeUnpin for similaripy_core::normalization::Tfidf
+impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::normalization::Tfidf
+impl core::panic::unwind_safe::UnwindSafe for similaripy_core::normalization::Tfidf
+pub fn similaripy_core::normalization::binarize(similaripy_core::preprocessing::Sparse<'_>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::normalization::bm25plus(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::normalization::Axis, &similaripy_core::normalization::Bm25) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::normalization::normalize(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::normalization::Axis, similaripy_core::normalization::Norm) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::normalization::tfidf(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::normalization::Axis, &similaripy_core::normalization::Tfidf) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
 pub mod similaripy_core::preprocessing
 #[non_exhaustive] pub enum similaripy_core::preprocessing::Duplicates
 pub similaripy_core::preprocessing::Duplicates::First
@@ -138,27 +185,6 @@ impl<'a> core::marker::Unpin for similaripy_core::preprocessing::Indices<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Indices<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Indices<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Indices<'a>
-#[non_exhaustive] pub enum similaripy_core::preprocessing::Shape
-pub similaripy_core::preprocessing::Shape::Exponential
-pub similaripy_core::preprocessing::Shape::Linear
-pub similaripy_core::preprocessing::Shape::Power(f64)
-pub similaripy_core::preprocessing::Shape::Step
-impl core::clone::Clone for similaripy_core::preprocessing::Shape
-pub fn similaripy_core::preprocessing::Shape::clone(&self) -> Self
-impl core::clone::TrivialClone for similaripy_core::preprocessing::Shape
-impl core::cmp::PartialEq for similaripy_core::preprocessing::Shape
-pub fn similaripy_core::preprocessing::Shape::eq(&self, &Self) -> bool
-impl core::fmt::Debug for similaripy_core::preprocessing::Shape
-pub fn similaripy_core::preprocessing::Shape::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for similaripy_core::preprocessing::Shape
-impl core::marker::StructuralPartialEq for similaripy_core::preprocessing::Shape
-impl core::marker::Freeze for similaripy_core::preprocessing::Shape
-impl core::marker::Send for similaripy_core::preprocessing::Shape
-impl core::marker::Sync for similaripy_core::preprocessing::Shape
-impl core::marker::Unpin for similaripy_core::preprocessing::Shape
-impl core::marker::UnsafeUnpin for similaripy_core::preprocessing::Shape
-impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Shape
-impl core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Shape
 #[non_exhaustive] pub enum similaripy_core::preprocessing::UserAge
 pub similaripy_core::preprocessing::UserAge::Rank
 pub similaripy_core::preprocessing::UserAge::SinceLatest
@@ -216,6 +242,7 @@ impl similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::as_sparse(&self) -> similaripy_core::preprocessing::Sparse<'_>
 pub fn similaripy_core::preprocessing::Csr::n_rows(&self) -> usize
 pub fn similaripy_core::preprocessing::Csr::shape(&self) -> (usize, usize)
+pub fn similaripy_core::preprocessing::Csr::view(&self) -> core::result::Result<similaripy_core::CsrView<'_>, similaripy_core::Error>
 impl core::fmt::Debug for similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for similaripy_core::preprocessing::Csr
@@ -227,7 +254,10 @@ impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing:
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Csr
 pub struct similaripy_core::preprocessing::Decay
 impl similaripy_core::preprocessing::Decay
-pub fn similaripy_core::preprocessing::Decay::new(similaripy_core::preprocessing::Shape, f64) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::Decay::exponential(f64) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::Decay::linear(f64) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::Decay::power(f64, f64) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::Decay::step(f64) -> core::result::Result<Self, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::Decay::weight(&self, f64) -> f64
 pub fn similaripy_core::preprocessing::Decay::weights(&self, &[f64]) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
 impl core::clone::Clone for similaripy_core::preprocessing::Decay
@@ -243,6 +273,26 @@ impl core::marker::Unpin for similaripy_core::preprocessing::Decay
 impl core::marker::UnsafeUnpin for similaripy_core::preprocessing::Decay
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Decay
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Decay
+pub struct similaripy_core::preprocessing::Interactions<'a>
+pub similaripy_core::preprocessing::Interactions::cols: &'a [i32]
+pub similaripy_core::preprocessing::Interactions::rows: &'a [i32]
+pub similaripy_core::preprocessing::Interactions::timestamps: core::option::Option<&'a [f64]>
+pub similaripy_core::preprocessing::Interactions::values: core::option::Option<&'a [f64]>
+impl<'a> core::clone::Clone for similaripy_core::preprocessing::Interactions<'a>
+pub fn similaripy_core::preprocessing::Interactions<'a>::clone(&self) -> Self
+impl<'a> core::clone::TrivialClone for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::default::Default for similaripy_core::preprocessing::Interactions<'a>
+pub fn similaripy_core::preprocessing::Interactions<'a>::default() -> Self
+impl<'a> core::fmt::Debug for similaripy_core::preprocessing::Interactions<'a>
+pub fn similaripy_core::preprocessing::Interactions<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Freeze for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Send for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Sync for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Unpin for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Interactions<'a>
 pub struct similaripy_core::preprocessing::Sparse<'a>
 impl<'a> similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::Sparse<'a>::coo((usize, usize), impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Values<'a>>) -> Self
@@ -263,7 +313,7 @@ impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Sparse<'a
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::canonical(similaripy_core::preprocessing::Sparse<'_>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
-pub fn similaripy_core::preprocessing::group_interactions(&[i32], &[i32], core::option::Option<&[f64]>, core::option::Option<&[f64]>, usize, usize, similaripy_core::preprocessing::Duplicates) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::group_interactions(&similaripy_core::preprocessing::Interactions<'_>, (usize, usize), similaripy_core::preprocessing::Duplicates) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::user_ages(&[i32], usize, core::option::Option<&[f64]>, similaripy_core::preprocessing::UserAge) -> core::result::Result<alloc::vec::Vec<f64>, similaripy_core::Error>
 pub mod similaripy_core::serving
 pub enum similaripy_core::serving::Kind
@@ -736,6 +786,29 @@ impl<'a> core::marker::Unpin for similaripy_core::similarity::Selector<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::similarity::Selector<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::similarity::Selector<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::similarity::Selector<'a>
+#[non_exhaustive] pub enum similaripy_core::similarity::Shrink
+pub similaripy_core::similarity::Shrink::Additive(f32)
+pub similaripy_core::similarity::Shrink::Bayesian(f32)
+pub similaripy_core::similarity::Shrink::None
+pub similaripy_core::similarity::Shrink::Stabilized(f32)
+impl core::clone::Clone for similaripy_core::similarity::Shrink
+pub fn similaripy_core::similarity::Shrink::clone(&self) -> Self
+impl core::clone::TrivialClone for similaripy_core::similarity::Shrink
+impl core::cmp::PartialEq for similaripy_core::similarity::Shrink
+pub fn similaripy_core::similarity::Shrink::eq(&self, &Self) -> bool
+impl core::default::Default for similaripy_core::similarity::Shrink
+pub fn similaripy_core::similarity::Shrink::default() -> Self
+impl core::fmt::Debug for similaripy_core::similarity::Shrink
+pub fn similaripy_core::similarity::Shrink::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for similaripy_core::similarity::Shrink
+impl core::marker::StructuralPartialEq for similaripy_core::similarity::Shrink
+impl core::marker::Freeze for similaripy_core::similarity::Shrink
+impl core::marker::Send for similaripy_core::similarity::Shrink
+impl core::marker::Sync for similaripy_core::similarity::Shrink
+impl core::marker::Unpin for similaripy_core::similarity::Shrink
+impl core::marker::UnsafeUnpin for similaripy_core::similarity::Shrink
+impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::similarity::Shrink
+impl core::panic::unwind_safe::UnwindSafe for similaripy_core::similarity::Shrink
 pub struct similaripy_core::similarity::Input
 pub similaripy_core::similarity::Input::exponent: f32
 pub similaripy_core::similarity::Input::l1: bool
@@ -758,23 +831,28 @@ impl core::marker::UnsafeUnpin for similaripy_core::similarity::Input
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::similarity::Input
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::similarity::Input
 pub struct similaripy_core::similarity::Options<'a>
-pub similaripy_core::similarity::Options::additive_shrink: f32
 pub similaripy_core::similarity::Options::binary: bool
 pub similaripy_core::similarity::Options::block_size: similaripy_core::BlockSize
 pub similaripy_core::similarity::Options::column_order: similaripy_core::similarity::ColumnOrder
 pub similaripy_core::similarity::Options::cosine_neighbor_exponent: f32
 pub similaripy_core::similarity::Options::cosine_row_exponent: f32
+pub similaripy_core::similarity::Options::cosine_weight: f32
 pub similaripy_core::similarity::Options::exclude_neighbors: core::option::Option<similaripy_core::similarity::Selector<'a>>
 pub similaripy_core::similarity::Options::include_neighbors: core::option::Option<similaripy_core::similarity::Selector<'a>>
 pub similaripy_core::similarity::Options::input_neighbor: similaripy_core::similarity::Input
 pub similaripy_core::similarity::Options::input_row: similaripy_core::similarity::Input
 pub similaripy_core::similarity::Options::k: usize
-pub similaripy_core::similarity::Options::params: similaripy_core::similarity::Params
 pub similaripy_core::similarity::Options::popularity_neighbor: similaripy_core::similarity::Popularity<'a>
 pub similaripy_core::similarity::Options::popularity_neighbor_exponent: f32
 pub similaripy_core::similarity::Options::popularity_row: similaripy_core::similarity::Popularity<'a>
 pub similaripy_core::similarity::Options::popularity_row_exponent: f32
+pub similaripy_core::similarity::Options::popularity_weight: f32
 pub similaripy_core::similarity::Options::rows: core::option::Option<&'a [i64]>
+pub similaripy_core::similarity::Options::shrink: similaripy_core::similarity::Shrink
+pub similaripy_core::similarity::Options::threshold: f32
+pub similaripy_core::similarity::Options::tversky_alpha: f32
+pub similaripy_core::similarity::Options::tversky_beta: f32
+pub similaripy_core::similarity::Options::tversky_weight: f32
 impl similaripy_core::similarity::Options<'_>
 pub fn similaripy_core::similarity::Options<'_>::asymmetric_cosine(f32) -> Self
 pub fn similaripy_core::similarity::Options<'_>::cosine() -> Self
@@ -795,30 +873,6 @@ impl<'a> core::marker::Unpin for similaripy_core::similarity::Options<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::similarity::Options<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::similarity::Options<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::similarity::Options<'a>
-pub struct similaripy_core::similarity::Params
-pub similaripy_core::similarity::Params::bayesian_shrink: f32
-pub similaripy_core::similarity::Params::cosine_weight: f32
-pub similaripy_core::similarity::Params::popularity_weight: f32
-pub similaripy_core::similarity::Params::stabilized_shrink: f32
-pub similaripy_core::similarity::Params::threshold: f32
-pub similaripy_core::similarity::Params::tversky_alpha: f32
-pub similaripy_core::similarity::Params::tversky_beta: f32
-pub similaripy_core::similarity::Params::tversky_weight: f32
-impl core::clone::Clone for similaripy_core::similarity::Params
-pub fn similaripy_core::similarity::Params::clone(&self) -> Self
-impl core::clone::TrivialClone for similaripy_core::similarity::Params
-impl core::default::Default for similaripy_core::similarity::Params
-pub fn similaripy_core::similarity::Params::default() -> Self
-impl core::fmt::Debug for similaripy_core::similarity::Params
-pub fn similaripy_core::similarity::Params::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for similaripy_core::similarity::Params
-impl core::marker::Freeze for similaripy_core::similarity::Params
-impl core::marker::Send for similaripy_core::similarity::Params
-impl core::marker::Sync for similaripy_core::similarity::Params
-impl core::marker::Unpin for similaripy_core::similarity::Params
-impl core::marker::UnsafeUnpin for similaripy_core::similarity::Params
-impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::similarity::Params
-impl core::panic::unwind_safe::UnwindSafe for similaripy_core::similarity::Params
 #[non_exhaustive] pub struct similaripy_core::similarity::Similarity
 pub similaripy_core::similarity::Similarity::csr: similaripy_core::preprocessing::Csr
 pub similaripy_core::similarity::Similarity::kernel_seconds: f64
@@ -831,7 +885,14 @@ impl core::marker::Unpin for similaripy_core::similarity::Similarity
 impl core::marker::UnsafeUnpin for similaripy_core::similarity::Similarity
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::similarity::Similarity
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::similarity::Similarity
-pub fn similaripy_core::similarity::similarity<F: core::ops::function::Fn() + core::marker::Sync>(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, similaripy_core::similarity::Options<'_>, &F, impl core::ops::function::Fn(similaripy_core::similarity::Phase)) -> core::result::Result<similaripy_core::similarity::Similarity, similaripy_core::Error>
+pub trait similaripy_core::similarity::Progress: core::marker::Sync
+pub fn similaripy_core::similarity::Progress::phase(&self, similaripy_core::similarity::Phase)
+pub fn similaripy_core::similarity::Progress::row(&self)
+impl similaripy_core::similarity::Progress for ()
+pub fn ()::phase(&self, similaripy_core::similarity::Phase)
+pub fn ()::row(&self)
+pub fn similaripy_core::similarity::similarity(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, similaripy_core::similarity::Options<'_>) -> core::result::Result<similaripy_core::similarity::Similarity, similaripy_core::Error>
+pub fn similaripy_core::similarity::similarity_with_progress<P: similaripy_core::similarity::Progress + ?core::marker::Sized>(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, similaripy_core::similarity::Options<'_>, &P) -> core::result::Result<similaripy_core::similarity::Similarity, similaripy_core::Error>
 pub enum similaripy_core::BlockSize
 pub similaripy_core::BlockSize::Auto
 pub similaripy_core::BlockSize::Off
@@ -905,7 +966,7 @@ pub struct similaripy_core::CsrView<'a>
 impl<'a> similaripy_core::CsrView<'a>
 pub fn similaripy_core::CsrView<'a>::n_cols(&self) -> usize
 pub fn similaripy_core::CsrView<'a>::n_rows(&self) -> usize
-pub fn similaripy_core::CsrView<'a>::new(&'static str, &'a [i64], &'a [i32], &'a [f32], usize) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::CsrView<'a>::new(&'a [i64], &'a [i32], &'a [f32], usize) -> core::result::Result<Self, similaripy_core::Error>
 impl core::fmt::Debug for similaripy_core::CsrView<'_>
 pub fn similaripy_core::CsrView<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'a> core::clone::Clone for similaripy_core::CsrView<'a>

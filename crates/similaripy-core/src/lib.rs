@@ -40,25 +40,29 @@ pub use csr::CsrView;
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod preprocessing {
-    pub use crate::normalize::{Decay, Shape, UserAge, user_ages};
+    pub use crate::normalize::{Decay, UserAge, user_ages};
     pub use crate::prep::{
-        Csr, Duplicates, Indices, Sparse, Values, canonical, group_interactions,
+        Csr, Duplicates, Indices, Interactions, Sparse, Values, canonical, group_interactions,
     };
 }
 
-/// Normalizations of a CSR's values, in place: norms and term weightings on
-/// rows or columns, and `binarize`.
+/// Normalizations: norms and term weightings on rows or columns, and
+/// `binarize`. Each copies its input canonical (`preprocessing::canonical`)
+/// and returns the result.
 ///
 /// ```
 /// use similaripy_core::normalization::{Axis, Norm, normalize};
+/// use similaripy_core::preprocessing::Sparse;
 /// // The rows of a 2 x 2 CSR scaled to sum 1.
-/// let (indptr, indices, mut data) = ([0i64, 2, 3], [0i32, 1, 1], [1.0f32, 3.0, 5.0]);
-/// normalize(Norm::L1, Axis::Rows, &mut data, &indices, &indptr, 2)?;
-/// assert_eq!(data, [0.25, 0.75, 1.0]);
+/// let (indptr, indices, data) = ([0i64, 2, 3], [0i32, 1, 1], [1.0f32, 3.0, 5.0]);
+/// let m = normalize(Sparse::csr((2, 2), &indptr, &indices, &data), Axis::Rows, Norm::L1)?;
+/// assert_eq!(m.data, [0.25, 0.75, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod normalization {
-    pub use crate::normalize::{Axis, IdfMode, Norm, TfMode, binarize, bm25plus, normalize, tfidf};
+    pub use crate::normalize::{
+        Axis, Bm25, IdfMode, Norm, TfMode, Tfidf, binarize, bm25plus, normalize, tfidf,
+    };
 }
 
 /// Serving: top-K items for a history from an item-item model, named views,

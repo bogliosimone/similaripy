@@ -233,8 +233,8 @@ fn check(c: &Case) -> Result<(), TestCaseError> {
         bayesian_shrink,
     ] = c.params;
     let inp = Inputs {
-        m1: CsrView::new("m1", &m1.indptr, &m1.indices, &m1.data, c.m2.len()).unwrap(),
-        m2: CsrView::new("m2", &m2.indptr, &m2.indices, &m2.data, n).unwrap(),
+        m1: CsrView::named("m1", &m1.indptr, &m1.indices, &m1.data, c.m2.len()).unwrap(),
+        m2: CsrView::named("m2", &m2.indptr, &m2.indices, &m2.data, n).unwrap(),
         targets: &targets,
         norms: Norms {
             x_tversky: Some(&c.norms[0]),
@@ -355,10 +355,10 @@ fn rejects_each_invalid_input() {
     let (i1, c1, d1) = ([0, 1, 2], [0, 1], [1.0, 1.0]);
     let (i2, c2, d2) = ([0, 2, 3], [0, 2, 1], [1.0, 1.0, 1.0]);
     let one_row = ([0, 0], []);
-    let m1 = CsrView::new("m1", &i1, &c1, &d1, 2).unwrap();
-    let m1_wide = CsrView::new("m1", &i1, &c1, &d1, 3).unwrap();
-    let m2 = CsrView::new("m2", &i2, &c2, &d2, 3).unwrap();
-    let m2_too_wide = CsrView::new("m2", &i2, &c2, &d2, i32::MAX as usize + 1).unwrap();
+    let m1 = CsrView::named("m1", &i1, &c1, &d1, 2).unwrap();
+    let m1_wide = CsrView::named("m1", &i1, &c1, &d1, 3).unwrap();
+    let m2 = CsrView::named("m2", &i2, &c2, &d2, 3).unwrap();
+    let m2_too_wide = CsrView::named("m2", &i2, &c2, &d2, i32::MAX as usize + 1).unwrap();
     let short_sel = CsrPattern::new("filter", &one_row.0, &one_row.1, 3).unwrap();
     let wide_sel_rows = ([0, 1, 1], [4]);
     let wide_sel = CsrPattern::new("filter", &wide_sel_rows.0, &wide_sel_rows.1, 5).unwrap();
@@ -487,8 +487,8 @@ fn rejects_unsorted_m2_only_when_blocked() {
     let (i1, c1, d1) = ([0, 2], [0, 1], [1.0, 2.0]);
     let (i2, c2, d2) = ([0, 2, 3], [2, 0, 1], [1.0, 3.0, 1.0]);
     let inp = Inputs {
-        m1: CsrView::new("m1", &i1, &c1, &d1, 2).unwrap(),
-        m2: CsrView::new("m2", &i2, &c2, &d2, 3).unwrap(),
+        m1: CsrView::named("m1", &i1, &c1, &d1, 2).unwrap(),
+        m2: CsrView::named("m2", &i2, &c2, &d2, 3).unwrap(),
         targets: &[0],
         norms: Norms::default(),
         params: Params::default(),
@@ -528,8 +528,8 @@ fn top_scores(
 ) -> (Vec<u32>, Vec<(i32, u32)>) {
     let targets: Vec<i32> = (0..r as i32).collect();
     let inp = Inputs {
-        m1: CsrView::new("m1", &m1.indptr, &m1.indices, &m1.data, m).unwrap(),
-        m2: CsrView::new("m2", &m2.indptr, &m2.indices, &m2.data, n).unwrap(),
+        m1: CsrView::named("m1", &m1.indptr, &m1.indices, &m1.data, m).unwrap(),
+        m2: CsrView::named("m2", &m2.indptr, &m2.indices, &m2.data, n).unwrap(),
         targets: &targets,
         norms: Norms::default(),
         params: Params::default(),
@@ -642,8 +642,8 @@ proptest! {
                 (Params { cosine_weight: l, ..p }, Norms { x_cosine: Some(&x), y_cosine: Some(&y), ..Norms::default() })
             };
             let inp = Inputs {
-                m1: CsrView::new("m1", &a.indptr, &a.indices, &a.data, m).unwrap(),
-                m2: CsrView::new("m2", &b.indptr, &b.indices, &b.data, n).unwrap(),
+                m1: CsrView::named("m1", &a.indptr, &a.indices, &a.data, m).unwrap(),
+                m2: CsrView::named("m2", &b.indptr, &b.indices, &b.data, n).unwrap(),
                 targets: &targets,
                 norms,
                 params,

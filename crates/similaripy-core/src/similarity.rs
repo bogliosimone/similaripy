@@ -25,7 +25,7 @@ use crate::csr::{CsrPattern, CsrView};
 use crate::kernel::{Inputs, compute};
 use crate::prep::{Csr, Sparse, canonical};
 
-pub use crate::kernel::Params;
+use crate::kernel::Params;
 
 /// Popularity of one side: none (ones), 'sum' (sums of |x|,
 /// row sums for m1, column sums for m2), or one weight per row / column
@@ -95,11 +95,42 @@ pub enum ColumnOrder {
 pub enum Phase {
     /// Checks and the steps before the kernel.
     Prep,
-    /// Scoring `rows` target rows (`on_row` runs once per row).
+    /// Scoring `rows` target rows (`Progress::row` runs once per row).
     Compute {
         /// The number of target rows.
         rows: usize,
     },
+}
+
+/// A progress display for `similarity_with_progress`: both methods default
+/// to doing nothing (`()` is the no-op display). `row` runs on the worker
+/// threads after each finished row.
+pub trait Progress: Sync {
+    /// One target row done.
+    fn row(&self) {}
+    /// The driver entered `phase`.
+    fn phase(&self, _phase: Phase) {}
+}
+
+impl Progress for () {}
+
+/// The shrink (`s_plus`'s `shrink_type` + `shrink`), value finite and >= 0.
+/// A shrink that can do nothing is ignored (a hyperparameter search samples
+/// it independently of the weights): `Additive` without `cosine_weight`,
+/// `Stabilized` without any denominator weight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum Shrink {
+    /// No shrink (the default).
+    #[default]
+    None,
+    /// Added to the denominator.
+    Stabilized(f32),
+    /// The score times `xy / (xy + shrink)`, xy = the dot product (not on
+    /// signed input).
+    Bayesian(f32),
+    /// Added to both cosine sums of squares before the power.
+    Additive(f32),
 }
 
 /// The `s_plus` arguments. Defaults: dot product, k = 100, every row.
@@ -107,8 +138,16 @@ pub enum Phase {
 pub struct Options<'a> {
     /// Neighbors per row: the top-k scores kept in each output row.
     pub k: usize,
-    /// Scoring weights (tversky_weight cosine_weight popularity_weight tversky_alpha tversky_beta shrinks threshold).
-    pub params: Params,
+    /// Strength (>= 0) of the Tversky term in the denominator.
+    pub tversky_weight: f32,
+    /// Strength (>= 0) of the cosine term in the denominator.
+    pub cosine_weight: f32,
+    /// Strength (>= 0) of the popularity term in the denominator.
+    pub popularity_weight: f32,
+    /// Tversky weight (>= 0) of the row side (a row of m1).
+    pub tversky_alpha: f32,
+    /// Tversky weight (>= 0) of the neighbor side (a column of m2).
+    pub tversky_beta: f32,
     /// Exponent (>= 0) of the row's sum of squares in the cosine term (an m1 row).
     pub cosine_row_exponent: f32,
     /// Exponent (>= 0) of the neighbor's sum of squares in the cosine term (an m2 column).
@@ -117,8 +156,10 @@ pub struct Options<'a> {
     pub popularity_row_exponent: f32,
     /// Exponent (>= 0) of the neighbor's popularity (rp3beta's `beta`).
     pub popularity_neighbor_exponent: f32,
-    /// Added to both cosine sums of squares before the power.
-    pub additive_shrink: f32,
+    /// The shrink.
+    pub shrink: Shrink,
+    /// Minimum score kept (>= 0).
+    pub threshold: f32,
     /// Where the rows' popularity comes from.
     pub popularity_row: Popularity<'a>,
     /// Where the neighbors' popularity comes from.
@@ -146,12 +187,17 @@ impl Default for Options<'_> {
     fn default() -> Self {
         Self {
             k: 100,
-            params: Params::default(),
+            tversky_weight: 0.0,
+            cosine_weight: 0.0,
+            popularity_weight: 0.0,
+            tversky_alpha: 1.0,
+            tversky_beta: 1.0,
             cosine_row_exponent: 0.5,
             cosine_neighbor_exponent: 0.5,
             popularity_row_exponent: 0.0,
             popularity_neighbor_exponent: 0.0,
-            additive_shrink: 0.0,
+            shrink: Shrink::None,
+            threshold: 0.0,
             popularity_row: Popularity::None,
             popularity_neighbor: Popularity::None,
             binary: false,
@@ -166,18 +212,41 @@ impl Default for Options<'_> {
     }
 }
 
+impl Options<'_> {
+    /// The kernel's weights and the additive shrink, the shrink that can do
+    /// nothing dropped (`Shrink`).
+    fn kernel_params(&self) -> (Params, f32) {
+        let cosine = self.cosine_weight != 0.0;
+        let denominator = cosine || self.tversky_weight != 0.0 || self.popularity_weight != 0.0;
+        let (mut stabilized, mut bayesian, mut additive) = (0.0, 0.0, 0.0);
+        match self.shrink {
+            Shrink::Stabilized(s) if denominator => stabilized = s,
+            Shrink::Bayesian(s) => bayesian = s,
+            Shrink::Additive(s) if cosine => additive = s,
+            _ => {}
+        }
+        let p = Params {
+            tversky_weight: self.tversky_weight,
+            cosine_weight: self.cosine_weight,
+            popularity_weight: self.popularity_weight,
+            tversky_alpha: self.tversky_alpha,
+            tversky_beta: self.tversky_beta,
+            stabilized_shrink: stabilized,
+            bayesian_shrink: bayesian,
+            threshold: self.threshold,
+        };
+        (p, additive)
+    }
+}
+
 /// The classic similarities as `Options` presets: the same weights as the
 /// Python functions of the same name (which take theirs from here). The
-/// other options go on top: k, binary, rows, selectors, `additive_shrink`
-/// by struct update; threshold and the stabilized / bayesian shrinks on the
-/// preset's own `params` (a `params: Params { .. }` update would reset its
-/// weights):
+/// other options go on top by struct update:
 ///
 /// ```
-/// use similaripy_core::similarity::Options;
-/// let mut o = Options { k: 50, ..Options::rp3beta(0.8, 0.6) };
-/// o.params.threshold = 0.01;
-/// assert_eq!((o.params.popularity_weight, o.popularity_neighbor_exponent), (1.0, 0.6));
+/// use similaripy_core::similarity::{Options, Shrink};
+/// let o = Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.0), ..Options::rp3beta(0.8, 0.6) };
+/// assert_eq!((o.popularity_weight, o.popularity_neighbor_exponent), (1.0, 0.6));
 /// ```
 impl Options<'_> {
     /// The plain dot product `x · y` (the default).
@@ -193,21 +262,23 @@ impl Options<'_> {
     /// `x · y / (|x|^(2 alpha) |y|^(2 (1 - alpha)))`, alpha in [0, 1]: 1
     /// normalizes by the row only, 0.5 is `cosine`.
     pub fn asymmetric_cosine(alpha: f32) -> Self {
-        let mut o = Self::default();
-        o.params.cosine_weight = 1.0;
-        o.cosine_row_exponent = alpha;
-        o.cosine_neighbor_exponent = 1.0 - alpha;
-        o
+        Self {
+            cosine_weight: 1.0,
+            cosine_row_exponent: alpha,
+            cosine_neighbor_exponent: 1.0 - alpha,
+            ..Self::default()
+        }
     }
 
     /// `x · y / (x · y + alpha |x \ y| + beta |y \ x|)` (set terms on binary
     /// input), alpha and beta >= 0: the row side and the neighbor side.
     pub fn tversky(alpha: f32, beta: f32) -> Self {
-        let mut o = Self::default();
-        o.params.tversky_weight = 1.0;
-        o.params.tversky_alpha = alpha;
-        o.params.tversky_beta = beta;
-        o
+        Self {
+            tversky_weight: 1.0,
+            tversky_alpha: alpha,
+            tversky_beta: beta,
+            ..Self::default()
+        }
     }
 
     /// `|x ∩ y| / |x ∪ y|`: `tversky(1, 1)`.
@@ -237,13 +308,14 @@ impl Options<'_> {
     /// RP3beta: `p3alpha(alpha)` divided by the neighbor's popularity (its
     /// column sum) raised to `beta` (>= 0).
     pub fn rp3beta(alpha: f32, beta: f32) -> Self {
-        let mut o = Self::p3alpha(alpha);
-        o.params.popularity_weight = 1.0;
-        o.popularity_row = Popularity::Sum;
-        o.popularity_neighbor = Popularity::Sum;
-        o.popularity_row_exponent = 0.0;
-        o.popularity_neighbor_exponent = beta;
-        o
+        Self {
+            popularity_weight: 1.0,
+            popularity_row: Popularity::Sum,
+            popularity_neighbor: Popularity::Sum,
+            popularity_row_exponent: 0.0,
+            popularity_neighbor_exponent: beta,
+            ..Self::p3alpha(alpha)
+        }
     }
 }
 
@@ -263,12 +335,28 @@ pub struct Similarity {
 /// output has m2's columns), normalized as `o` says, on the current rayon
 /// pool. Both inputs are copied into canonical form first
 /// (`preprocessing::canonical`): any order, duplicates and zeros are fine.
-/// `on_row` runs after each finished row, `on_phase` at each phase.
 ///
 /// Errors: shapes that don't match, an input `canonical` rejects, invalid
 /// options, values not finite, the score rules on signed / weighted input,
 /// values out of float32 range for a pre-scaled score.
-pub fn similarity<F: Fn() + Sync>(
+pub fn similarity(m1: Sparse, m2: Sparse, o: Options) -> Result<Similarity, Error> {
+    run(m1, m2, o, &|| {}, |_| {})
+}
+
+/// `similarity` reporting to `progress`: each phase, then each finished row.
+pub fn similarity_with_progress<P: Progress + ?Sized>(
+    m1: Sparse,
+    m2: Sparse,
+    o: Options,
+    progress: &P,
+) -> Result<Similarity, Error> {
+    run(m1, m2, o, &|| progress.row(), |p| progress.phase(p))
+}
+
+/// The driver. `similarity` passes zero-sized no-op closures: the kernel's
+/// instantiation without a display captures nothing (a `&()` would shift its
+/// registers and block layout; checked in the release disassembly).
+fn run<F: Fn() + Sync>(
     m1: Sparse,
     m2: Sparse,
     o: Options,
@@ -295,13 +383,13 @@ pub fn similarity<F: Fn() + Sync>(
         m1.data.fill(1.0);
         m2.data.fill(1.0);
     }
-    let mut params = o.params;
+    let (mut params, additive_shrink) = o.kernel_params();
     let o_norms = norms::Terms {
         cosine_row_exponent: o.cosine_row_exponent,
         cosine_neighbor_exponent: o.cosine_neighbor_exponent,
         popularity_row_exponent: o.popularity_row_exponent,
         popularity_neighbor_exponent: o.popularity_neighbor_exponent,
-        additive_shrink: o.additive_shrink,
+        additive_shrink,
         popularity_row: o.popularity_row,
         popularity_neighbor: o.popularity_neighbor,
     };
@@ -346,8 +434,8 @@ pub fn similarity<F: Fn() + Sync>(
         b => b.resolve(n_cols, rayon::current_num_threads())?,
     };
     let inp = Inputs {
-        m1: CsrView::new("m1", &m1.indptr, &m1.indices, &m1.data, m2.indptr.len() - 1)?,
-        m2: CsrView::new("m2", &m2.indptr, &m2.indices, &m2.data, n_cols)?,
+        m1: CsrView::named("m1", &m1.indptr, &m1.indices, &m1.data, m2.indptr.len() - 1)?,
+        m2: CsrView::named("m2", &m2.indptr, &m2.indices, &m2.data, n_cols)?,
         targets: &targets,
         norms: nm.view(),
         params,

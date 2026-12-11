@@ -2,7 +2,7 @@
 //! layer checks scalars first, with its own messages), finite values, and the
 //! score rules on signed / weighted input. Messages as the Python layer's.
 
-use super::{Options, Popularity};
+use super::{Options, Popularity, Shrink};
 use crate::Error;
 use crate::kernel::Params;
 use crate::prep::Csr;
@@ -13,19 +13,21 @@ fn bad<T>(msg: String) -> Result<T, Error> {
 
 /// Scalars finite and >= 0 (input exponents > 0, k >= 1), popularity.
 pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), Error> {
-    let p = &o.params;
     if o.k < 1 {
         return bad("k must be >= 1".into());
     }
+    let shrink = match o.shrink {
+        Shrink::Stabilized(s) | Shrink::Bayesian(s) | Shrink::Additive(s) => s,
+        _ => 0.0,
+    };
     let weights = [
-        ("tversky_weight", p.tversky_weight),
-        ("cosine_weight", p.cosine_weight),
-        ("popularity_weight", p.popularity_weight),
-        ("tversky_alpha", p.tversky_alpha),
-        ("tversky_beta", p.tversky_beta),
-        ("stabilized_shrink", p.stabilized_shrink),
-        ("bayesian_shrink", p.bayesian_shrink),
-        ("threshold", p.threshold),
+        ("tversky_weight", o.tversky_weight),
+        ("cosine_weight", o.cosine_weight),
+        ("popularity_weight", o.popularity_weight),
+        ("tversky_alpha", o.tversky_alpha),
+        ("tversky_beta", o.tversky_beta),
+        ("shrink", shrink),
+        ("threshold", o.threshold),
         ("cosine_row_exponent", o.cosine_row_exponent),
         ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
         ("popularity_row_exponent", o.popularity_row_exponent),
@@ -33,7 +35,6 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
             "popularity_neighbor_exponent",
             o.popularity_neighbor_exponent,
         ),
-        ("additive_shrink", o.additive_shrink),
     ];
     for (name, v) in weights {
         if !(v.is_finite() && v >= 0.0) {
@@ -199,10 +200,7 @@ mod tests {
             ),
             (
                 Options {
-                    params: Params {
-                        cosine_weight: -1.0,
-                        ..Params::default()
-                    },
+                    cosine_weight: -1.0,
                     ..Default::default()
                 },
                 "cosine_weight must be",
