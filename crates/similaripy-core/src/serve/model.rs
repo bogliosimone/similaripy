@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::ids::{ExtIds, dense_in};
 use super::{EMPTY, invalid, words};
 use crate::csr::{CsrView, check_indptr};
-use crate::prep::{LEAF_NNZ, canonical_copy, par_leaves_one};
+use crate::prep::{LEAF_NNZ, Sparse, canonical, canonical_copy, par_leaves_one};
 use crate::store::{self, Buf};
 use crate::{DEFAULT_BLOCK_SIZE, Error};
 use rayon::prelude::*;
@@ -59,14 +59,21 @@ fn candidates(cand: &[i64], ids: Option<&[i64]>, n: usize) -> Vec<bool> {
     }
 }
 
-fn check_square(s: &CsrView) -> Result<(), Error> {
-    if s.n_rows() != s.n_cols() {
+/// `f` on S as a checked view: S's own arrays when they are CSR in the
+/// core's types (`Sparse::csr_view`), else one canonical copy, dropped
+/// after `f`. Square and size checked first, on the shape.
+fn with_view<T>(s: Sparse, f: impl FnOnce(CsrView) -> Result<T, Error>) -> Result<T, Error> {
+    let (n_rows, n_cols) = s.shape();
+    if n_rows != n_cols {
         return invalid("S must be square (item x item)");
     }
-    if s.n_cols() > i32::MAX as usize {
+    if n_cols > i32::MAX as usize {
         return invalid("more than 2^31 - 1 items");
     }
-    Ok(())
+    match s.csr_view() {
+        Some(view) => f(view?),
+        None => f(canonical(s)?.view()?),
+    }
 }
 
 /// The immutable part of a model: S in the internal layout and the id maps,
@@ -306,22 +313,29 @@ pub struct Build<'a> {
 }
 
 impl Model {
-    /// From S (n × n CSR over the original ids, as given: unsorted rows,
-    /// duplicates and zeros are fine; read, never changed), as `build` says.
-    /// The order is computed after the `candidate_ids` trim, so the
+    /// From S (n × n over the original ids; read, never changed), as `build`
+    /// says. The order is computed after the `candidate_ids` trim, so the
     /// candidates get the first internal ids (rows of the others that still
     /// have a candidate stay: their history signal; the rest score nothing
-    /// and are dropped). No default mask. Peak memory: the model's own
-    /// arrays plus O(n) (no canonical copy of S).
-    pub fn new(s: CsrView, build: &Build) -> Result<Self, Error> {
+    /// and are dropped). No default mask.
+    ///
+    /// Peak memory: the model's own arrays plus O(n) when S is a CSR with
+    /// int64 offsets, int32 indices and float32 values (e.g.
+    /// `Csr::as_sparse()`; unsorted rows, duplicates and zeros are fine):
+    /// read in place. Any other S is first copied canonical
+    /// (`preprocessing::canonical`), a copy freed before `new` returns.
+    pub fn new(s: Sparse, build: &Build) -> Result<Self, Error> {
         Self::new_with_head(s, build, CLUSTER_HEAD)
     }
 
     /// As `new`, with `head` in place of `CLUSTER_HEAD` (tests: catalogs
     /// smaller than the head would never reach the clustered tail).
     #[doc(hidden)]
-    pub fn new_with_head(s: CsrView, build: &Build, head: usize) -> Result<Self, Error> {
-        check_square(&s)?;
+    pub fn new_with_head(s: Sparse, build: &Build, head: usize) -> Result<Self, Error> {
+        with_view(s, |s| Self::from_view(s, build, head))
+    }
+
+    fn from_view(s: CsrView, build: &Build, head: usize) -> Result<Self, Error> {
         let n = s.n_cols();
         if build.ids.is_some_and(|e| e.len() != n) {
             return invalid(format!("ids must have one id per item ({n})"));
@@ -343,14 +357,15 @@ impl Model {
     /// (once S is canonical). Tests: a model in a layout of their own.
     #[doc(hidden)]
     pub fn with_order(
-        s: CsrView,
+        s: Sparse,
         new_to_old: Vec<i32>,
         ext: Option<Vec<i64>>,
     ) -> Result<Self, Error> {
-        check_square(&s)?;
-        let src = (s.arrays(), None);
-        let (lens, counts) = row_col_counts(src, s.n_cols());
-        Self::build(src, &lens, &counts, new_to_old, ext)
+        with_view(s, |s| {
+            let src = (s.arrays(), None);
+            let (lens, counts) = row_col_counts(src, s.n_cols());
+            Self::build(src, &lens, &counts, new_to_old, ext)
+        })
     }
 
     /// The one copy of S: each row made canonical in a small per-thread
@@ -709,8 +724,8 @@ mod tests {
 
     #[test]
     fn ids_one_per_item() {
-        use super::{Build, Model};
-        let s = crate::CsrView::new(&[0, 0, 0], &[], &[], 2).unwrap();
+        use super::{Build, Model, Sparse};
+        let s = Sparse::csr((2, 2), &[0i64, 0, 0], &[] as &[i32], &[] as &[f32]);
         let e = Model::new(
             s,
             &Build {
@@ -732,6 +747,47 @@ mod tests {
                 }
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn any_sparse_s_same_model_as_the_csr_read_in_place() {
+        use super::{Build, Model, Sparse};
+        // 3 x 3: row 0 unsorted with a duplicate (2 + 0.5) and a zero, row 2 empty;
+        // values exact in float32, so the borrowed and the copied sums agree.
+        let (indptr, cols, vals) = (
+            [0i64, 4, 6, 6],
+            [2i32, 0, 2, 1, 1, 0],
+            [2.0f32, 1.0, 0.5, 0.0, 3.0, 4.0],
+        );
+        let rows = [0i64, 0, 0, 0, 1, 1];
+        let vals64: Vec<f64> = vals.iter().map(|&v| v.into()).collect();
+        let b = Build::default();
+        let inplace = Model::new(Sparse::csr((3, 3), &indptr, &cols, &vals), &b).unwrap();
+        let p = inplace.parts();
+        for s in [
+            Sparse::csr((3, 3), &indptr, &cols, &vals64),
+            Sparse::coo((3, 3), &rows, &cols, &vals),
+            Sparse::csr((3, 3), &indptr.map(|x| x as i32), &cols, &vals),
+        ] {
+            let copied = Model::new(s, &b).unwrap();
+            let q = copied.parts();
+            assert_eq!(
+                (p.indptr, p.pairs, p.new_to_old, p.n_cols),
+                (q.indptr, q.pairs, q.new_to_old, q.n_cols)
+            );
+        }
+        let not_square = Sparse::csr((3, 2), &indptr, &[0i32, 0, 0, 0, 1, 1], &vals);
+        let e = Model::new(not_square, &b).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "invalid input: S must be square (item x item)"
+        );
+        let short = Sparse::csr((2, 2), &indptr, &cols, &vals);
+        let e = Model::new(short, &b).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "invalid input: csr: len(indptr) != n_rows + 1"
         );
     }
 }

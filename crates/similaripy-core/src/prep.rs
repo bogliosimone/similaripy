@@ -449,8 +449,9 @@ enum Format {
 /// A caller's sparse matrix, borrowed and never trusted: CSR, CSC or COO
 /// arrays of int32 or int64 indices and float32 or float64 values, any order,
 /// duplicates and zeros allowed. Every function that reads one copies it into
-/// canonical form first (`canonical`); a result `Csr` goes back in with
-/// `Csr::as_sparse`.
+/// canonical form first (`canonical`), except `serving::Model::new`, which
+/// reads a CSR of int64 offsets, int32 indices and float32 values in place;
+/// a result `Csr` goes back in with `Csr::as_sparse`.
 ///
 /// ```
 /// use similaripy_core::preprocessing::Sparse;
@@ -532,6 +533,22 @@ impl<'a> Sparse<'a> {
     pub fn shape(&self) -> (usize, usize) {
         self.shape
     }
+
+    /// A CSR already in the core's array types (int64 offsets, int32
+    /// indices, float32 values; any row order), checked as a `CsrView`:
+    /// read in place, no copy. None for any other format or type.
+    pub(crate) fn csr_view(&self) -> Option<Result<CsrView<'a>, Error>> {
+        let (Format::Csr, Indices::I64(indptr), Indices::I32(indices), Values::F32(data)) =
+            (self.format, self.major, self.minor, self.data)
+        else {
+            return None;
+        };
+        Some(if indptr.len() != self.shape.0 + 1 {
+            Err(Error::InvalidInput("csr: len(indptr) != n_rows + 1".into()))
+        } else {
+            CsrView::new(indptr, indices, data, self.shape.1)
+        })
+    }
 }
 
 /// Format, shape and sizes only (a matrix can be gigabytes).
@@ -576,10 +593,9 @@ impl Csr {
         Sparse::csr(self.shape(), &self.indptr, &self.indices, &self.data)
     }
 
-    /// This matrix as a `CsrView` (e.g. a similarity result as a serving
-    /// model's S). Errors: the arrays no longer fit together (`CsrView::new`;
-    /// the fields are public).
-    pub fn view(&self) -> Result<CsrView<'_>, Error> {
+    /// This matrix as a `CsrView`. Errors: the arrays no longer fit together
+    /// (`CsrView::new`; the fields are public).
+    pub(crate) fn view(&self) -> Result<CsrView<'_>, Error> {
         CsrView::new(&self.indptr, &self.indices, &self.data, self.n_cols)
     }
 
