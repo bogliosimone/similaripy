@@ -22,7 +22,7 @@ use axum::routing::get;
 use bytes::Bytes;
 use serde::Deserialize;
 use similaripy_core::BlockSize;
-use similaripy_core::CsrView;
+use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{Build, Model, Request, recommend, score};
 use similaripy_core::serving::{Modified, ViewKind};
 use similaripy_server::client::{call, connect, metric, send, send_with};
@@ -76,7 +76,7 @@ fn model_times(f: f32) -> Model {
         }
         indptr.push(indices.len() as i64);
     }
-    let s = CsrView::new(&indptr, &indices, &data, N).unwrap();
+    let s = Sparse::csr((N, N), &indptr, &indices, &data);
     let ext: Vec<i64> = (0..N as i64).map(|i| 1000 + 7 * i).collect();
     Model::new(
         s,

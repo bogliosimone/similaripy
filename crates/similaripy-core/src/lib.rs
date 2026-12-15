@@ -23,7 +23,6 @@ pub use block::auto_block_size;
 /// The server's `server.threads` default.
 #[doc(hidden)]
 pub use block::perf_cores;
-pub use csr::CsrView;
 
 /// Matrices in: a caller's CSR / CSC / COO arrays (`Sparse`, never trusted)
 /// copied once into a canonical float32 CSR (`Csr`, a result); interaction logs grouped into one; event decay

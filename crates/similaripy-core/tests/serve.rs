@@ -6,7 +6,7 @@
 
 use proptest::prelude::*;
 use similaripy_core::BlockSize;
-use similaripy_core::CsrView;
+use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{
     BatchRequest, Build, Entry, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
     ScoreRequest, Stats, Worker, recommend, recommend_batch, score, score_batch,
@@ -135,7 +135,7 @@ fn build(
     ext: Option<&[i64]>,
 ) -> Result<Model, similaripy_core::Error> {
     let m = csr(s);
-    let view = CsrView::new(&m.indptr, &m.indices, &m.data, s.len())?;
+    let view = Sparse::csr((s.len(), s.len()), &m.indptr, &m.indices, &m.data);
     Model::with_order(view, new_to_old.to_vec(), ext.map(<[i64]>::to_vec))
 }
 
@@ -479,7 +479,7 @@ proptest! {
     fn raw_input_orders_and_parts(c in case(true), o in 0usize..4, head in 0usize..12) {
         let order = [Layout::Auto, Layout::Clustered, Layout::Popularity, Layout::Original][o];
         let raw = messy(&c.s);
-        let view = CsrView::new(&raw.indptr, &raw.indices, &raw.data, c.s.len()).unwrap();
+        let view = Sparse::csr((c.s.len(), c.s.len()), &raw.indptr, &raw.indices, &raw.data);
         let keep = c.allowed.as_deref();
         // the kept columns as `candidate_ids` + an unknown id (ignored): 0 with
         // ids (never an item), -1 without

@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
+use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{Build, Layout, MAX_VIEWS, Model, Request, recommend};
 use similaripy_core::serving::{Modified, Record, View, ViewKind, ViewTable, Views};
-use similaripy_core::{CsrView, Error, Reason};
+use similaripy_core::{Error, Reason};
 
 /// An id no item has.
 const UNKNOWN: i64 = 1_000_000;
@@ -89,7 +90,7 @@ fn model(c: &Case) -> Model {
         }
         indptr.push(indices.len() as i64);
     }
-    let s = CsrView::new(&indptr, &indices, &data, n).unwrap();
+    let s = Sparse::csr((n, n), &indptr, &indices, &data);
     let ext: Vec<i64> = (0..n).map(ext).collect();
     let cand: Option<Vec<i64>> = c
         .keep
@@ -325,7 +326,7 @@ fn small_model(n: usize) -> Model {
     let indptr: Vec<i64> = (0..=n as i64).map(|i| i.min(n as i64 - 1)).collect();
     let indices: Vec<i32> = (1..n as i32).collect();
     let data = vec![1.0f32; n - 1];
-    let s = CsrView::new(&indptr, &indices, &data, n).unwrap();
+    let s = Sparse::csr((n, n), &indptr, &indices, &data);
     Model::new(
         s,
         &Build {

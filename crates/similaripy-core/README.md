@@ -61,8 +61,9 @@ fn main() -> Result<(), Error> {
     let options = Options { k: 3, ..Options::cosine() };
     let s = similarity(urm_t, urm, options)?.csr;
 
-    // Serving: build the model once, then answer requests with a worker.
-    let model = Model::new(s.view()?, &Build::default())?;
+    // Serving: build the model once (S read in place, no copy), then
+    // answer requests with a worker.
+    let model = Model::new(s.as_sparse(), &Build::default())?;
     let mut worker = Worker::new(&model, BlockSize::Auto, 1);
     let (mut ids, mut scores) = (Vec::new(), Vec::new());
     let request = Request { ids: &[0], k: 2, ..Request::default() };

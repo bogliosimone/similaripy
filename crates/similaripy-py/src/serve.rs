@@ -14,7 +14,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use similaripy_core::BlockSize;
-use similaripy_core::CsrView;
+use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{
     BatchRequest, Build, Entry, Layout, Lists, Model, Request, ScoreBatchRequest, ScoreRequest,
     recommend, recommend_batch, score, score_batch,
@@ -167,7 +167,7 @@ impl PyModel {
             layout,
         };
         py.detach(|| {
-            let s = CsrView::new(indptr, indices, data, n)?;
+            let s = Sparse::csr((n, n), indptr, indices, data);
             with_pool(num_threads, || Model::new(s, &build)).map(|m| Self::wrap(m, block))
         })
         .map_err(to_py)

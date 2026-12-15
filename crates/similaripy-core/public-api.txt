@@ -242,7 +242,6 @@ impl similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::as_sparse(&self) -> similaripy_core::preprocessing::Sparse<'_>
 pub fn similaripy_core::preprocessing::Csr::n_rows(&self) -> usize
 pub fn similaripy_core::preprocessing::Csr::shape(&self) -> (usize, usize)
-pub fn similaripy_core::preprocessing::Csr::view(&self) -> core::result::Result<similaripy_core::CsrView<'_>, similaripy_core::Error>
 impl core::fmt::Debug for similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for similaripy_core::preprocessing::Csr
@@ -481,12 +480,12 @@ pub fn similaripy_core::serving::Model::from_parts(alloc::vec::Vec<i64>, alloc::
 pub fn similaripy_core::serving::Model::load(&std::path::Path) -> core::result::Result<Self, similaripy_core::Error>
 pub unsafe fn similaripy_core::serving::Model::load_mapped(&std::path::Path) -> core::result::Result<Self, similaripy_core::Error>
 pub fn similaripy_core::serving::Model::n_allowed(&self) -> usize
-pub fn similaripy_core::serving::Model::new(similaripy_core::CsrView<'_>, &similaripy_core::serving::Build<'_>) -> core::result::Result<Self, similaripy_core::Error>
-pub fn similaripy_core::serving::Model::new_with_head(similaripy_core::CsrView<'_>, &similaripy_core::serving::Build<'_>, usize) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::serving::Model::new(similaripy_core::preprocessing::Sparse<'_>, &similaripy_core::serving::Build<'_>) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::serving::Model::new_with_head(similaripy_core::preprocessing::Sparse<'_>, &similaripy_core::serving::Build<'_>, usize) -> core::result::Result<Self, similaripy_core::Error>
 pub fn similaripy_core::serving::Model::parts(&self) -> similaripy_core::serving::Parts<'_>
 pub fn similaripy_core::serving::Model::save(&self, &std::path::Path, &str) -> core::result::Result<(), similaripy_core::Error>
 pub fn similaripy_core::serving::Model::view(&self, core::option::Option<&[i64]>, core::option::Option<&[i64]>) -> Self
-pub fn similaripy_core::serving::Model::with_order(similaripy_core::CsrView<'_>, alloc::vec::Vec<i32>, core::option::Option<alloc::vec::Vec<i64>>) -> core::result::Result<Self, similaripy_core::Error>
+pub fn similaripy_core::serving::Model::with_order(similaripy_core::preprocessing::Sparse<'_>, alloc::vec::Vec<i32>, core::option::Option<alloc::vec::Vec<i64>>) -> core::result::Result<Self, similaripy_core::Error>
 impl similaripy_core::serving::Model
 pub fn similaripy_core::serving::Model::ids(&self) -> core::option::Option<&[i64]>
 pub fn similaripy_core::serving::Model::n_ids(&self) -> usize
@@ -1007,24 +1006,6 @@ impl core::marker::Unpin for similaripy_core::Reason
 impl core::marker::UnsafeUnpin for similaripy_core::Reason
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::Reason
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::Reason
-pub struct similaripy_core::CsrView<'a>
-impl<'a> similaripy_core::CsrView<'a>
-pub fn similaripy_core::CsrView<'a>::n_cols(&self) -> usize
-pub fn similaripy_core::CsrView<'a>::n_rows(&self) -> usize
-pub fn similaripy_core::CsrView<'a>::new(&'a [i64], &'a [i32], &'a [f32], usize) -> core::result::Result<Self, similaripy_core::Error>
-impl core::fmt::Debug for similaripy_core::CsrView<'_>
-pub fn similaripy_core::CsrView<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'a> core::clone::Clone for similaripy_core::CsrView<'a>
-pub fn similaripy_core::CsrView<'a>::clone(&self) -> Self
-impl<'a> core::clone::TrivialClone for similaripy_core::CsrView<'a>
-impl<'a> core::marker::Copy for similaripy_core::CsrView<'a>
-impl<'a> core::marker::Freeze for similaripy_core::CsrView<'a>
-impl<'a> core::marker::Send for similaripy_core::CsrView<'a>
-impl<'a> core::marker::Sync for similaripy_core::CsrView<'a>
-impl<'a> core::marker::Unpin for similaripy_core::CsrView<'a>
-impl<'a> core::marker::UnsafeUnpin for similaripy_core::CsrView<'a>
-impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::CsrView<'a>
-impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::CsrView<'a>
 pub const similaripy_core::DEFAULT_BLOCK_SIZE: usize
 pub fn similaripy_core::auto_block_size(usize, usize, usize) -> usize
 pub fn similaripy_core::perf_cores() -> usize
