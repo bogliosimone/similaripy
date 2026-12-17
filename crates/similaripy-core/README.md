@@ -11,7 +11,7 @@ names:
 
 | Rust module | Python module | What |
 |---|---|---|
-| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs grouped; event decay weights |
+| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs grouped; time and rank decay weights per event |
 | `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
 | `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
 | `serving` | `similaripy.serving` (`SparseKNN`) | a model built from S, named views, single and batch requests, saved models |

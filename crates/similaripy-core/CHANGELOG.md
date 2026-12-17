@@ -13,8 +13,9 @@ First release, beside SimilariPy 1.0.0.
   canonical float32 `Csr`, the result type; `Csr::as_sparse` feeds it back to
   any function, `Model::new` included), `group_interactions` on an `Interactions`
   log (into a CSR, duplicates summed or the first / last kept; values and
-  timestamps must be finite), `Decay` (`exponential`, `power`, `linear`,
-  `step`) and `user_ages` (event decay weights, offline and online).
+  timestamps must be finite), `time_decay` and `rank_decay` (one
+  weight per event, offline and online) with a `Decay` curve (`exponential`,
+  `power`, `linear`, `step`).
 - `similarity`: `similarity(m1, m2, options)` on two `Sparse` inputs (copied
   canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
   similarity, from dot product to RP3beta; one `Shrink`, ignored where it can
