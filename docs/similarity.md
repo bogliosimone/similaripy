@@ -28,7 +28,7 @@ All similarity functions in Similaripy share the following parameters (everythin
 |------------------|-------------|
 | `matrix1`        | Input sparse matrix for which to calculate the similarity. |
 | `matrix2`        | Optional second matrix. If `None`, uses `matrix1.T`. *(default: `None`)* |
-| `k`              | Neighbors per row: the top-k scores kept in each output row. *(default: `100`)* |
+| `k`              | Neighbors per row: the top-k scores kept in each output row. Reserves `rows × min(k, columns) × 8` bytes up front: with a very large `k`, a `ValueError` if the system refuses them. *(default: `100`)* |
 | `shrink`         | Shrinkage strength `h` (`>= 0`), see [Shrinkage Types](#shrinkage-types). *(default: `0`)* |
 | `threshold`      | Minimum similarity value to retain (`>= 0`): scores `>= threshold` are kept, lower ones are dropped; a score of exactly `0` is always dropped. *(default: `0`)* |
 | `shrink_type`    | Shrinkage type: `stabilized`, `bayesian`, or `additive`.  *(default: `stabilized`)* |

@@ -1,11 +1,13 @@
 //! Top-K similarity kernel: dense accumulator + list of touched columns, top-K
 //! buffer; rows in parallel with rayon.
 
+use std::alloc::{Layout, alloc_zeroed};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::Error;
 use crate::csr::{CsrPattern, CsrView};
+use crate::store::Pod;
 use crate::topk::TopK;
 
 /// Per-row (`x_*`, indexed by target row) and per-column (`y_*`, indexed by
@@ -164,9 +166,12 @@ pub fn compute<F: Fn() + Sync>(
     let acc_len = if blocked { block_size } else { n_cols };
     // Padded: row i owns slots [i*k, (i+1)*k) until `compact`. Zeroed = calloc,
     // so pages a row never reaches are never touched.
+    let (Some(cols), Some(values)) = (zeroed(n_slots), zeroed(n_slots)) else {
+        return Err(output_too_large(inp.targets.len(), k));
+    };
     let mut out = Output {
-        cols: vec![0; n_slots],
-        values: vec![0.0; n_slots],
+        cols,
+        values,
         counts,
     };
 
@@ -201,6 +206,27 @@ pub fn compute<F: Fn() + Sync>(
     });
     compact(&mut out, k);
     Ok(out)
+}
+
+/// `vec![0; n]` (the same calloc), but None where `vec!` aborts the process:
+/// the allocator refuses, or more than isize::MAX bytes.
+fn zeroed<T: Pod>(n: usize) -> Option<Vec<T>> {
+    let layout = Layout::array::<T>(n).ok()?;
+    if layout.size() == 0 {
+        return Some(Vec::new());
+    }
+    // SAFETY: the layout's size is not 0.
+    let p = unsafe { alloc_zeroed(layout) }.cast::<T>();
+    // SAFETY: p comes from the global allocator with the layout of n `T`s,
+    // all zero bytes, a valid `T` (`Pod`).
+    (!p.is_null()).then(|| unsafe { Vec::from_raw_parts(p, n, n) })
+}
+
+fn output_too_large(rows: usize, k: usize) -> Error {
+    let gib = rows as f64 * k as f64 * 8.0 / f64::from(1 << 30);
+    Error::InvalidInput(format!(
+        "output too large: {rows} rows x {k} neighbors need {gib:.1} GiB up front, use a smaller k"
+    ))
 }
 
 /// Packs each row's results right after the previous row's, dropping the
@@ -273,7 +299,7 @@ fn validate(inp: &Inputs, k: usize) -> Result<usize, Error> {
         return bad("m1 columns != m2 rows");
     }
     let Some(n_slots) = inp.targets.len().checked_mul(k) else {
-        return bad("output too large: len(targets) * k overflows usize");
+        return Err(output_too_large(inp.targets.len(), k));
     };
     // Rows needed by every row-indexed input: max target + 1.
     let rows_needed = match inp.targets.iter().min() {
@@ -945,6 +971,41 @@ mod reference;
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn zeroed_is_a_zero_vec_or_none() {
+        assert_eq!(zeroed::<i32>(1000), Some(vec![0; 1000]));
+        assert_eq!(zeroed::<f32>(0), Some(vec![]));
+        assert_eq!(zeroed::<f32>(usize::MAX / 4), None); // past isize::MAX bytes: no OS call
+    }
+
+    // 40,000 x (2^31 - 1) slots: 312 TiB per array, past a 48-bit address
+    // space, so every OS refuses it (Miri stops instead).
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn refused_output_is_an_error() {
+        let (n, n_cols) = (40_000, i32::MAX as usize);
+        let indptr: Vec<i64> = (0..=n as i64).collect();
+        let (cols, ones) = (vec![0; n], vec![1.0; n]);
+        let targets: Vec<i32> = (0..n as i32).collect();
+        let inp = Inputs {
+            m1: CsrView::new(&indptr, &cols, &ones, 1).unwrap(),
+            m2: CsrView::new(&[0, 1], &[0], &[1.0], n_cols).unwrap(),
+            targets: &targets,
+            norms: Norms::default(),
+            params: Params::default(),
+            exclude_neighbors: None,
+            include_neighbors: None,
+            col_map: None,
+        };
+        let Err(Error::InvalidInput(e)) = compute(&inp, usize::MAX, 0, &|| {}) else {
+            panic!("expected an error");
+        };
+        assert_eq!(
+            e,
+            "output too large: 40000 rows x 2147483647 neighbors need 640000.0 GiB up front, use a smaller k"
+        );
+    }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 256 }))]

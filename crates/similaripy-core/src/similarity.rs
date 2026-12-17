@@ -136,7 +136,9 @@ pub enum Shrink {
 /// The `s_plus` arguments. Defaults: dot product, k = 100, every row.
 #[derive(Debug)]
 pub struct Options<'a> {
-    /// Neighbors per row: the top-k scores kept in each output row.
+    /// Neighbors per row: the top-k scores kept in each output row. Reserves
+    /// rows x min(k, columns) x 8 bytes up front (an error when refused);
+    /// the part no result reaches is never touched.
     pub k: usize,
     /// Strength (>= 0) of the Tversky term in the denominator.
     pub tversky_weight: f32,
