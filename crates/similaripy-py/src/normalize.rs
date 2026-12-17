@@ -111,15 +111,15 @@ pub fn bm25plus<'py>(
         logbase,
     };
     let axis = self::axis(axis)?;
-    // The core names the function by delta; Python's bm25plus may pass 0
+    // The core has one function, Python two
     let named = |e| match e {
         Error::InvalidInput(msg) => Error::InvalidInput(match msg.split_once(" needs ") {
-            Some(("bm25" | "bm25plus", rest)) => format!("{name} needs {rest}"),
+            Some(("bm25", rest)) => format!("{name} needs {rest}"),
             _ => msg,
         }),
         e => e,
     };
-    run(py, &m, |s| core::bm25plus(s, axis, &w).map_err(named))
+    run(py, &m, |s| core::bm25(s, axis, &w).map_err(named))
 }
 
 /// Every stored value of a canonical copy becomes 1.0.

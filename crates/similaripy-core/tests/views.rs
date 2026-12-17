@@ -250,13 +250,12 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
             Op::Request(idx, hist, k) => {
                 let names: Vec<&str> = idx.iter().map(|&i| NAMES[i]).collect();
                 let views = table.load();
-                let mut models = vec![];
-                let resolved = views.resolve(&names, &mut models);
+                let models = views.models(&names);
                 if let Some(missing) = names.iter().find(|n| !r.contains_key(*n)) {
-                    prop_assert_eq!(reason(resolved), Reason::UnknownView, "{}", missing);
+                    prop_assert_eq!(reason(models), Reason::UnknownView, "{}", missing);
                     continue;
                 }
-                resolved.unwrap();
+                let models = models.unwrap();
                 // The same AND as include / exclude lists.
                 let (mut include, mut exclude): (Option<BTreeSet<i64>>, BTreeSet<i64>) =
                     (None, BTreeSet::new());
@@ -275,7 +274,7 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                 let include: Option<Vec<i64>> = include.map(|s| s.into_iter().collect());
                 let exclude: Vec<i64> = exclude.into_iter().collect();
                 let base = Request {
-                    ids: hist,
+                    history: hist,
                     k: *k,
                     ..Default::default()
                 };
@@ -292,7 +291,7 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
                 )
                 .unwrap();
                 let by_lists = Request {
-                    ids: hist,
+                    history: hist,
                     k: *k,
                     include_ids: include.as_deref(),
                     exclude_ids: Some(&exclude),
@@ -357,14 +356,8 @@ fn names_limits_and_errors() {
     t.set("v", ViewKind::Include, &[1, 2]).unwrap();
     let names = vec!["v"; MAX_VIEWS + 1];
     let views = t.load();
-    let mut out = vec![];
-    assert_eq!(
-        reason(views.resolve(&names, &mut out)),
-        Reason::TooManyViews
-    );
-    out.clear();
-    views.resolve(&names[..MAX_VIEWS], &mut out).unwrap();
-    assert_eq!(out.len(), MAX_VIEWS);
+    assert_eq!(reason(views.models(&names)), Reason::TooManyViews);
+    assert_eq!(views.models(&names[..MAX_VIEWS]).unwrap().len(), MAX_VIEWS);
     assert_eq!(reason(t.update("w", &[1], &[])), Reason::UnknownView);
     assert_eq!(reason(t.update("v", &[3, 1], &[2, 3])), Reason::ViewUpdate);
     // No change: empty lists, ids already in or out; version and modified kept.

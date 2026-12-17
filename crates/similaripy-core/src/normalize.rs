@@ -8,7 +8,7 @@
 //! order as the transpose's row would); `log`, IDF and the BM25 terms in f64;
 //! one rounding to f32 per stored value. Matches similaripy 0.7.0 within rtol
 //! 1e-5 (`benchmarks/parity_normalization.py`), not bitwise; BM25 changed on
-//! purpose (always-positive IDF, TF without `(k1 + 1)`: see `bm25plus`).
+//! purpose (always-positive IDF, TF without `(k1 + 1)`: see `bm25`).
 
 use rayon::prelude::*;
 
@@ -210,24 +210,19 @@ pub fn tfidf(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     Ok(m.without_zeros())
 }
 
-/// BM25+ of a canonical copy of `m` (`delta = 0` is plain BM25); the
-/// documents are its rows (`Axis::Rows`) or its columns, the terms the other
-/// side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
+/// BM25 of a canonical copy of `m`, or BM25+ (`w.delta > 0`; Python's
+/// `bm25plus` is `delta: 1.0`). The documents are its rows (`Axis::Rows`) or
+/// its columns, the terms the other side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
 /// the TF part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it
 /// is in [0, 1); 0.7.0's values are `(k1 + 1)` times these with
 /// `delta / (k1 + 1)`. A weight of 0 is dropped. Errors: `logbase` not finite
 /// or <= 1, `k1` or `delta` not finite or < 0, `b` outside [0, 1], an input
 /// `canonical` rejects, a value not finite or < 0.
-pub fn bm25plus(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
+pub fn bm25(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
     let Bm25 { k1, b, delta, .. } = *w;
     check_weighting(w.logbase, k1, b, delta)?;
     let mut m = canonical(m)?;
-    // Python's two functions: `bm25` passes delta 0
-    check_values(
-        if delta == 0.0 { "bm25" } else { "bm25plus" },
-        &m.data,
-        true,
-    )?;
+    check_values("bm25", &m.data, true)?;
     if m.data.is_empty() {
         return Ok(m); // no document has a length: the average would be 0 / 0
     }
@@ -774,7 +769,7 @@ mod tests {
         let out = tfidf(sparse(&m, 2), Axis::Rows, &w).unwrap();
         assert_eq!((out.indptr, out.indices), (vec![0, 0, 1], vec![0]));
         assert!(out.data[0] > 0.0);
-        let out = bm25plus(
+        let out = bm25(
             sparse(&m, 2),
             Axis::Rows,
             &Bm25 {
@@ -799,7 +794,7 @@ mod tests {
         let neg = (vec![0i64, 2], vec![0i32, 1], vec![1.0f32, -1.0]);
         let e = msg(tfidf(sparse(&neg, 2), Axis::Rows, &Tfidf::default()));
         assert!(e.contains("tfidf needs non-negative values"), "{e}");
-        let e = msg(bm25plus(sparse(&neg, 2), Axis::Rows, &Bm25::default()));
+        let e = msg(bm25(sparse(&neg, 2), Axis::Rows, &Bm25::default()));
         assert!(
             e.starts_with("invalid input: bm25 needs non-negative"),
             "{e}"
@@ -808,8 +803,8 @@ mod tests {
             delta: 1.0,
             ..Bm25::default()
         };
-        let e = msg(bm25plus(sparse(&neg, 2), Axis::Rows, &plus));
-        assert!(e.contains("bm25plus needs non-negative values"), "{e}");
+        let e = msg(bm25(sparse(&neg, 2), Axis::Rows, &plus));
+        assert!(e.contains("bm25 needs non-negative values"), "{e}");
         let pos = (vec![0i64, 2], vec![0i32, 1], vec![1.0f32, 2.0]);
         let bm = |k1, b, delta, logbase| {
             let w = Bm25 {
@@ -819,7 +814,7 @@ mod tests {
                 logbase,
                 ..Bm25::default()
             };
-            bm25plus(sparse(&pos, 2), Axis::Rows, &w)
+            bm25(sparse(&pos, 2), Axis::Rows, &w)
         };
         assert!(bm(1.2, 0.75, 1.0, std::f64::consts::E).is_ok());
         for (args, want) in [
@@ -898,7 +893,7 @@ mod tests {
                     idf,
                     ..Bm25::default()
                 };
-                ops.push(Box::new(move |m, a| bm25plus(m, a, &b).unwrap()));
+                ops.push(Box::new(move |m, a| bm25(m, a, &b).unwrap()));
             }
         }
         ops

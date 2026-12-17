@@ -858,10 +858,9 @@ impl App {
         let keeps = limits.history_policy != HistoryPolicy::Reject;
         (cut > 0 && q.exclude_history && keeps).then(|| {
             let kept = limits.history_kept(n);
-            let ids = q.ids;
             [
-                &ids[..kept.start],
-                &ids[kept.end..],
+                &q.history[..kept.start],
+                &q.history[kept.end..],
                 exclude.unwrap_or_default(),
             ]
             .concat()
@@ -947,10 +946,10 @@ impl App {
         self.check_k(q.k)?;
         // Built before `query` (outside the compute timer, as score's):
         // `query` cuts the same ids (`Limits::history_kept`).
-        let exclude = self.cut_exclude(q, q.ids.len(), q.exclude_ids);
+        let exclude = self.cut_exclude(q, q.history.len(), q.exclude_ids);
         let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
         let e = Endpoint::Recommend;
-        self.single(m, p, e, q.ids, q.weights, views, call, encode)
+        self.single(m, p, e, q.history, q.weights, views, call, encode)
     }
 
     /// The scores of `ids` (at most `limits.max_score_ids`) for a history:
@@ -971,7 +970,7 @@ impl App {
         self.single(m, p, Endpoint::Score, history, weights, views, call, encode)
     }
 
-    /// Many histories with `q`'s options (its `ids` / `weights` unused):
+    /// Many histories with `q`'s options (its `history` / `weights` unused):
     /// the batch size and `k` checked, then each query through the single
     /// call's path (`batch`; its include_ids / exclude_ids per query, as a
     /// single call's: no mask of the whole catalog; query u's answer = the
@@ -993,7 +992,7 @@ impl App {
         let e = Endpoint::RecommendBatch;
         self.batch(m, p, e, views, queries.len(), |c, u, spent| {
             let (history, weights) = queries[u];
-            let one = Request { ids: history, ..*q };
+            let one = Request { history, ..*q };
             let exclude = self.cut_exclude(&one, history.len(), q.exclude_ids);
             let call = recommend_call(q, exclude.as_deref().or(q.exclude_ids));
             let h = self.query(m, c, history, weights, views, call, spent)?;
@@ -1039,7 +1038,7 @@ impl App {
         let q: Query = parse(body)?;
         let weights = f32s(q.weights);
         let req = Request {
-            ids: &q.history,
+            history: &q.history,
             weights: weights.as_deref(),
             k: q.k.unwrap_or(default_k()),
             exclude_history: q.exclude_history,
@@ -1197,7 +1196,7 @@ impl App {
         request_id: &str,
     ) -> Result<pb::RecommendResponse, Fail> {
         let req = Request {
-            ids: &q.history,
+            history: &q.history,
             // proto3: an empty list is not sent; unweighted
             weights: (!q.weights.is_empty()).then_some(&q.weights[..]),
             k: q.k.map_or(default_k(), |k| k as usize),
@@ -1347,7 +1346,7 @@ impl App {
         let (mut out_ids, mut out_scores) = (Vec::new(), Vec::new());
         for include in [None, Some(&ids[..])] {
             let req = Request {
-                ids: &ids,
+                history: &ids,
                 k: self.cfg.limits.max_k.min(WARM_HISTORY),
                 include_ids: include,
                 ..Default::default()
@@ -1357,8 +1356,8 @@ impl App {
         // The candidate buffer at the usual largest size.
         let items = ext(self.cfg.limits.max_score_ids.min(WARM_SCORE_IDS));
         let req = ScoreRequest {
-            ids: &ids,
-            items: &items,
+            history: &ids,
+            ids: &items,
             ..Default::default()
         };
         w.score(model, &req, &mut out_scores)?;
@@ -1556,7 +1555,7 @@ fn recommend_call<'a>(
 + 'a {
     move |w, model, views, c, ids, scores| {
         let req = Request {
-            ids: c.ids,
+            history: c.ids,
             weights: c.weights,
             exclude_ids: exclude,
             views,
@@ -1574,9 +1573,9 @@ fn score_call(
 + '_ {
     move |w, model, views, c, _, scores| {
         let req = ScoreRequest {
-            ids: c.ids,
+            history: c.ids,
             weights: c.weights,
-            items,
+            ids: items,
             views,
         };
         w.score(model, &req, scores)
