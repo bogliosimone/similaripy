@@ -344,8 +344,7 @@ def time_decay(
             raise ValueError(f"reference must be a time or 'user_latest', got {reference!r}")
         if users is None:
             raise ValueError("reference='user_latest' needs users (one id per event)")
-        codes, n_users = _user_codes(users, t.size)
-        age = _core.user_ages(users=codes, n_users=n_users, t=t, kind="latest")
+        ref, by_user = 0.0, _user_codes(users, t.size)
     else:
         if users is not None:
             raise ValueError("users applies to reference='user_latest' only")
@@ -357,8 +356,8 @@ def time_decay(
         if (ref.dtype.kind == "M") != dates:  # e.g. ms timestamps vs a date: every age wrong, silently
             raise TypeError("reference and timestamps must both be datetimes or both be numbers (same units)")
         ref = float((ref - np.datetime64(0, "s")) / np.timedelta64(1, "s")) if dates else float(ref)
-        age = ref - t
-    return _core.decay_weights(age=age, shape=shape, scale=scale, exponent=exponent)
+        by_user = None
+    return _core.time_decay(timestamps=t, reference=ref, users=by_user, shape=shape, scale=scale, exponent=exponent)
 
 
 def rank_decay(
@@ -419,5 +418,4 @@ def rank_decay(
         codes, n_users = np.zeros(t.size, dtype=np.int32), 1
     else:
         codes, n_users = _user_codes(users, np.asarray(users).size if t is None else t.size)
-    age = _core.user_ages(users=codes, n_users=n_users, t=t, kind="rank")
-    return _core.decay_weights(age=age, shape=shape, scale=scale, exponent=exponent)
+    return _core.rank_decay(users=codes, n_users=n_users, timestamps=t, shape=shape, scale=scale, exponent=exponent)

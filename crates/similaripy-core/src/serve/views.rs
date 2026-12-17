@@ -477,8 +477,9 @@ impl ViewTable {
         Mask::new(&self.base, kind, list)
     }
 
-    /// Creates or replaces view `name` (rule 4's whole replace). The same
-    /// kind and mask as now: no change (version and modified kept).
+    /// Creates or replaces view `name`: 1-64 of `a-z 0-9 _ -` (safe in URLs
+    /// and metric labels), else `Reason::ViewName`. The same kind and mask as
+    /// now: no change (version and modified kept).
     pub fn set(&self, name: &str, kind: ViewKind, ids: &[i64]) -> Result<Change, Error> {
         check_name(name)?;
         let (mask, given, unknown) = self.mask_of_ids(kind, ids);
@@ -495,8 +496,8 @@ impl ViewTable {
     }
 
     /// Adds `add` to and removes `remove` from view `name`'s list, in one
-    /// change (rule 4). Errors: no such view; an id in both. Nothing changed
-    /// (empty lists, ids already in or out): no change.
+    /// change. Errors: no such view; an id in both. Nothing changed (empty
+    /// lists, ids already in or out): no change.
     pub fn update(&self, name: &str, add: &[i64], remove: &[i64]) -> Result<Change, Error> {
         check_name(name)?;
         let (mut a, mut r) = (add.to_vec(), remove.to_vec());

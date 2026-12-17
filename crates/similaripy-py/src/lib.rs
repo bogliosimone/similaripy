@@ -193,7 +193,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(group_interactions, m)?)?;
     m.add_function(wrap_pyfunction!(normalize::normalize, m)?)?;
     m.add_function(wrap_pyfunction!(normalize::tfidf, m)?)?;
-    m.add_function(wrap_pyfunction!(normalize::decay_weights, m)?)?;
-    m.add_function(wrap_pyfunction!(normalize::user_ages, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize::time_decay, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize::rank_decay, m)?)?;
     m.add_function(wrap_pyfunction!(normalize::bm25plus, m)?)
 }

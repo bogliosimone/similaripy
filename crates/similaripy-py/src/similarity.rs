@@ -386,6 +386,7 @@ pub(crate) fn preset<'py>(
             "dice" => Options::dice(),
             "p3alpha" => Options::p3alpha(a),
             "rp3beta" => Options::rp3beta(a, b),
+            "s_plus" => Options::s_plus(),
             _ => return Err(PyValueError::new_err(format!("unknown preset {name:?}"))),
         })
     };

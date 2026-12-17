@@ -11,7 +11,7 @@ names:
 
 | Rust module | Python module | What |
 |---|---|---|
-| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs grouped; event decay weights |
+| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs grouped; time and rank decay weights per event |
 | `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
 | `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
 | `serving` | `similaripy.serving` (`SparseKNN`) | a model built from S, named views, single and batch requests, saved models |
@@ -22,7 +22,8 @@ similarity and parameter; the Rust names follow the Python ones.
 ## Presets
 
 Each Python similarity is an `Options` preset with the same weights (the
-Python functions take theirs from these). The other options go on top by
+Python functions take theirs from these; `s_plus` keeps its own defaults, equal
+to `Options::s_plus()`). The other options go on top by
 struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.0), ..Options::rp3beta(0.8, 0.6) }`.
 
 | Python | Rust |
@@ -35,7 +36,7 @@ struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.
 | `tversky(alpha, beta)` | `Options::tversky(alpha, beta)` |
 | `p3alpha(alpha)` | `Options::p3alpha(alpha)` |
 | `rp3beta(alpha, beta)` | `Options::rp3beta(alpha, beta)` |
-| `s_plus(...)` | `Options { .. }`, every field |
+| `s_plus(...)` | `Options::s_plus()`, any field on top |
 
 ## Example
 

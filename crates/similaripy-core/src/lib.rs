@@ -39,7 +39,7 @@ pub use block::perf_cores;
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod preprocessing {
-    pub use crate::normalize::{Decay, UserAge, user_ages};
+    pub use crate::normalize::{Decay, Reference, rank_decay, time_decay};
     pub use crate::prep::{
         Csr, Duplicates, Indices, Interactions, Sparse, Values, canonical, group_interactions,
     };
@@ -70,9 +70,10 @@ pub mod serving {
     /// Views restored in a given state (pickles, the server's views store).
     #[doc(hidden)]
     pub use crate::serve::views::Mask;
-    pub use crate::serve::views::{
-        Change, Modified, Record, View, ViewKind, ViewTable, Views, valid_name,
-    };
+    /// The server's check of a view name before it reaches a `ViewTable`.
+    #[doc(hidden)]
+    pub use crate::serve::views::valid_name;
+    pub use crate::serve::views::{Change, Modified, Record, View, ViewKind, ViewTable, Views};
     pub use crate::serve::{
         BatchRequest, Build, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
         ScoreRequest, ScoredLists, Stats, Worker, recommend_batch, score_batch,
@@ -116,7 +117,7 @@ pub enum Reason {
     TooManyViews,
     /// No view by that name (a request, an update, a delete, a get).
     UnknownView,
-    /// A view name outside the one rule (`serving::valid_name`).
+    /// A view name outside the one rule (`serving::ViewTable::set`).
     ViewName,
     /// A view kind other than include / exclude.
     ViewKind,

@@ -133,7 +133,8 @@ pub enum Shrink {
     Additive(f32),
 }
 
-/// The `s_plus` arguments. Defaults: dot product, k = 100, every row.
+/// The `s_plus` arguments. Defaults: dot product, k = 100, every row
+/// (Python's `s_plus` defaults: `Options::s_plus()`).
 #[derive(Debug)]
 pub struct Options<'a> {
     /// Neighbors per row: the top-k scores kept in each output row. Reserves
@@ -242,8 +243,9 @@ impl Options<'_> {
 }
 
 /// The classic similarities as `Options` presets: the same weights as the
-/// Python functions of the same name (which take theirs from here). The
-/// other options go on top by struct update:
+/// Python functions of the same name (which take theirs from here; `s_plus`
+/// keeps its own equal defaults, tested). The other options go on top by
+/// struct update:
 ///
 /// ```
 /// use similaripy_core::similarity::{Options, Shrink};
@@ -317,6 +319,21 @@ impl Options<'_> {
             popularity_row_exponent: 0.0,
             popularity_neighbor_exponent: beta,
             ..Self::p3alpha(alpha)
+        }
+    }
+
+    /// S-Plus as Python's `s_plus` starts: half Tversky (1, 1), half
+    /// cosine. Once `popularity_weight` is set, both popularities are sums,
+    /// raised to 1 (row) and 0.3 (neighbor).
+    pub fn s_plus() -> Self {
+        Self {
+            tversky_weight: 0.5,
+            cosine_weight: 0.5,
+            popularity_row: Popularity::Sum,
+            popularity_neighbor: Popularity::Sum,
+            popularity_row_exponent: 1.0,
+            popularity_neighbor_exponent: 0.3,
+            ..Self::default()
         }
     }
 }

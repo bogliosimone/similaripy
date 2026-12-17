@@ -163,42 +163,51 @@ fn curve(shape: &str, scale: f64, exponent: Option<f64>) -> PyResult<prep::Decay
     .map_err(to_py)
 }
 
-/// The f32 decay weight of each age (`Decay::weights`).
+/// `preprocessing::time_decay`: ages from each user's latest event with
+/// `users` (codes, number of users), else from `reference`.
 #[pyfunction]
-#[pyo3(signature = (*, age, shape, scale, exponent))]
-pub fn decay_weights<'py>(
+#[pyo3(signature = (*, timestamps, reference, users, shape, scale, exponent))]
+pub fn time_decay<'py>(
     py: Python<'py>,
-    age: PyReadonlyArray1<'py, f64>,
+    timestamps: PyReadonlyArray1<'py, f64>,
+    reference: f64,
+    users: Option<(PyReadonlyArray1<'py, i32>, usize)>,
     shape: &str,
     scale: f64,
     exponent: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f32>>> {
     let curve = curve(shape, scale, exponent)?;
-    let age = age.as_slice()?;
-    let w = py.detach(|| curve.weights(age)).map_err(to_py)?;
+    let t = timestamps.as_slice()?;
+    let reference = match &users {
+        Some((users, n_users)) => prep::Reference::UserLatest {
+            users: users.as_slice()?,
+            n_users: *n_users,
+        },
+        None => prep::Reference::At(reference),
+    };
+    let w = py
+        .detach(|| with_pool(0, || prep::time_decay(t, reference, &curve)))
+        .map_err(to_py)?;
     Ok(w.into_pyarray(py))
 }
 
-/// The age of each event within its user's events (`preprocessing::user_ages`):
-/// `kind` "latest" (needs t) | "rank".
+/// `preprocessing::rank_decay`.
 #[pyfunction]
-#[pyo3(signature = (*, users, n_users, t, kind))]
-pub fn user_ages<'py>(
+#[pyo3(signature = (*, users, n_users, timestamps, shape, scale, exponent))]
+pub fn rank_decay<'py>(
     py: Python<'py>,
     users: PyReadonlyArray1<'py, i32>,
     n_users: usize,
-    t: Option<PyReadonlyArray1<'py, f64>>,
-    kind: &str,
-) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let kind = match kind {
-        "latest" => prep::UserAge::SinceLatest,
-        "rank" => prep::UserAge::Rank,
-        _ => return Err(PyValueError::new_err(format!("unknown kind '{kind}'"))),
-    };
+    timestamps: Option<PyReadonlyArray1<'py, f64>>,
+    shape: &str,
+    scale: f64,
+    exponent: Option<f64>,
+) -> PyResult<Bound<'py, PyArray1<f32>>> {
+    let curve = curve(shape, scale, exponent)?;
     let users = users.as_slice()?;
-    let t = t.as_ref().map(|t| t.as_slice()).transpose()?;
-    let ages = py
-        .detach(|| with_pool(0, || prep::user_ages(users, n_users, t, kind)))
+    let t = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
+    let w = py
+        .detach(|| with_pool(0, || prep::rank_decay(users, n_users, t, &curve)))
         .map_err(to_py)?;
-    Ok(ages.into_pyarray(py))
+    Ok(w.into_pyarray(py))
 }
