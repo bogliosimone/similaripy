@@ -9,7 +9,7 @@ use pyo3::types::PyDict;
 
 use similaripy_core::preprocessing::{self as prep, Csr, Indices, Sparse, Values};
 use similaripy_core::similarity::{
-    self as core, ColumnOrder, Options, Phase, Popularity, Progress, Selector, Shrink, Similarity,
+    self as core, ColumnOrder, Options, Phase, Popularity, Progress, Selector, Shrink,
 };
 
 use crate::progress::ProgressBar;
@@ -335,22 +335,14 @@ pub(crate) fn similarity<'py>(
         column_order,
     };
     let bar = progress.as_ref().map(|b| b.get());
-    let out: Similarity = py
-        .detach(|| {
-            with_pool(num_threads, || {
-                // Separate instantiations: without a bar the kernel has no per-row branch.
-                match bar {
-                    Some(bar) => core::similarity_with_progress(s1, s2, o, bar),
-                    None => core::similarity(s1, s2, o),
-                }
-            })
-        })
+    let (s, kernel_seconds) = py
+        .detach(|| with_pool(num_threads, || core::similarity_timed(s1, s2, o, bar)))
         .map_err(to_py)?;
     Ok((
-        out.csr.indptr.into_pyarray(py),
-        out.csr.indices.into_pyarray(py),
-        out.csr.data.into_pyarray(py),
-        out.kernel_seconds,
+        s.indptr.into_pyarray(py),
+        s.indices.into_pyarray(py),
+        s.data.into_pyarray(py),
+        kernel_seconds,
     ))
 }
 

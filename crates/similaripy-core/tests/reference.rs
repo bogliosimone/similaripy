@@ -537,7 +537,7 @@ mod driver {
             return Ok(());
         }
         let out = res.map_err(|e| TestCaseError::fail(format!("{}: {e}", c.cfg.name)))?;
-        let csr = &out.csr;
+        let csr = &out;
         prop_assert_eq!(csr.indptr.len(), r + 1);
         let (a, b, x, y) = prepare(c);
         let m = b.len();
@@ -661,7 +661,7 @@ mod driver {
     }
 
     #[test]
-    fn phases_rows_and_kernel_time() {
+    fn phases_and_rows() {
         use similaripy_core::similarity::{Phase, Progress, similarity_with_progress};
         #[derive(Default)]
         struct Seen {
@@ -697,9 +697,8 @@ mod driver {
             1,
             "duplicate target rows computed once"
         );
-        assert_eq!(out.csr.indptr, [0, 0, 1]);
-        assert_eq!((out.csr.indices, out.csr.data), (vec![0], vec![6.0]));
-        assert!(out.kernel_seconds >= 0.0);
+        assert_eq!(out.indptr, [0, 0, 1]);
+        assert_eq!((out.indices, out.data), (vec![0], vec![6.0]));
     }
 
     // binary + an l1 step (here the neighbor side only): the values after it
@@ -767,7 +766,7 @@ mod driver {
         let clean = csr(&[&[0.0, 3.0, 1.0], &[2.0, 0.0, 0.0]]);
         let m2 = csr(&[&[1.0, 0.0], &[1.0, 1.0], &[0.0, 1.0]]);
         let run = |m1| similarity(m1, m2.sparse(), Options::cosine()).unwrap();
-        let (a, b) = (run(messy).csr, run(clean.sparse()).csr);
+        let (a, b) = (run(messy), run(clean.sparse()));
         assert_eq!((&a.indptr, &a.indices), (&b.indptr, &b.indices));
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert_eq!(bits(&a.data), bits(&b.data));
@@ -784,7 +783,7 @@ mod driver {
             csr(&[&[1.0, 0.0], &[2.0, 1.0], &[0.0, 4.0]]),
         );
         let bits = |o: Options| {
-            let out = similarity(x.sparse(), y.sparse(), o).unwrap().csr;
+            let out = similarity(x.sparse(), y.sparse(), o).unwrap();
             (
                 out.indices,
                 out.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
@@ -836,7 +835,7 @@ mod driver {
             let x = csr(&[&[1.0, 1.0, 1.0, 0.0]]);
             let y = csr(&[&[1.0], &[0.0], &[0.0], &[1.0]]);
             let out = similarity(x.sparse(), y.sparse(), o).unwrap();
-            let got = out.csr.data[0] as f64;
+            let got = out.data[0] as f64;
             assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
         }
     }

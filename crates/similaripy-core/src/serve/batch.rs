@@ -110,7 +110,7 @@ impl Default for BatchRequest<'_> {
 }
 
 /// Many histories, each scored as a `ScoreRequest`: `weights` aligned with
-/// `histories.ids`, user u's items `items`' list u, `views` for every user.
+/// `histories.ids`, user u's items `ids`' list u, `views` for every user.
 /// `Default`: no users.
 #[derive(Debug, Default)]
 pub struct ScoreBatchRequest<'a> {
@@ -119,7 +119,7 @@ pub struct ScoreBatchRequest<'a> {
     /// One finite weight per `histories.ids` entry; None = all 1.0.
     pub weights: Option<&'a [f32]>,
     /// The items to score, one list per user.
-    pub items: Lists<'a>,
+    pub ids: Lists<'a>,
     /// More views, for every user (`Request::views`).
     pub views: &'a [&'a Model],
 }
@@ -182,7 +182,7 @@ fn row(
 ) -> Result<Vec<(u32, f32)>, Error> {
     let r = b.histories.span(u);
     let req = Request {
-        ids: &b.histories.ids[r.clone()],
+        history: &b.histories.ids[r.clone()],
         weights: b.weights.map(|w| &w[r]),
         k: b.k,
         exclude_history: b.exclude_history,
@@ -218,7 +218,7 @@ fn assemble(model: &Model, rows: Vec<Vec<(u32, f32)>>) -> ScoredLists {
 
 /// `Worker::score` per user on the current rayon pool (user u's scores
 /// equal its scores of that history and items bit for bit), flat: aligned with
-/// `items.ids` (user u's at `items.offsets[u]..items.offsets[u + 1]`).
+/// `b.ids.ids` (user u's at `b.ids.offsets[u]..b.ids.offsets[u + 1]`).
 /// The block is resolved once, for the pool's threads.
 pub fn score_batch(
     model: &Model,
@@ -228,20 +228,20 @@ pub fn score_batch(
     let &ScoreBatchRequest {
         histories,
         weights,
-        items,
+        ids,
         views,
     } = b;
     let users = users(histories, weights)?;
-    items.check("items", users)?;
+    ids.check("ids", users)?;
     check_views(model, views)?;
     let block = block_size.resolve(model.core.n_active, rayon::current_num_threads());
     // user u's request
     let request = |u: usize| {
         let r = histories.span(u);
         ScoreRequest {
-            ids: &histories.ids[r.clone()],
+            history: &histories.ids[r.clone()],
             weights: weights.map(|w| &w[r]),
-            items: items.get(u),
+            ids: ids.get(u),
             views,
         }
     };

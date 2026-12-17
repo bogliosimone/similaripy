@@ -67,6 +67,16 @@ def test_rank_decay_matches_reference(shape, with_t):
     np.testing.assert_allclose(w, np.float32(ref), rtol=1e-6)
 
 
+def test_user_id_dtypes_and_layouts():
+    t = np.array([1.0, 5.0, 9.0, 4.0])
+    users = np.array([10, 10, 10, 20])
+    unaligned = np.frombuffer(b"\0" + users.tobytes(), dtype=np.int64, offset=1)
+    assert not unaligned.flags.aligned
+    for u in (*(users.astype(d) for d in (np.int32, np.uint8, np.uint64, ">i8")), np.repeat(users, 2)[::2], unaligned):
+        assert rank_decay(users=u, scale=2, shape="step").tolist() == [0.0, 1.0, 1.0, 1.0]
+        assert time_decay(t, reference="user_latest", users=u, scale=4).tolist() == [0.25, 0.5, 1.0, 1.0]
+
+
 def test_rank_decay_single_history():
     t = np.array([5.0, 1.0, 9.0, 9.0])
     assert rank_decay(timestamps=t, shape="linear", scale=4).tolist() == pytest.approx([0.5, 0.25, 0.75, 1.0])

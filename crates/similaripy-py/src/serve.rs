@@ -75,11 +75,10 @@ type Names = Option<Vec<String>>;
 /// The models of `names` in the picture `views` (both given: a request with
 /// views), borrowed for one call; else none (no allocation).
 fn models<'a>(views: Option<&'a Views>, names: &Names) -> PyResult<Vec<&'a Model>> {
-    let mut out = Vec::new();
-    if let (Some(views), Some(names)) = (views, names) {
-        views.resolve(names, &mut out).map_err(to_py)?;
+    match (views, names) {
+        (Some(views), Some(names)) => views.models(names).map_err(to_py),
+        _ => Ok(Vec::new()),
     }
-    Ok(out)
 }
 
 /// A view record as a dict: name, kind, version, modified (text), known,
@@ -355,7 +354,7 @@ impl PyModel {
         let pic = views.is_some().then(|| self.views.load());
         let views = models(pic.as_deref().map(|p| &**p), &views)?;
         let req = Request {
-            ids: ids.as_slice()?,
+            history: ids.as_slice()?,
             weights: slice(&weights)?,
             k,
             exclude_history,
@@ -435,9 +434,9 @@ impl PyModel {
         let pic = views.is_some().then(|| self.views.load());
         let views = models(pic.as_deref().map(|p| &**p), &views)?;
         let req = ScoreRequest {
-            ids: ids.as_slice()?,
+            history: ids.as_slice()?,
             weights: slice(&weights)?,
-            items: items.as_slice()?,
+            ids: items.as_slice()?,
             views: &views,
         };
         let (model, block) = (&self.model, self.block);
@@ -481,7 +480,7 @@ impl PyModel {
                         &ScoreBatchRequest {
                             histories,
                             weights,
-                            items,
+                            ids: items,
                             views: &views,
                         },
                     )

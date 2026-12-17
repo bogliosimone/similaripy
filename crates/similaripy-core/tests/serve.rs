@@ -289,7 +289,7 @@ fn req<'a>(
     exclude: Option<&'a [i64]>,
 ) -> Request<'a> {
     Request {
-        ids,
+        history: ids,
         weights: c.weights.as_deref(),
         k: c.k,
         exclude_history: c.exclude_history,
@@ -302,9 +302,9 @@ fn req<'a>(
 
 fn sreq<'a>(c: &'a Case, ids: &'a [i64], items: &'a [i64]) -> ScoreRequest<'a> {
     ScoreRequest {
-        ids,
+        history: ids,
         weights: c.weights.as_deref(),
-        items,
+        ids: items,
         ..Default::default()
     }
 }
@@ -550,7 +550,7 @@ proptest! {
             &ScoreBatchRequest {
                 histories: Lists { offsets: &[0, h, h, 2 * h], ids: &both },
                 weights: w2.as_deref(),
-                items: Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
+                ids: Lists { offsets: &[0, k, 2 * k, 2 * k], ids: &it2 },
                 views: &[],
             },
         ).unwrap();
@@ -685,7 +685,7 @@ proptest! {
             &ScoreBatchRequest {
                 histories: Lists { offsets: &offsets, ids: &both },
                 weights: w2.as_deref(),
-                items: Lists { offsets: &[0, k, 2 * k], ids: &it2 },
+                ids: Lists { offsets: &[0, k, 2 * k], ids: &it2 },
                 views: &views,
             },
         ).unwrap();
@@ -728,14 +728,14 @@ fn views_checked_and_counted() {
         (&many[..], false),
     ] {
         let r = Request {
-            ids: &[0],
+            history: &[0],
             views,
             ..Default::default()
         };
         assert_eq!(w.recommend(&m, &r, &mut out.0, &mut out.1).is_ok(), ok);
         let sr = ScoreRequest {
-            ids: &[0],
-            items: &[3],
+            history: &[0],
+            ids: &[3],
             views,
             ..Default::default()
         };
@@ -866,7 +866,7 @@ fn worker_block_and_stats() {
     assert_eq!(new(block_size(7), 8), 7); // clamped per request, kept as given
     let mut w = Worker::new(&m, BlockSize::Off, 1);
     let r = |ids, weights| Request {
-        ids,
+        history: ids,
         weights,
         k: 5,
         exclude_history: false,
@@ -877,6 +877,7 @@ fn worker_block_and_stats() {
     w.recommend(&m, &r(&[0, 3, 0, 2, 9], None), &mut out.0, &mut out.1)
         .unwrap();
     assert_eq!(out, (vec![1, 0], vec![5.0, 1.0]));
+    assert_eq!(m.recommend(&r(&[0, 3, 0, 2, 9], None)).unwrap(), out);
     // The caller's outputs are replaced, not appended to.
     w.recommend(&m, &r(&[1], None), &mut out.0, &mut out.1)
         .unwrap();
@@ -886,10 +887,11 @@ fn worker_block_and_stats() {
             .is_err()
     );
     assert_eq!(out, (vec![], vec![]), "an error leaves the outputs empty");
+    assert!(m.recommend(&r(&[1], Some(&[f32::NAN]))).is_err());
     let mut sc = vec![];
     let sr = |ids, items| ScoreRequest {
-        ids,
-        items,
+        history: ids,
+        ids: items,
         ..Default::default()
     };
     w.score(&m, &sr(&[0, 9], &[1, 2, 3]), &mut sc).unwrap();
@@ -908,9 +910,9 @@ fn worker_block_and_stats() {
             && w.score(
                 &m,
                 &ScoreRequest {
-                    ids: &[0],
+                    history: &[0],
                     weights: Some(&[f32::NAN]),
-                    items: &[1],
+                    ids: &[1],
                     ..Default::default()
                 },
                 &mut sc
@@ -934,7 +936,7 @@ fn rejects_bad_input() {
         recommend(&m, 0, r, &mut out.0, &mut out.1).map(|()| out)
     };
     let r = |ids, w| Request {
-        ids,
+        history: ids,
         weights: w,
         k: 5,
         ..Default::default()
@@ -1111,7 +1113,7 @@ fn save_load_round_trip_and_versions() {
     let rec = |m: &Model| {
         let mut out = (vec![], vec![]);
         let r = Request {
-            ids: &[10],
+            history: &[10],
             k: 5,
             ..Default::default()
         };
@@ -1217,7 +1219,7 @@ fn loads_the_committed_format_1_model() {
         let m = load(&dir, mmap).unwrap();
         let mut out = (vec![], vec![]);
         let r = Request {
-            ids: &[20, 40],
+            history: &[20, 40],
             k: 3,
             ..Default::default()
         };

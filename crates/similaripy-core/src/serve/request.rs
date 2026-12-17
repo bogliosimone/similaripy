@@ -36,9 +36,9 @@ pub const MAX_VIEWS: usize = 8;
 /// no rules: set what differs, `..Default::default()` for the rest.
 #[derive(Debug)]
 pub struct Request<'a> {
-    /// The history: the items the user interacted with.
-    pub ids: &'a [i64],
-    /// One finite weight per id; None = all 1.0.
+    /// The items the user interacted with.
+    pub history: &'a [i64],
+    /// One finite weight per history id; None = all 1.0.
     pub weights: Option<&'a [f32]>,
     /// Items returned at most.
     pub k: usize,
@@ -63,7 +63,7 @@ pub struct Request<'a> {
 impl Default for Request<'_> {
     fn default() -> Self {
         Self {
-            ids: &[],
+            history: &[],
             weights: None,
             k: 10,
             exclude_history: true,
@@ -79,12 +79,12 @@ impl Default for Request<'_> {
 /// `views` as `Request::views` (an item one of them excludes scores 0.0).
 #[derive(Debug, Default)]
 pub struct ScoreRequest<'a> {
-    /// The history.
-    pub ids: &'a [i64],
-    /// One finite weight per id; None = all 1.0.
+    /// The items the user interacted with.
+    pub history: &'a [i64],
+    /// One finite weight per history id; None = all 1.0.
     pub weights: Option<&'a [f32]>,
     /// The items to score, in the output's order.
-    pub items: &'a [i64],
+    pub ids: &'a [i64],
     /// More views of the served model (`Request::views`).
     pub views: &'a [&'a Model],
 }
@@ -146,6 +146,21 @@ impl Stats {
 /// once warm a request allocates nothing but what the caller's outputs grow.
 /// Any model can be served (buffers grow to the largest one); the block is
 /// resolved once, for the model given to `new` (a new model = new workers).
+///
+/// ```
+/// use similaripy_core::BlockSize;
+/// use similaripy_core::preprocessing::Sparse;
+/// use similaripy_core::serving::{Build, Model, Request, Worker};
+/// let s = Sparse::coo((3, 3), &[0i32, 0], &[1i32, 2], &[0.5f32, 0.9]);
+/// let model = Model::new(s, &Build::default())?;
+/// // In each serving thread (2 here): one worker, the same two buffers.
+/// let mut worker = Worker::new(&model, BlockSize::Auto, 2);
+/// let (mut ids, mut scores) = (Vec::new(), Vec::new());
+/// let request = Request { history: &[0], ..Request::default() };
+/// worker.recommend(&model, &request, &mut ids, &mut scores)?;
+/// assert_eq!(ids, [2, 1]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub struct Worker {
     /// Taken out for a request, put back only on a normal return: a panic
     /// mid-request drops the dirty scratch instead of reusing it (G4).
@@ -155,7 +170,7 @@ pub struct Worker {
     stats: Stats,
     /// `recommend`'s results in internal ids, before the id map.
     out: Vec<(u32, f32)>,
-    /// `score`'s candidates: (internal id, position in `items`).
+    /// `score`'s candidates: (internal id, position in `ids`).
     cand: Vec<(u32, u32)>,
 }
 
@@ -239,9 +254,9 @@ impl Worker {
         out: &mut Vec<(u32, f32)>,
     ) -> Result<(), Error> {
         self.stats.requests += 1;
-        self.stats.ids += req.ids.len() as u64;
+        self.stats.ids += req.history.len() as u64;
         if let Some(w) = req.weights {
-            if w.len() != req.ids.len() {
+            if w.len() != req.history.len() {
                 self.stats.errors += 1;
                 return refused(Reason::Weights, "len(weights) != len(history)");
             }
@@ -263,8 +278,8 @@ impl Worker {
         Ok(())
     }
 
-    /// The scores of `req.items` for one history into `out` (replaced),
-    /// aligned with the items (duplicates repeated): `sum_i w_i * S[i, j]`,
+    /// The scores of `req.ids` for one history into `out` (replaced),
+    /// aligned with them (duplicates repeated): `sum_i w_i * S[i, j]`,
     /// the same bits as `recommend`'s score of j (same accumulation; the block
     /// size changes no column's addition order). No top-K, no threshold. 0.0
     /// for items the model doesn't have, items with no column (e.g. outside a
@@ -278,16 +293,16 @@ impl Worker {
         out: &mut Vec<f32>,
     ) -> Result<(), Error> {
         self.stats.requests += 1;
-        self.stats.ids += req.ids.len() as u64;
+        self.stats.ids += req.history.len() as u64;
         out.clear();
-        if let Err(e) = check_weights(req.ids, req.weights).and_then(|()| match req.views {
+        if let Err(e) = check_weights(req.history, req.weights).and_then(|()| match req.views {
             [] => Ok(()),
             v => check_views(model, v),
         }) {
             self.stats.errors += 1;
             return Err(e);
         }
-        out.resize(req.items.len(), 0.0);
+        out.resize(req.ids.len(), 0.0);
         let mut s = self.scratch.take().unwrap_or_default();
         let known = s.score(model, self.block, req, &mut self.cand, out);
         self.stats.known_ids += known as u64;
@@ -296,8 +311,35 @@ impl Worker {
     }
 }
 
+impl Model {
+    /// The top `req.k` items of one history and their scores, best first:
+    /// `Worker::recommend` on a worker the calling thread keeps, block size
+    /// `Auto`. A server gives each of its threads a `Worker`: block size
+    /// chosen, outputs reused, counters.
+    ///
+    /// Errors: weights not finite or not one per history id, more than
+    /// `MAX_VIEWS` views, a view of another model.
+    ///
+    /// ```
+    /// use similaripy_core::preprocessing::Sparse;
+    /// use similaripy_core::serving::{Build, Model, Request};
+    /// // Item 0's neighbors: item 1 (0.5) and item 2 (0.9).
+    /// let s = Sparse::coo((3, 3), &[0i32, 0], &[1i32, 2], &[0.5f32, 0.9]);
+    /// let model = Model::new(s, &Build::default())?;
+    /// let (ids, scores) = model.recommend(&Request { history: &[0], ..Request::default() })?;
+    /// assert_eq!((ids, scores), (vec![2, 1], vec![0.9, 0.5]));
+    /// # Ok::<(), similaripy_core::Error>(())
+    /// ```
+    pub fn recommend(&self, req: &Request) -> Result<(Vec<i64>, Vec<f32>), Error> {
+        let block = BlockSize::Auto.resolve(self.core.n_active, usize::MAX);
+        let (mut ids, mut scores) = (Vec::new(), Vec::new());
+        recommend(self, block, req, &mut ids, &mut scores)?;
+        Ok((ids, scores))
+    }
+}
+
 thread_local! {
-    /// The calling thread's implicit worker (the free functions: Python,
+    /// The calling thread's implicit worker (`Model::recommend`, Python,
     /// batches); its block is set per call by the caller's resolved one.
     static WORKER: Cell<Option<Worker>> = const { Cell::new(None) };
 }
@@ -314,9 +356,9 @@ pub(super) fn with_worker<R>(block: usize, f: impl FnOnce(&mut Worker) -> R) -> 
 
 // ponytail: `recommend_internal` keeps its own copy: calling this moved its
 // register allocation (asm check, score session).
-fn check_weights(ids: &[i64], weights: Option<&[f32]>) -> Result<(), Error> {
+fn check_weights(history: &[i64], weights: Option<&[f32]>) -> Result<(), Error> {
     if let Some(w) = weights {
-        if w.len() != ids.len() {
+        if w.len() != history.len() {
             return refused(Reason::Weights, "len(weights) != len(history)");
         }
         if !w.iter().all(|x| x.is_finite()) {
@@ -379,7 +421,7 @@ impl Scratch {
     fn run(&mut self, m: &Model, block: usize, req: &Request, out: &mut Vec<(u32, f32)>) -> usize {
         self.hist.clear();
         m.core
-            .lookup_into::<false>(req.ids, req.weights, &mut self.hist);
+            .lookup_into::<false>(req.history, req.weights, &mut self.hist);
         let known = self.hist.len();
         canonicalize::<false>(&mut self.hist);
         self.blocked.clear();
@@ -465,7 +507,7 @@ impl Scratch {
         block
     }
 
-    /// Scores of `req.items` into `out` (zeros, one per item): see
+    /// Scores of `req.ids` into `out` (zeros, one per id): see
     /// `Worker::score`. Returns how many history ids the model has.
     fn score(
         &mut self,
@@ -475,12 +517,12 @@ impl Scratch {
         cand: &mut Vec<(u32, u32)>,
         out: &mut [f32],
     ) -> usize {
-        // (internal id, position in `items`) of the candidates with a slot the
+        // (internal id, position in `ids`) of the candidates with a slot the
         // view allows, by internal id: the gather walks it block by block.
         // The worker's, not a scratch field (recommend's Scratch layout, and
         // so its asm, stays as it is).
         cand.clear();
-        cand.extend(req.items.iter().enumerate().filter_map(|(pos, &id)| {
+        cand.extend(req.ids.iter().enumerate().filter_map(|(pos, &id)| {
             let i = m.core.internal(id)?;
             let allowed = |v: &Model| {
                 // SAFETY: i < n_items; every mask holds words(n_items) words
@@ -497,7 +539,7 @@ impl Scratch {
         // Looked up even with no candidate: `known` stays exact (the
         // server's `history.unknown`).
         m.core
-            .lookup_into::<true>(req.ids, req.weights, &mut self.hist);
+            .lookup_into::<true>(req.history, req.weights, &mut self.hist);
         let known = self.hist.len();
         let Some(&(last, _)) = cand.last() else {
             return known;
@@ -1061,7 +1103,7 @@ mod tests {
         let s = Sparse::csr((3, 3), &indptr, &indices, &data);
         let m = Model::with_order(s, vec![0, 1, 2], None).unwrap();
         let req = |include| Request {
-            ids: &[0],
+            history: &[0],
             k: 5,
             include_ids: Some(include),
             ..Default::default()

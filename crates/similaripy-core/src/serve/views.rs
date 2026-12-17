@@ -5,7 +5,7 @@
 //! these can be recommended) or exclude (never these). It is held as one
 //! mask, a `Model` view of the served model (its allowed bits: the list for
 //! include, the complement for exclude), so a request names views and runs
-//! the unchanged request path over `&[&Model]` (`Views::resolve`). Ids the
+//! the unchanged request path over `&[&Model]` (`Views::models`). Ids the
 //! model doesn't know are ignored (counted as `unknown`).
 //!
 //! Reads take no lock: `ViewTable::load` is one pointer load (`arc-swap`), and
@@ -354,27 +354,34 @@ pub struct Views {
 }
 
 impl Views {
-    /// The models of `names` (at most `MAX_VIEWS`, each in the table)
-    /// appended to `out`, for `Request::views`.
-    pub fn resolve<'a, S: AsRef<str>>(
-        &'a self,
-        names: &[S],
-        out: &mut Vec<&'a Model>,
-    ) -> Result<(), Error> {
+    /// The models of `names` (at most `MAX_VIEWS`, each in the table), for
+    /// `Request::views`.
+    ///
+    /// ```
+    /// use similaripy_core::preprocessing::Sparse;
+    /// use similaripy_core::serving::{Build, Model, Request, ViewKind, ViewTable};
+    /// let s = Sparse::coo((3, 3), &[0i32, 0], &[1i32, 2], &[0.5f32, 0.9]);
+    /// let model = Model::new(s, &Build::default())?;
+    /// let table = ViewTable::new(&model);
+    /// table.set("in-stock", ViewKind::Include, &[1])?;
+    /// let views = table.load(); // the views as they are now
+    /// let in_stock = views.models(&["in-stock"])?;
+    /// let request = Request { history: &[0], views: &in_stock, ..Request::default() };
+    /// assert_eq!(model.recommend(&request)?.0, [1]);
+    /// # Ok::<(), similaripy_core::Error>(())
+    /// ```
+    pub fn models<S: AsRef<str>>(&self, names: &[S]) -> Result<Vec<&Model>, Error> {
         if names.len() > MAX_VIEWS {
             return refused(
                 Reason::TooManyViews,
                 format!("views: at most {MAX_VIEWS} per request"),
             );
         }
-        for name in names {
-            let name = name.as_ref();
-            match self.views.get(name) {
-                Some(v) => out.push(v.model()),
-                None => return no_view(name),
-            }
-        }
-        Ok(())
+        let model = |name: &S| match self.views.get(name.as_ref()) {
+            Some(v) => Ok(v.model()),
+            None => no_view(name.as_ref()),
+        };
+        names.iter().map(model).collect()
     }
 
     /// The view named `name`.

@@ -338,28 +338,18 @@ impl Options<'_> {
     }
 }
 
-/// The result: an `n_rows x n_cols` canonical CSR (at most k entries per
-/// row, rows sorted by column, no zeros; rows not targeted are empty) and
-/// the kernel's wall time.
-#[derive(Debug)]
-#[non_exhaustive]
-pub struct Similarity {
-    /// The top-K scores.
-    pub csr: Csr,
-    /// The kernel's wall time, in seconds.
-    pub kernel_seconds: f64,
-}
-
 /// Top-`k` scores of `m1 · m2` rows (m1's columns index m2's rows; the
 /// output has m2's columns), normalized as `o` says, on the current rayon
 /// pool. Both inputs are copied into canonical form first
 /// (`preprocessing::canonical`): any order, duplicates and zeros are fine.
+/// Returns an m1 rows x m2 columns canonical CSR: at most k entries per row,
+/// rows not in `Options::rows` empty.
 ///
 /// Errors: shapes that don't match, an input `canonical` rejects, invalid
 /// options, values not finite, the score rules on signed / weighted input,
 /// values out of float32 range for a pre-scaled score.
-pub fn similarity(m1: Sparse, m2: Sparse, o: Options) -> Result<Similarity, Error> {
-    run(m1, m2, o, &|| {}, |_| {})
+pub fn similarity(m1: Sparse, m2: Sparse, o: Options) -> Result<Csr, Error> {
+    similarity_timed(m1, m2, o, None::<&()>).map(|r| r.0)
 }
 
 /// `similarity` reporting to `progress`: each phase, then each finished row.
@@ -368,11 +358,27 @@ pub fn similarity_with_progress<P: Progress + ?Sized>(
     m2: Sparse,
     o: Options,
     progress: &P,
-) -> Result<Similarity, Error> {
-    run(m1, m2, o, &|| progress.row(), |p| progress.phase(p))
+) -> Result<Csr, Error> {
+    similarity_timed(m1, m2, o, Some(progress)).map(|r| r.0)
 }
 
-/// The driver. `similarity` passes zero-sized no-op closures: the kernel's
+/// Either of the two, with the kernel's wall time in seconds: the binding's
+/// call (the benchmarks' kernel phase).
+#[doc(hidden)]
+pub fn similarity_timed<P: Progress + ?Sized>(
+    m1: Sparse,
+    m2: Sparse,
+    o: Options,
+    progress: Option<&P>,
+) -> Result<(Csr, f64), Error> {
+    // Separate instantiations: without a display the kernel has no per-row branch.
+    match progress {
+        Some(p) => run(m1, m2, o, &|| p.row(), |phase| p.phase(phase)),
+        None => run(m1, m2, o, &|| {}, |_| {}),
+    }
+}
+
+/// The driver. Without a display it gets zero-sized no-op closures: the kernel's
 /// instantiation without a display captures nothing (a `&()` would shift its
 /// registers and block layout; checked in the release disassembly).
 fn run<F: Fn() + Sync>(
@@ -381,7 +387,7 @@ fn run<F: Fn() + Sync>(
     o: Options,
     on_row: &F,
     on_phase: impl Fn(Phase),
-) -> Result<Similarity, Error> {
+) -> Result<(Csr, f64), Error> {
     on_phase(Phase::Prep);
     let ((n_rows, inner), (inner2, n_cols)) = (m1.shape(), m2.shape());
     if inner != inner2 {
@@ -477,15 +483,13 @@ fn run<F: Fn() + Sync>(
     for i in 0..n_rows {
         indptr[i + 1] += indptr[i];
     }
-    Ok(Similarity {
-        csr: Csr {
-            indptr,
-            indices: out.cols,
-            data: out.values,
-            n_cols,
-        },
-        kernel_seconds,
-    })
+    let csr = Csr {
+        indptr,
+        indices: out.cols,
+        data: out.values,
+        n_cols,
+    };
+    Ok((csr, kernel_seconds))
 }
 
 fn pattern<'a>(
