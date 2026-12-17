@@ -904,6 +904,7 @@ pub fn similaripy_core::similarity::Options<'_>::dot_product() -> Self
 pub fn similaripy_core::similarity::Options<'_>::jaccard() -> Self
 pub fn similaripy_core::similarity::Options<'_>::p3alpha(f32) -> Self
 pub fn similaripy_core::similarity::Options<'_>::rp3beta(f32, f32) -> Self
+pub fn similaripy_core::similarity::Options<'_>::s_plus() -> Self
 pub fn similaripy_core::similarity::Options<'_>::tversky(f32, f32) -> Self
 impl core::default::Default for similaripy_core::similarity::Options<'_>
 pub fn similaripy_core::similarity::Options<'_>::default() -> Self

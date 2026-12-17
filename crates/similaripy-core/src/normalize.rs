@@ -62,9 +62,11 @@ pub enum IdfMode {
     Unary,
     /// `log(N / df)`.
     Base,
-    /// `log(N / (1 + df))`.
+    /// `log(N / (1 + df))`: negative for a term in every document, 0 for
+    /// one in all but one (its entries are dropped).
     Smooth,
-    /// `log((N - df) / df)`; 0 for a term in every document.
+    /// `log((N - df) / df)`: negative for df > N/2, but 0 for a term in
+    /// every document.
     Prob,
     /// `log(1 + (N - df + 0.5) / (df + 0.5))`, always > 0 (Lucene, bm25s).
     Bm25,
@@ -362,7 +364,7 @@ enum Shape {
 }
 
 /// The curves. Errors: `scale` NaN or <= 0 (infinite = no decay), a power
-/// exponent not finite or <= 0.
+/// exponent not finite, <= 0 or too small for an f64 (below about 0.001).
 impl Decay {
     /// 0.5^(age / half_life).
     pub fn exponential(half_life: f64) -> Result<Self, Error> {
@@ -394,7 +396,16 @@ impl Decay {
             Shape::Power(p) if !(p > 0.0 && p.is_finite()) => {
                 return bad(format!("exponent must be finite and > 0, got {p}"));
             }
-            Shape::Power(p) => (std::f64::consts::LN_2 / p).exp_m1(),
+            Shape::Power(p) => {
+                let c = (std::f64::consts::LN_2 / p).exp_m1();
+                if c.is_infinite() {
+                    // inf * 0 would make the weight at age 0 NaN
+                    return bad(format!(
+                        "exponent is too small (use 0.001 or more), got {p}"
+                    ));
+                }
+                c
+            }
             _ => 0.0,
         };
         Ok(Decay { shape, scale, c })
@@ -674,6 +685,8 @@ mod tests {
         assert!(Decay::linear(0.0).is_err());
         assert!(Decay::step(f64::NAN).is_err());
         assert!(Decay::power(1.0, 0.0).is_err());
+        assert!(Decay::power(1.0, 9e-4).is_err()); // 2^(1/p) past f64
+        assert_eq!(Decay::power(1.0, 1e-3).unwrap().weight(0.0), 1.0);
         let w = |d: Decay| d.weight(20.0);
         let e = w(Decay::exponential(10.0).unwrap()); // 2^-2 (Miri adds noise to exp)
         assert!((e - 0.25).abs() < 1e-12);

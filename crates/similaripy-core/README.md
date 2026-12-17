@@ -22,7 +22,8 @@ similarity and parameter; the Rust names follow the Python ones.
 ## Presets
 
 Each Python similarity is an `Options` preset with the same weights (the
-Python functions take theirs from these). The other options go on top by
+Python functions take theirs from these; `s_plus` keeps its own defaults, equal
+to `Options::s_plus()`). The other options go on top by
 struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.0), ..Options::rp3beta(0.8, 0.6) }`.
 
 | Python | Rust |
@@ -35,7 +36,7 @@ struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.
 | `tversky(alpha, beta)` | `Options::tversky(alpha, beta)` |
 | `p3alpha(alpha)` | `Options::p3alpha(alpha)` |
 | `rp3beta(alpha, beta)` | `Options::rp3beta(alpha, beta)` |
-| `s_plus(...)` | `Options { .. }`, every field |
+| `s_plus(...)` | `Options::s_plus()`, any field on top |
 
 ## Example
 

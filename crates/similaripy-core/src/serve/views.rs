@@ -496,8 +496,8 @@ impl ViewTable {
     }
 
     /// Adds `add` to and removes `remove` from view `name`'s list, in one
-    /// change (rule 4). Errors: no such view; an id in both. Nothing changed
-    /// (empty lists, ids already in or out): no change.
+    /// change. Errors: no such view; an id in both. Nothing changed (empty
+    /// lists, ids already in or out): no change.
     pub fn update(&self, name: &str, add: &[i64], remove: &[i64]) -> Result<Change, Error> {
         check_name(name)?;
         let (mut a, mut r) = (add.to_vec(), remove.to_vec());

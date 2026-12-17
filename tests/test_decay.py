@@ -137,6 +137,7 @@ def test_event_level_offline_equals_online():
         (lambda: time_decay([1.0, 2.0], reference="user_latest", users=[1], scale=1), ValueError, "one id per event"),
         (lambda: time_decay([1.0], reference=1, scale=1, exponent=2.0), ValueError, "shape='power' only"),
         (lambda: time_decay([1.0], reference=1, shape="power", scale=1, exponent=0), ValueError, "exponent must"),
+        (lambda: time_decay([1.0], reference=1, shape="power", scale=1, exponent=1e-4), ValueError, "too small"),
         (lambda: time_decay([1.0], reference=1, shape="gauss", scale=1), ValueError, "shape must be one of"),
         (lambda: time_decay([1.0], reference=1, scale=0), ValueError, "scale must be > 0"),
         (lambda: time_decay([1.0], reference=1, scale=math.nan), ValueError, "scale must be > 0"),

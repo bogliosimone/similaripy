@@ -1,3 +1,5 @@
+import inspect
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
@@ -489,6 +491,13 @@ def test_presets_keep_the_old_weights(name, args):
     for key, value in want.items():  # equal as float32: the kernel's precision
         same = got[key] == value if isinstance(value, str) else np.float32(got[key]) == np.float32(value)
         assert same, (key, got[key], value)
+
+
+def test_s_plus_defaults_are_the_rust_preset():
+    defaults = inspect.signature(sim.s_plus).parameters
+    for key, value in sim._core.preset("s_plus").items():
+        want = defaults[key].default
+        assert value == (want if isinstance(want, str) else np.float32(want)), key
 
 
 def test_preset_returns_the_callers_values_only_where_it_uses_them():
