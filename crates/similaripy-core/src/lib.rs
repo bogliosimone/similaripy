@@ -40,9 +40,11 @@ pub use block::perf_cores;
 /// ```
 pub mod preprocessing {
     pub use crate::normalize::{Decay, Reference, rank_decay, time_decay};
+    /// `interactions_to_urm` after the ids are numbered: the binding's.
+    #[doc(hidden)]
+    pub use crate::prep::group_interactions;
     pub use crate::prep::{
-        Csr, Duplicates, Indices, Interactions, Sparse, Values, canonical, group_interactions,
-        interactions_to_urm,
+        Csr, Duplicates, Indices, Interactions, Sparse, Values, canonical, interactions_to_urm,
     };
 }
 

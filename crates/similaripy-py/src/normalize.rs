@@ -164,14 +164,14 @@ fn curve(shape: &str, scale: f64, exponent: Option<f64>) -> PyResult<prep::Decay
 }
 
 /// `preprocessing::time_decay`: ages from each user's latest event with
-/// `users` (codes, number of users), else from `reference`.
+/// `users` (ids), else from `reference`.
 #[pyfunction]
 #[pyo3(signature = (*, timestamps, reference, users, shape, scale, exponent))]
 pub fn time_decay<'py>(
     py: Python<'py>,
     timestamps: PyReadonlyArray1<'py, f64>,
     reference: f64,
-    users: Option<(PyReadonlyArray1<'py, i32>, usize)>,
+    users: Option<PyReadonlyArray1<'py, i64>>,
     shape: &str,
     scale: f64,
     exponent: Option<f64>,
@@ -179,10 +179,7 @@ pub fn time_decay<'py>(
     let curve = curve(shape, scale, exponent)?;
     let t = timestamps.as_slice()?;
     let reference = match &users {
-        Some((users, n_users)) => prep::Reference::UserLatest {
-            users: users.as_slice()?,
-            n_users: *n_users,
-        },
+        Some(users) => prep::Reference::UserLatest(users.as_slice()?),
         None => prep::Reference::At(reference),
     };
     let w = py
@@ -193,11 +190,10 @@ pub fn time_decay<'py>(
 
 /// `preprocessing::rank_decay`.
 #[pyfunction]
-#[pyo3(signature = (*, users, n_users, timestamps, shape, scale, exponent))]
+#[pyo3(signature = (*, users, timestamps, shape, scale, exponent))]
 pub fn rank_decay<'py>(
     py: Python<'py>,
-    users: PyReadonlyArray1<'py, i32>,
-    n_users: usize,
+    users: PyReadonlyArray1<'py, i64>,
     timestamps: Option<PyReadonlyArray1<'py, f64>>,
     shape: &str,
     scale: f64,
@@ -207,7 +203,7 @@ pub fn rank_decay<'py>(
     let users = users.as_slice()?;
     let t = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
     let w = py
-        .detach(|| with_pool(0, || prep::rank_decay(users, n_users, t, &curve)))
+        .detach(|| with_pool(0, || prep::rank_decay(users, t, &curve)))
         .map_err(to_py)?;
     Ok(w.into_pyarray(py))
 }

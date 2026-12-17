@@ -276,12 +276,11 @@ def _check_shape(shape: str, exponent) -> None:
         raise ValueError(f"exponent applies to shape='power' only, got shape={shape!r}")
 
 
-def _user_codes(users, n: int) -> tuple[np.ndarray, int]:
+def _user_ids(users, n: int) -> np.ndarray:
     ids = _check_ids("users", users)
     if ids.shape != (n,):
         raise ValueError(f"users must have one id per event ({n}), got shape {ids.shape}")
-    vocab, codes = _codes("users", ids)
-    return codes, vocab.size
+    return np.require(ids, np.int64, ["C", "A"])  # aligned too: the binding reads it in place
 
 
 def time_decay(
@@ -344,7 +343,7 @@ def time_decay(
             raise ValueError(f"reference must be a time or 'user_latest', got {reference!r}")
         if users is None:
             raise ValueError("reference='user_latest' needs users (one id per event)")
-        ref, by_user = 0.0, _user_codes(users, t.size)
+        ref, by_user = 0.0, _user_ids(users, t.size)
     else:
         if users is not None:
             raise ValueError("users applies to reference='user_latest' only")
@@ -415,7 +414,7 @@ def rank_decay(
         t = _timestamps(timestamps, np.size(timestamps))
     if users is None:
         assert t is not None
-        codes, n_users = np.zeros(t.size, dtype=np.int32), 1
+        ids = np.zeros(t.size, dtype=np.int64)
     else:
-        codes, n_users = _user_codes(users, np.asarray(users).size if t is None else t.size)
-    return _core.rank_decay(users=codes, n_users=n_users, timestamps=t, shape=shape, scale=scale, exponent=exponent)
+        ids = _user_ids(users, np.asarray(users).size if t is None else t.size)
+    return _core.rank_decay(users=ids, timestamps=t, shape=shape, scale=scale, exponent=exponent)

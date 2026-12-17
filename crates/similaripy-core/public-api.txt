@@ -187,9 +187,7 @@ impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocess
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Indices<'a>
 #[non_exhaustive] pub enum similaripy_core::preprocessing::Reference<'a>
 pub similaripy_core::preprocessing::Reference::At(f64)
-pub similaripy_core::preprocessing::Reference::UserLatest
-pub similaripy_core::preprocessing::Reference::UserLatest::n_users: usize
-pub similaripy_core::preprocessing::Reference::UserLatest::users: &'a [i32]
+pub similaripy_core::preprocessing::Reference::UserLatest(&'a [i64])
 impl<'a> core::clone::Clone for similaripy_core::preprocessing::Reference<'a>
 pub fn similaripy_core::preprocessing::Reference<'a>::clone(&self) -> Self
 impl<'a> core::clone::TrivialClone for similaripy_core::preprocessing::Reference<'a>
@@ -271,25 +269,26 @@ impl core::marker::Unpin for similaripy_core::preprocessing::Decay
 impl core::marker::UnsafeUnpin for similaripy_core::preprocessing::Decay
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Decay
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Decay
-pub struct similaripy_core::preprocessing::Interactions<'a, I>
-pub similaripy_core::preprocessing::Interactions::items: &'a [I]
+pub struct similaripy_core::preprocessing::Interactions<'a>
+pub similaripy_core::preprocessing::Interactions::items: &'a [i64]
 pub similaripy_core::preprocessing::Interactions::timestamps: core::option::Option<&'a [f64]>
-pub similaripy_core::preprocessing::Interactions::users: &'a [I]
+pub similaripy_core::preprocessing::Interactions::users: &'a [i64]
 pub similaripy_core::preprocessing::Interactions::values: core::option::Option<&'a [f64]>
-impl<'a, I: core::clone::Clone> core::clone::Clone for similaripy_core::preprocessing::Interactions<'a, I>
-pub fn similaripy_core::preprocessing::Interactions<'a, I>::clone(&self) -> Self
-impl<'a, I: core::default::Default> core::default::Default for similaripy_core::preprocessing::Interactions<'a, I>
-pub fn similaripy_core::preprocessing::Interactions<'a, I>::default() -> Self
-impl<'a, I: core::fmt::Debug> core::fmt::Debug for similaripy_core::preprocessing::Interactions<'a, I>
-pub fn similaripy_core::preprocessing::Interactions<'a, I>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl<'a, I: core::marker::Copy> core::marker::Copy for similaripy_core::preprocessing::Interactions<'a, I>
-impl<'a, I> core::marker::Freeze for similaripy_core::preprocessing::Interactions<'a, I>
-impl<'a, I> core::marker::Send for similaripy_core::preprocessing::Interactions<'a, I> where I: core::marker::Sync
-impl<'a, I> core::marker::Sync for similaripy_core::preprocessing::Interactions<'a, I> where I: core::marker::Sync
-impl<'a, I> core::marker::Unpin for similaripy_core::preprocessing::Interactions<'a, I>
-impl<'a, I> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Interactions<'a, I>
-impl<'a, I> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Interactions<'a, I> where I: core::panic::unwind_safe::RefUnwindSafe
-impl<'a, I> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Interactions<'a, I> where I: core::panic::unwind_safe::RefUnwindSafe
+impl<'a> core::clone::Clone for similaripy_core::preprocessing::Interactions<'a>
+pub fn similaripy_core::preprocessing::Interactions<'a>::clone(&self) -> Self
+impl<'a> core::clone::TrivialClone for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::default::Default for similaripy_core::preprocessing::Interactions<'a>
+pub fn similaripy_core::preprocessing::Interactions<'a>::default() -> Self
+impl<'a> core::fmt::Debug for similaripy_core::preprocessing::Interactions<'a>
+pub fn similaripy_core::preprocessing::Interactions<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Freeze for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Send for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Sync for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::Unpin for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Interactions<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Interactions<'a>
 pub struct similaripy_core::preprocessing::Sparse<'a>
 impl<'a> similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::Sparse<'a>::coo((usize, usize), impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Values<'a>>) -> Self
@@ -311,9 +310,9 @@ impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Sparse<'a
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::canonical(similaripy_core::preprocessing::Sparse<'_>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
-pub fn similaripy_core::preprocessing::group_interactions(&similaripy_core::preprocessing::Interactions<'_, i32>, (usize, usize), similaripy_core::preprocessing::Duplicates) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::group_interactions(&[i32], &[i32], core::option::Option<&[f64]>, core::option::Option<&[f64]>, (usize, usize), similaripy_core::preprocessing::Duplicates) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::interactions_to_urm(&similaripy_core::preprocessing::Interactions<'_>, similaripy_core::preprocessing::Duplicates) -> core::result::Result<(similaripy_core::preprocessing::Csr, alloc::vec::Vec<i64>, alloc::vec::Vec<i64>), similaripy_core::Error>
-pub fn similaripy_core::preprocessing::rank_decay(&[i32], usize, core::option::Option<&[f64]>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::rank_decay(&[i64], core::option::Option<&[f64]>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::time_decay(&[f64], similaripy_core::preprocessing::Reference<'_>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
 pub mod similaripy_core::serving
 #[non_exhaustive] pub enum similaripy_core::serving::Layout

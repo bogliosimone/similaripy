@@ -13,7 +13,7 @@
 use rayon::prelude::*;
 
 use crate::Error;
-use crate::prep::{Csr, LEAF_NNZ, Sparse, canonical, par_leaves_one};
+use crate::prep::{Csr, LEAF_NNZ, Sparse, canonical, codes, par_leaves_one};
 
 /// What a normalization treats as one vector (a document, for the term
 /// weightings): each row (Python's `axis=1`) or each column (`axis=0`).
@@ -443,27 +443,21 @@ impl Decay {
 pub enum Reference<'a> {
     /// A time, the same for every event, in the timestamps' units.
     At(f64),
-    /// Each user's latest event.
-    UserLatest {
-        /// Each event's user code, in `0..n_users`.
-        users: &'a [i32],
-        /// The number of users.
-        n_users: usize,
-    },
+    /// Each user's latest event, from each event's user id (any i64 ids).
+    UserLatest(&'a [i64]),
 }
 
 /// The weight of each event of a log (or of one live history) from its age
 /// in time, `reference` - timestamp, in input order. An event after the
 /// reference (clock skew) has age 0. Errors: timestamps or ages not finite,
-/// one user per event missing, a user code out of range.
+/// not one user per event, more than 2^31 - 1 distinct users.
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Decay, Reference, time_decay};
-/// let (users, days) = ([0, 0, 0, 1], [1.0, 5.0, 9.0, 4.0]);
+/// let (users, days) = ([10, 10, 10, 20], [1.0, 5.0, 9.0, 4.0]);
 /// let decay = Decay::exponential(4.0)?; // half-life: 4 days
 /// assert_eq!(time_decay(&days, Reference::At(9.0), &decay)?[..3], [0.25, 0.5, 1.0]);
-/// let latest = Reference::UserLatest { users: &users, n_users: 2 };
-/// assert_eq!(time_decay(&days, latest, &decay)?, [0.25, 0.5, 1.0, 1.0]);
+/// assert_eq!(time_decay(&days, Reference::UserLatest(&users), &decay)?, [0.25, 0.5, 1.0, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub fn time_decay(
@@ -474,9 +468,9 @@ pub fn time_decay(
     check_timestamps(timestamps)?;
     let ages = match reference {
         Reference::At(t) => timestamps.iter().map(|x| t - x).collect(),
-        Reference::UserLatest { users, n_users } => {
+        Reference::UserLatest(users) => {
             check_one_per_event(timestamps, users)?;
-            user_ages(users, n_users, |events, ages| {
+            user_ages(users, |events, ages| {
                 let times = events.iter().map(|&e| timestamps[e]);
                 let latest = times.clone().fold(f64::NEG_INFINITY, f64::max);
                 for (age, t) in ages.iter_mut().zip(times) {
@@ -490,21 +484,25 @@ pub fn time_decay(
 
 /// The weight of each event of a log from its recency rank within its
 /// user's events (0 = the latest, 1 = the one before, ...), in input order.
-/// `users`: each event's user code, in `0..n_users`. `timestamps` order a
-/// user's events (equal ones: the later in input order is the more recent);
-/// None = input order, oldest first. Errors: timestamps not finite or not one
-/// per event, a user code out of range.
+/// `users`: each event's user id (any i64 ids; one live history: the same id
+/// for every event). `timestamps` order a user's events (equal ones: the later
+/// in input order is the more recent); None = input order, oldest first.
+/// Errors: timestamps not finite or not one per event, more than 2^31 - 1
+/// distinct users.
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Decay, rank_decay};
 /// // Each user's 2 latest events.
-/// let w = rank_decay(&[0, 0, 0, 1], 2, None, &Decay::step(2.0)?)?;
+/// let w = rank_decay(&[10, 10, 10, 20], None, &Decay::step(2.0)?)?;
 /// assert_eq!(w, [0.0, 1.0, 1.0, 1.0]);
+/// // One live history, ordered by its timestamps: one id for every event.
+/// let t = [3.0, 1.0, 2.0];
+/// let w = rank_decay(&vec![0; t.len()], Some(&t), &Decay::step(2.0)?)?;
+/// assert_eq!(w, [1.0, 0.0, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub fn rank_decay(
-    users: &[i32],
-    n_users: usize,
+    users: &[i64],
     timestamps: Option<&[f64]>,
     decay: &Decay,
 ) -> Result<Vec<f32>, Error> {
@@ -512,7 +510,7 @@ pub fn rank_decay(
         check_one_per_event(t, users)?;
         check_timestamps(t)?;
     }
-    let ages = user_ages(users, n_users, |events, ages| {
+    let ages = user_ages(users, |events, ages| {
         let n = events.len();
         let Some(t) = timestamps else {
             for (k, age) in ages.iter_mut().enumerate() {
@@ -536,7 +534,7 @@ fn check_timestamps(t: &[f64]) -> Result<(), Error> {
     Err(Error::InvalidInput("timestamps must be finite".into()))
 }
 
-fn check_one_per_event(t: &[f64], users: &[i32]) -> Result<(), Error> {
+fn check_one_per_event(t: &[f64], users: &[i64]) -> Result<(), Error> {
     if t.len() == users.len() {
         return Ok(());
     }
@@ -549,19 +547,13 @@ fn check_one_per_event(t: &[f64], users: &[i32]) -> Result<(), Error> {
 
 /// Each event's age within its user's events, in input order: `age` fills
 /// one user's ages from that user's event indices (input order). A counting
-/// sort by user (stable), then the users in parallel. Peak: ~3 x 8 bytes per
-/// event.
-fn user_ages(
-    users: &[i32],
-    n_users: usize,
-    age: impl Fn(&[usize], &mut [f64]) + Sync,
-) -> Result<Vec<f64>, Error> {
-    if users.iter().any(|&u| u < 0 || u as usize >= n_users) {
-        return Err(Error::InvalidInput("user code out of range".into()));
-    }
+/// sort by user (stable), then the users in parallel. Peak: ~28 bytes per
+/// event + ~40 per user.
+fn user_ages(users: &[i64], age: impl Fn(&[usize], &mut [f64]) + Sync) -> Result<Vec<f64>, Error> {
+    let (n_users, users) = codes("users", users).map(|(ids, codes)| (ids.len(), codes))?;
     let n = users.len();
     let mut start = vec![0usize; n_users + 1];
-    for &u in users {
+    for &u in &users {
         start[u as usize + 1] += 1;
     }
     for u in 0..n_users {
@@ -693,35 +685,32 @@ mod tests {
 
     #[test]
     fn time_and_rank_decay_rules() {
-        // users 1, 0, 1, 1; t 5, 7, 9, 9 (a tie in user 1); weight = 1 - age / 8
-        let (users, t) = ([1, 0, 1, 1], [5.0, 7.0, 9.0, 9.0]);
+        // users 7, -2, 7, 7; t 5, 7, 9, 9 (a tie in user 7); weight = 1 - age / 8
+        let (users, t) = ([7, -2, 7, 7], [5.0, 7.0, 9.0, 9.0]);
         let d = Decay::linear(8.0).unwrap();
-        let latest = |users| Reference::UserLatest { users, n_users: 2 };
         let at = |x| time_decay(&t, Reference::At(x), &d);
         assert_eq!(at(9.0).unwrap(), [0.5, 0.75, 1.0, 1.0]);
         assert_eq!(at(7.0).unwrap(), [0.75, 1.0, 1.0, 1.0]); // after the reference: age 0
         assert_eq!(
-            time_decay(&t, latest(&users), &d).unwrap(),
+            time_decay(&t, Reference::UserLatest(&users), &d).unwrap(),
             [0.5, 1.0, 1.0, 1.0]
         );
-        let rank = |t| rank_decay(&users, 2, t, &d);
+        let rank = |t| rank_decay(&users, t, &d);
         assert_eq!(rank(None).unwrap(), [0.75, 1.0, 0.875, 1.0]);
         // tie: the later row is the more recent
         assert_eq!(rank(Some(&t[..])).unwrap(), [0.75, 1.0, 0.875, 1.0]);
         let newest_first = rank(Some(&[9.0, 7.0, 5.0, 1.0][..])).unwrap();
         assert_eq!(newest_first, [1.0, 1.0, 0.875, 0.75]);
         assert!(time_decay(&[], Reference::At(0.0), &d).unwrap().is_empty());
-        assert!(rank_decay(&[], 0, None, &d).unwrap().is_empty());
+        assert!(rank_decay(&[], None, &d).unwrap().is_empty());
 
         let nan = [5.0, f64::NAN, 9.0, 9.0];
         assert!(at(f64::NAN).is_err());
         assert!(time_decay(&nan, Reference::At(9.0), &d).is_err());
-        assert!(time_decay(&nan, latest(&users), &d).is_err());
+        assert!(time_decay(&nan, Reference::UserLatest(&users), &d).is_err());
         assert!(rank(Some(&nan[..])).is_err());
-        assert!(time_decay(&t, latest(&users[..3]), &d).is_err());
+        assert!(time_decay(&t, Reference::UserLatest(&users[..3]), &d).is_err());
         assert!(rank(Some(&t[..3])).is_err());
-        assert!(time_decay(&t, latest(&[0, 0, 0, 2]), &d).is_err());
-        assert!(rank_decay(&[-1], 2, None, &d).is_err());
     }
 
     #[test]

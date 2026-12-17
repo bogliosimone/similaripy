@@ -1,6 +1,6 @@
 //! Input prep: canonical rows (sorted, duplicates summed), the blocked
 //! kernel's column renumbering + per-row sort, and interaction logs grouped
-//! into a CSR (`group_interactions`).
+//! into a CSR (`interactions_to_urm`).
 
 use rayon::prelude::*;
 
@@ -205,7 +205,7 @@ fn par_leaves_from<I: Send, V: Send, F>(
     }
 }
 
-/// What a repeated (row, col) pair keeps in `group_interactions`.
+/// What a repeated (user, item) pair keeps in `interactions_to_urm`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Duplicates {
@@ -217,16 +217,15 @@ pub enum Duplicates {
     Last,
 }
 
-/// An interaction log: one user, one item and (optional) value and timestamp
-/// per event. Without values every event counts 1; timestamps only order
-/// `Duplicates::First` / `Last`. `I` = i64: your ids (`interactions_to_urm`);
-/// i32: row and column numbers (`group_interactions`).
+/// An interaction log in your own ids: one user, one item and (optional)
+/// value and timestamp per event. Without values every event counts 1;
+/// timestamps only order `Duplicates::First` / `Last`.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Interactions<'a, I = i64> {
-    /// Each event's user (its row).
-    pub users: &'a [I],
-    /// Each event's item (its column).
-    pub items: &'a [I],
+pub struct Interactions<'a> {
+    /// Each event's user id.
+    pub users: &'a [i64],
+    /// Each event's item id.
+    pub items: &'a [i64],
     /// Each event's value; None = 1 per event.
     pub values: Option<&'a [f64]>,
     /// Each event's timestamp.
@@ -247,63 +246,86 @@ pub struct Interactions<'a, I = i64> {
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
-/// Duplicates, stored pairs and errors as `group_interactions`; also an error
-/// past 2^31 - 1 distinct users or items.
+/// Values are summed in input order; a pair whose value is 0 in f32 isn't
+/// stored. Errors: lengths that differ, a value or timestamp not finite, more
+/// than 2^31 - 1 distinct users or items.
 pub fn interactions_to_urm(
     log: &Interactions,
     duplicates: Duplicates,
 ) -> Result<(Csr, Vec<i64>, Vec<i64>), Error> {
     let (user_ids, users) = codes("users", log.users)?;
     let (item_ids, items) = codes("items", log.items)?;
-    let log = Interactions {
-        users: &users,
-        items: &items,
-        values: log.values,
-        timestamps: log.timestamps,
-    };
-    let urm = group_interactions(&log, (user_ids.len(), item_ids.len()), duplicates)?;
+    let shape = (user_ids.len(), item_ids.len());
+    let urm = group_interactions(
+        &users,
+        &items,
+        log.values,
+        log.timestamps,
+        shape,
+        duplicates,
+    )?;
     Ok((urm, user_ids, item_ids))
 }
 
-/// (sorted distinct ids, each id's position among them): `np.unique`'s
-/// `return_inverse`.
-// ponytail: a sort + a binary search per event, in parallel; Python's `_codes`
-// has an O(n) lookup table for dense ids, port it if a large log needs it.
-fn codes(name: &str, ids: &[i64]) -> Result<(Vec<i64>, Vec<i32>), Error> {
-    let mut vocab = ids.to_vec();
-    vocab.par_sort_unstable();
-    vocab.dedup();
+/// (sorted distinct ids, each id's position among them), as Python's `_codes`:
+/// a lookup table for dense ids (range <= 2x the events), O(n); else a sort
+/// and a binary search per id.
+pub(crate) fn codes(name: &str, ids: &[i64]) -> Result<(Vec<i64>, Vec<i32>), Error> {
+    let (Some(&lo), Some(&hi)) = (ids.iter().min(), ids.iter().max()) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (mut vocab, codes): (Vec<i64>, Vec<i32>) = match hi.checked_sub(lo) {
+        Some(span) if (span as u64) < 2 * ids.len() as u64 + 1024 => {
+            let mut table = vec![-1i32; span as usize + 1];
+            for &id in ids {
+                table[(id - lo) as usize] = 0;
+            }
+            let mut vocab = Vec::new();
+            for (code, id) in table.iter_mut().zip(lo..=hi) {
+                if *code == 0 {
+                    *code = vocab.len() as i32;
+                    vocab.push(id);
+                }
+            }
+            let code = |id| table[(id - lo) as usize];
+            (vocab, ids.par_iter().map(code).collect())
+        }
+        _ => {
+            let mut vocab = ids.to_vec();
+            vocab.par_sort_unstable();
+            vocab.dedup();
+            let code = |id| vocab.partition_point(|v| v < id) as i32;
+            let codes = ids.par_iter().map(code).collect();
+            (vocab, codes)
+        }
+    };
     vocab.shrink_to_fit();
     if vocab.len() > i32::MAX as usize {
         return Err(Error::InvalidInput(format!(
-            "interactions: at most {} distinct {name} (int32 indices), got {}",
+            "at most {} distinct {name} (int32 indices), got {}",
             i32::MAX,
             vocab.len()
         )));
     }
-    let code = |id| vocab.partition_point(|v| v < id) as i32;
-    let codes = ids.par_iter().map(code).collect();
     Ok((vocab, codes))
 }
 
-/// A log of row and column numbers grouped into a canonical CSR of `shape`:
-/// a counting sort by row (stable: input order), then per row, in parallel, a stable
-/// sort by (col, timestamp) and one pass per pair: values summed in that
-/// order, or the first / last value (timestamps only order first / last).
-/// Pairs whose value is 0 in f32 aren't stored. Peak: the per-row buckets
-/// (col + value + timestamp per event) plus the output. Errors: lengths that
-/// differ, a code out of range, a value or timestamp not finite.
+/// `interactions_to_urm` on row and column numbers: a canonical CSR of
+/// `shape`. A counting sort by row (stable: input order), then per row, in
+/// parallel, a stable sort by (col, timestamp) and one pass per pair: values
+/// summed in that order, or the first / last value (timestamps only order
+/// first / last). Pairs whose value is 0 in f32 aren't stored. Peak: the
+/// per-row buckets (col + value + timestamp per event) plus the output.
+/// Errors: lengths that differ, a code out of range, a value or timestamp not
+/// finite.
 pub fn group_interactions(
-    log: &Interactions<i32>,
+    rows: &[i32],
+    cols: &[i32],
+    values: Option<&[f64]>,
+    t: Option<&[f64]>,
     shape: (usize, usize),
     duplicates: Duplicates,
 ) -> Result<Csr, Error> {
-    let Interactions {
-        users: rows,
-        items: cols,
-        values,
-        timestamps: t,
-    } = *log;
     let (n_rows, n_cols) = shape;
     let bad = |m: &str| Err(Error::InvalidInput(format!("interactions: {m}")));
     let n = rows.len();
@@ -996,6 +1018,28 @@ mod tests {
         assert!(e.to_string().contains("same length"), "{e}");
     }
 
+    // The table (dense ids) and the sort agree with a plain reference.
+    #[test]
+    fn codes_of_dense_and_sparse_ids() {
+        let check = |ids: &[i64]| {
+            let want: Vec<i64> = std::collections::BTreeSet::from_iter(ids.iter().copied())
+                .into_iter()
+                .collect();
+            let (vocab, codes) = codes("ids", ids).unwrap();
+            assert_eq!(vocab, want);
+            let back: Vec<i64> = codes.iter().map(|&c| vocab[c as usize]).collect();
+            assert_eq!(back, ids);
+        };
+        check(&[]);
+        check(&[3, -2, 3, 0, 7]); // table
+        check(&[i64::MAX, i64::MAX - 5, i64::MAX]); // table, at the end of the range
+        check(&[i64::MIN, i64::MIN + 5]);
+        check(&[0, 2 * 2 + 1023]); // table: the largest span for 2 ids
+        check(&[0, 2 * 2 + 1024]); // sort
+        check(&[5_000, 1, 5_000, 900_000]); // sort
+        check(&[i64::MAX, i64::MIN, 0]); // sort: the span overflows
+    }
+
     #[test]
     fn transpose_of_each_format() {
         // 2 x 3: (0, 1) = 2, (1, 0) = 3, (1, 2) = 4
@@ -1021,13 +1065,7 @@ mod tests {
         let cols = [2, 0, 2, 1, 1, 2];
         let vals = [1.0, 5.0, 2.0, 1.0, -1.0, 3.0];
         let t = [7.0, 1.0, 9.0, 0.0, 0.0, 7.0];
-        let log = Interactions {
-            users: &rows,
-            items: &cols,
-            values: Some(&vals),
-            timestamps: Some(&t),
-        };
-        let g = |d| group_interactions(&log, (2, 3), d).unwrap();
+        let g = |d| group_interactions(&rows, &cols, Some(&vals), Some(&t), (2, 3), d).unwrap();
         let sum = g(Duplicates::Sum);
         assert_eq!(
             (sum.indptr, sum.indices, sum.data),
@@ -1036,35 +1074,18 @@ mod tests {
         // (0, 2) by time: 1.0 @7, 3.0 @7 (tie: input order), 2.0 @9
         assert_eq!(g(Duplicates::First).data, [5.0, 1.0, 1.0]); // row 1: first = +1 (tie: input order)
         assert_eq!(g(Duplicates::Last).data, [5.0, 2.0, -1.0]);
-        let counts = Interactions {
-            users: &rows,
-            items: &cols,
-            ..Default::default()
-        };
-        let no_t = group_interactions(&counts, (2, 3), Duplicates::Sum).unwrap();
+        let no_t = group_interactions(&rows, &cols, None, None, (2, 3), Duplicates::Sum).unwrap();
         assert_eq!(
             (no_t.data, no_t.indptr),
             (vec![1.0, 3.0, 2.0], vec![0, 2, 3])
         );
-        let codes = |rows, cols| {
-            let log = Interactions {
-                users: rows,
-                items: cols,
-                ..Default::default()
-            };
-            group_interactions(&log, (1, 3), Duplicates::Sum)
-        };
-        assert!(codes(&[0], &[3]).is_err());
-        assert!(codes(&[-1], &[0]).is_err());
+        let one = |r, c| group_interactions(&[r], &[c], None, None, (1, 3), Duplicates::Sum);
+        assert!(one(0, 2).is_ok());
+        assert!(one(0, 3).is_err());
+        assert!(one(-1, 0).is_err());
         let bad = |v: f64, t: f64| {
             let (v, t) = ([v], [t]);
-            let log = Interactions {
-                users: &[0],
-                items: &[0],
-                values: Some(&v),
-                timestamps: Some(&t),
-            };
-            group_interactions(&log, (1, 1), Duplicates::Last)
+            group_interactions(&[0], &[0], Some(&v), Some(&t), (1, 1), Duplicates::Last)
                 .unwrap_err()
                 .to_string()
         };

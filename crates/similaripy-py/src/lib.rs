@@ -144,14 +144,11 @@ fn group_interactions<'py>(
     let g = py
         .detach(|| {
             with_pool(0, || {
-                let log = similaripy_core::preprocessing::Interactions {
-                    users: rows,
-                    items: cols,
-                    values,
-                    timestamps: t,
-                };
                 similaripy_core::preprocessing::group_interactions(
-                    &log,
+                    rows,
+                    cols,
+                    values,
+                    t,
                     (n_rows, n_cols),
                     duplicates,
                 )
