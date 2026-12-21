@@ -267,7 +267,7 @@ fn same_bits_as_python_recommend(policy: HistoryPolicy) {
             let want = python(
                 &reference,
                 &Request {
-                    ids: &ids[kept.clone()],
+                    history: &ids[kept.clone()],
                     weights: weights.as_deref().map(|w| &w[kept.clone()]),
                     k,
                     exclude_history,
@@ -289,7 +289,7 @@ fn defaults_when_not_sent() {
     let reference = model();
     let ids = [1000, 1007, 1014, 1070];
     let req = Request {
-        ids: &ids,
+        history: &ids,
         ..Default::default()
     };
     let want = python(&reference, &req);
@@ -337,7 +337,7 @@ fn json_f32_parsed_as_python() {
                 let got: Reply = serde_json::from_str(&text).unwrap();
                 let w = [s.parse::<f64>().unwrap() as f32];
                 let req = Request {
-                    ids: &[1000],
+                    history: &[1000],
                     weights: Some(&w),
                     k: 50,
                     ..Default::default()
@@ -1174,7 +1174,7 @@ fn no_history_cap_by_default() {
         let got: Reply = serde_json::from_str(&text).unwrap();
         assert_eq!((got.history.given, got.history.truncated), (1500, 0));
         let req = Request {
-            ids: &ids,
+            history: &ids,
             k: 7,
             ..Default::default()
         };
@@ -1503,7 +1503,7 @@ fn views_are_anded() {
             let want = python(
                 &reference,
                 &Request {
-                    ids: &ids,
+                    history: &ids,
                     k,
                     include_ids: include.as_deref(),
                     exclude_ids: exclude.as_deref(),
@@ -1530,8 +1530,8 @@ fn views_are_anded() {
             let swant = python_score(
                 &reference,
                 &similaripy_core::serving::ScoreRequest {
-                    ids: &ids,
-                    items: &items,
+                    history: &ids,
+                    ids: &items,
                     views: &extra,
                     ..Default::default()
                 },
@@ -1627,7 +1627,7 @@ fn no_view_is_the_whole_model_unknown_name_and_views_listing() {
         python(
             m,
             &Request {
-                ids: &ids,
+                history: &ids,
                 ..Default::default()
             },
         )
@@ -1727,7 +1727,7 @@ fn swap_serves_new_views_from_the_next_request() {
     let addr = start_app(&app);
     let head = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["head"]}"#;
     let q = Request {
-        ids: &[1000, 1014, 1021],
+        history: &[1000, 1014, 1021],
         k: 50,
         ..Default::default()
     };
@@ -2599,7 +2599,7 @@ fn view_reload_never_rolls_back_a_swapped_model() {
     };
     let ids = [1000, 1014, 1021];
     let q = Request {
-        ids: &ids,
+        history: &ids,
         k: 50,
         ..Default::default()
     };
@@ -3204,9 +3204,9 @@ fn score_same_bits_as_python_on_views_json_and_grpc() {
             let (m, rest) = core_views(&reference, names, &files);
             let rest: Vec<&Model> = rest.iter().collect();
             let req = similaripy_core::serving::ScoreRequest {
-                ids: used,
+                history: used,
                 weights: weights.as_deref().map(|w| &w[..len - cut]),
-                items: &items,
+                ids: &items,
                 views: &rest,
             };
             let want = python_score(&m, &req);

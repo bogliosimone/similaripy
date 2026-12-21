@@ -1,6 +1,6 @@
 //! Input prep: canonical rows (sorted, duplicates summed), the blocked
 //! kernel's column renumbering + per-row sort, and interaction logs grouped
-//! into a CSR (`group_interactions`).
+//! into a CSR (`interactions_to_urm`).
 
 use rayon::prelude::*;
 
@@ -205,7 +205,7 @@ fn par_leaves_from<I: Send, V: Send, F>(
     }
 }
 
-/// What a repeated (row, col) pair keeps in `group_interactions`.
+/// What a repeated (user, item) pair keeps in `interactions_to_urm`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[non_exhaustive]
 pub enum Duplicates {
@@ -217,44 +217,120 @@ pub enum Duplicates {
     Last,
 }
 
-/// An interaction log: one row code, col code and (optional) value and
-/// timestamp per event. Without values every event counts 1; timestamps
-/// only order `Duplicates::First` / `Last`.
+/// An interaction log in your own ids: one user, one item and (optional)
+/// value and timestamp per event. Without values every event counts 1;
+/// timestamps only order `Duplicates::First` / `Last`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Interactions<'a> {
-    /// Each event's row code (e.g. the user).
-    pub rows: &'a [i32],
-    /// Each event's column code (e.g. the item).
-    pub cols: &'a [i32],
+    /// Each event's user id.
+    pub users: &'a [i64],
+    /// Each event's item id.
+    pub items: &'a [i64],
     /// Each event's value; None = 1 per event.
     pub values: Option<&'a [f64]>,
     /// Each event's timestamp.
     pub timestamps: Option<&'a [f64]>,
 }
 
-/// An interaction log grouped into a canonical CSR of `shape`: a counting
-/// sort by row (stable: input order), then per row, in parallel, a stable
-/// sort by (col, timestamp) and one pass per pair: values summed in that
-/// order, or the first / last value (timestamps only order first / last).
-/// Pairs whose value is 0 in f32 aren't stored. Peak: the per-row buckets
-/// (col + value + timestamp per event) plus the output. Errors: lengths that
-/// differ, a code out of range, a value or timestamp not finite.
-pub fn group_interactions(
+/// The user-item matrix (URM) of a log in your own ids, with the id maps:
+/// `(urm, user_ids, item_ids)`, where row `u` is `user_ids[u]` and column `j`
+/// is `item_ids[j]` (both sorted; any i64 ids, gaps are fine). `item_ids` is
+/// `serving::Build::ids` for a model built from it.
+///
+/// ```
+/// use similaripy_core::preprocessing::{Duplicates, Interactions, interactions_to_urm};
+/// let log = Interactions { users: &[10, 20, 10], items: &[7, 7, 5], ..Default::default() };
+/// let (urm, user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
+/// assert_eq!((user_ids, item_ids), (vec![10, 20], vec![5, 7]));
+/// assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 3], vec![0, 1, 1]));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
+///
+/// Values are summed in input order; a pair whose value is 0 in f32 isn't
+/// stored. Errors: lengths that differ, a value or timestamp not finite, more
+/// than 2^31 - 1 distinct users or items.
+pub fn interactions_to_urm(
     log: &Interactions,
+    duplicates: Duplicates,
+) -> Result<(Csr, Vec<i64>, Vec<i64>), Error> {
+    let (user_ids, users) = codes("users", log.users)?;
+    let (item_ids, items) = codes("items", log.items)?;
+    let shape = (user_ids.len(), item_ids.len());
+    let urm = group_interactions(
+        &users,
+        &items,
+        log.values,
+        log.timestamps,
+        shape,
+        duplicates,
+    )?;
+    Ok((urm, user_ids, item_ids))
+}
+
+/// (sorted distinct ids, each id's position among them), as Python's `_codes`:
+/// a lookup table for dense ids (range <= 2x the events), O(n); else a sort
+/// and a binary search per id.
+pub(crate) fn codes(name: &str, ids: &[i64]) -> Result<(Vec<i64>, Vec<i32>), Error> {
+    let (Some(&lo), Some(&hi)) = (ids.iter().min(), ids.iter().max()) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let (mut vocab, codes): (Vec<i64>, Vec<i32>) = match hi.checked_sub(lo) {
+        Some(span) if (span as u64) < 2 * ids.len() as u64 + 1024 => {
+            let mut table = vec![-1i32; span as usize + 1];
+            for &id in ids {
+                table[(id - lo) as usize] = 0;
+            }
+            let mut vocab = Vec::new();
+            for (code, id) in table.iter_mut().zip(lo..=hi) {
+                if *code == 0 {
+                    *code = vocab.len() as i32;
+                    vocab.push(id);
+                }
+            }
+            let code = |id| table[(id - lo) as usize];
+            (vocab, ids.par_iter().map(code).collect())
+        }
+        _ => {
+            let mut vocab = ids.to_vec();
+            vocab.par_sort_unstable();
+            vocab.dedup();
+            let code = |id| vocab.partition_point(|v| v < id) as i32;
+            let codes = ids.par_iter().map(code).collect();
+            (vocab, codes)
+        }
+    };
+    vocab.shrink_to_fit();
+    if vocab.len() > i32::MAX as usize {
+        return Err(Error::InvalidInput(format!(
+            "at most {} distinct {name} (int32 indices), got {}",
+            i32::MAX,
+            vocab.len()
+        )));
+    }
+    Ok((vocab, codes))
+}
+
+/// `interactions_to_urm` on row and column numbers: a canonical CSR of
+/// `shape`. A counting sort by row (stable: input order), then per row, in
+/// parallel, a stable sort by (col, timestamp) and one pass per pair: values
+/// summed in that order, or the first / last value (timestamps only order
+/// first / last). Pairs whose value is 0 in f32 aren't stored. Peak: the
+/// per-row buckets (col + value + timestamp per event) plus the output.
+/// Errors: lengths that differ, a code out of range, a value or timestamp not
+/// finite.
+pub fn group_interactions(
+    rows: &[i32],
+    cols: &[i32],
+    values: Option<&[f64]>,
+    t: Option<&[f64]>,
     shape: (usize, usize),
     duplicates: Duplicates,
 ) -> Result<Csr, Error> {
-    let Interactions {
-        rows,
-        cols,
-        values,
-        timestamps: t,
-    } = *log;
     let (n_rows, n_cols) = shape;
-    let bad = |m: &str| Err(Error::InvalidInput(format!("group_interactions: {m}")));
+    let bad = |m: &str| Err(Error::InvalidInput(format!("interactions: {m}")));
     let n = rows.len();
     if cols.len() != n || values.is_some_and(|v| v.len() != n) || t.is_some_and(|t| t.len() != n) {
-        return bad("rows, cols, values and timestamps must have the same length");
+        return bad("users, items, values and timestamps must have the same length");
     }
     if rows
         .iter()
@@ -272,6 +348,7 @@ pub fn group_interactions(
     if !finite(t) {
         return bad("timestamps must be finite");
     }
+    let t = t.filter(|_| duplicates != Duplicates::Sum); // a sum needs no order
     // Counting sort by row: bucket offsets, then a stable scatter.
     let mut start = vec![0usize; n_rows + 1];
     for &r in rows {
@@ -305,12 +382,10 @@ pub fn group_interactions(
             let c = &b_col[a..z];
             let v = b_val.as_deref().map(|b| &b[a..z]);
             let ts = b_t.as_deref().map(|b| &b[a..z]);
-            // Within a column, by timestamp only where first/last needs it.
-            let by_t = ts.filter(|_| matches!(duplicates, Duplicates::First | Duplicates::Last));
             let mut order: Vec<usize> = (0..z - a).collect();
             order.sort_by(|&x, &y| {
                 c[x].cmp(&c[y])
-                    .then_with(|| by_t.map_or(std::cmp::Ordering::Equal, |t| t[x].total_cmp(&t[y])))
+                    .then_with(|| ts.map_or(std::cmp::Ordering::Equal, |t| t[x].total_cmp(&t[y])))
             });
             let (mut oc, mut ov) = (Vec::new(), Vec::new());
             let mut g = 0;
@@ -534,6 +609,24 @@ impl<'a> Sparse<'a> {
         self.shape
     }
 
+    /// The transpose, on the same arrays (no copy): a CSR reads as a CSC and
+    /// back, a COO swaps rows and columns.
+    pub fn t(&self) -> Self {
+        let &Self {
+            format,
+            shape: (n_rows, n_cols),
+            major,
+            minor,
+            data,
+        } = self;
+        let (format, major, minor) = match format {
+            Format::Csr => (Format::Csc, major, minor),
+            Format::Csc => (Format::Csr, major, minor),
+            Format::Coo => (Format::Coo, minor, major),
+        };
+        Self::new(format, (n_cols, n_rows), major, minor, data)
+    }
+
     /// A CSR already in the core's array types (int64 offsets, int32
     /// indices, float32 values; any row order), checked as a `CsrView`:
     /// read in place, no copy. None for any other format or type.
@@ -591,6 +684,11 @@ impl Csr {
     /// This matrix as an input, borrowed (no copy).
     pub fn as_sparse(&self) -> Sparse<'_> {
         Sparse::csr(self.shape(), &self.indptr, &self.indices, &self.data)
+    }
+
+    /// The transpose as an input, borrowed (no copy): `as_sparse().t()`.
+    pub fn t(&self) -> Sparse<'_> {
+        self.as_sparse().t()
     }
 
     /// This matrix as a `CsrView`. Errors: the arrays no longer fit together
@@ -891,19 +989,83 @@ mod tests {
     }
 
     #[test]
+    fn urm_of_any_ids() {
+        // Unsorted, negative and extreme ids; values + timestamps reach the grouping.
+        let users = [i64::MAX, -5, i64::MAX, -5, i64::MAX];
+        let items = [7, i64::MIN, 7, 3, 3];
+        let (values, t) = ([1.0, 2.0, 4.0, 8.0, 16.0], [9.0, 0.0, 1.0, 0.0, 0.0]);
+        let log = Interactions {
+            users: &users,
+            items: &items,
+            values: Some(&values),
+            timestamps: Some(&t),
+        };
+        let (urm, user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Last).unwrap();
+        assert_eq!(user_ids, [-5, i64::MAX]);
+        assert_eq!(item_ids, [i64::MIN, 3, 7]);
+        assert_eq!(urm.shape(), (2, 3));
+        assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 4], vec![0, 1, 1, 2]));
+        assert_eq!(urm.data, [2.0, 8.0, 16.0, 1.0]);
+        // No events: an empty matrix.
+        let (urm, u, i) = interactions_to_urm(&Interactions::default(), Duplicates::Sum).unwrap();
+        assert_eq!((urm.shape(), u.len(), i.len()), ((0, 0), 0, 0));
+        let short = Interactions {
+            users: &users,
+            items: &[1],
+            ..Default::default()
+        };
+        let e = interactions_to_urm(&short, Duplicates::Sum).unwrap_err();
+        assert!(e.to_string().contains("same length"), "{e}");
+    }
+
+    // The table (dense ids) and the sort agree with a plain reference.
+    #[test]
+    fn codes_of_dense_and_sparse_ids() {
+        let check = |ids: &[i64]| {
+            let want: Vec<i64> = std::collections::BTreeSet::from_iter(ids.iter().copied())
+                .into_iter()
+                .collect();
+            let (vocab, codes) = codes("ids", ids).unwrap();
+            assert_eq!(vocab, want);
+            let back: Vec<i64> = codes.iter().map(|&c| vocab[c as usize]).collect();
+            assert_eq!(back, ids);
+        };
+        check(&[]);
+        check(&[3, -2, 3, 0, 7]); // table
+        check(&[i64::MAX, i64::MAX - 5, i64::MAX]); // table, at the end of the range
+        check(&[i64::MIN, i64::MIN + 5]);
+        check(&[0, 2 * 2 + 1023]); // table: the largest span for 2 ids
+        check(&[0, 2 * 2 + 1024]); // sort
+        check(&[5_000, 1, 5_000, 900_000]); // sort
+        check(&[i64::MAX, i64::MIN, 0]); // sort: the span overflows
+    }
+
+    #[test]
+    fn transpose_of_each_format() {
+        // 2 x 3: (0, 1) = 2, (1, 0) = 3, (1, 2) = 4
+        let (indptr, cols, rows) = ([0i64, 1, 3], [1i32, 0, 2], [0i32, 1, 1]);
+        let data = [2.0f32, 3.0, 4.0];
+        let csr = Sparse::csr((2, 3), &indptr, &cols, &data);
+        let coo = Sparse::coo((2, 3), &rows, &cols, &data);
+        let parts = |s: Sparse| {
+            let c = canonical(s).unwrap();
+            (c.shape(), c.indptr, c.indices, c.data)
+        };
+        let want = ((3, 2), vec![0, 1, 2, 3], vec![1, 0, 1], vec![3.0, 2.0, 4.0]);
+        assert_eq!(parts(csr.t()), want);
+        assert_eq!(parts(coo.t()), want);
+        assert_eq!(parts(canonical(csr).unwrap().t()), want);
+        assert_eq!(parts(csr.t().t()), parts(csr)); // a CSC back to a CSR
+    }
+
+    #[test]
     fn group_interactions_rules() {
         // events: (row, col, value, t); row 1: a +1/-1 pair
         let rows = [0, 0, 0, 1, 1, 0];
         let cols = [2, 0, 2, 1, 1, 2];
         let vals = [1.0, 5.0, 2.0, 1.0, -1.0, 3.0];
         let t = [7.0, 1.0, 9.0, 0.0, 0.0, 7.0];
-        let log = Interactions {
-            rows: &rows,
-            cols: &cols,
-            values: Some(&vals),
-            timestamps: Some(&t),
-        };
-        let g = |d| group_interactions(&log, (2, 3), d).unwrap();
+        let g = |d| group_interactions(&rows, &cols, Some(&vals), Some(&t), (2, 3), d).unwrap();
         let sum = g(Duplicates::Sum);
         assert_eq!(
             (sum.indptr, sum.indices, sum.data),
@@ -912,35 +1074,18 @@ mod tests {
         // (0, 2) by time: 1.0 @7, 3.0 @7 (tie: input order), 2.0 @9
         assert_eq!(g(Duplicates::First).data, [5.0, 1.0, 1.0]); // row 1: first = +1 (tie: input order)
         assert_eq!(g(Duplicates::Last).data, [5.0, 2.0, -1.0]);
-        let counts = Interactions {
-            rows: &rows,
-            cols: &cols,
-            ..Default::default()
-        };
-        let no_t = group_interactions(&counts, (2, 3), Duplicates::Sum).unwrap();
+        let no_t = group_interactions(&rows, &cols, None, None, (2, 3), Duplicates::Sum).unwrap();
         assert_eq!(
             (no_t.data, no_t.indptr),
             (vec![1.0, 3.0, 2.0], vec![0, 2, 3])
         );
-        let codes = |rows, cols| {
-            let log = Interactions {
-                rows,
-                cols,
-                ..Default::default()
-            };
-            group_interactions(&log, (1, 3), Duplicates::Sum)
-        };
-        assert!(codes(&[0], &[3]).is_err());
-        assert!(codes(&[-1], &[0]).is_err());
+        let one = |r, c| group_interactions(&[r], &[c], None, None, (1, 3), Duplicates::Sum);
+        assert!(one(0, 2).is_ok());
+        assert!(one(0, 3).is_err());
+        assert!(one(-1, 0).is_err());
         let bad = |v: f64, t: f64| {
             let (v, t) = ([v], [t]);
-            let log = Interactions {
-                rows: &[0],
-                cols: &[0],
-                values: Some(&v),
-                timestamps: Some(&t),
-            };
-            group_interactions(&log, (1, 1), Duplicates::Last)
+            group_interactions(&[0], &[0], Some(&v), Some(&t), (1, 1), Duplicates::Last)
                 .unwrap_err()
                 .to_string()
         };

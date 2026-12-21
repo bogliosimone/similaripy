@@ -25,8 +25,8 @@ pub use block::auto_block_size;
 pub use block::perf_cores;
 
 /// Matrices in: a caller's CSR / CSC / COO arrays (`Sparse`, never trusted)
-/// copied once into a canonical float32 CSR (`Csr`, a result); interaction logs grouped into one; event decay
-/// weights.
+/// copied once into a canonical float32 CSR (`Csr`, a result); interaction
+/// logs into a user-item matrix; event decay weights.
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Sparse, canonical};
@@ -40,8 +40,11 @@ pub use block::perf_cores;
 /// ```
 pub mod preprocessing {
     pub use crate::normalize::{Decay, Reference, rank_decay, time_decay};
+    /// `interactions_to_urm` after the ids are numbered: the binding's.
+    #[doc(hidden)]
+    pub use crate::prep::group_interactions;
     pub use crate::prep::{
-        Csr, Duplicates, Indices, Interactions, Sparse, Values, canonical, group_interactions,
+        Csr, Duplicates, Indices, Interactions, Sparse, Values, canonical, interactions_to_urm,
     };
 }
 
@@ -60,7 +63,7 @@ pub mod preprocessing {
 /// ```
 pub mod normalization {
     pub use crate::normalize::{
-        Axis, Bm25, IdfMode, Norm, TfMode, Tfidf, binarize, bm25plus, normalize, tfidf,
+        Axis, Bm25, IdfMode, Norm, TfMode, Tfidf, binarize, bm25, normalize, tfidf,
     };
 }
 

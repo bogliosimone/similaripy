@@ -11,7 +11,7 @@ names:
 
 | Rust module | Python module | What |
 |---|---|---|
-| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs grouped; time and rank decay weights per event |
+| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs into a user-item matrix; time and rank decay weights per event |
 | `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
 | `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
 | `serving` | `similaripy.serving` (`SparseKNN`) | a model built from S, named views, single and batch requests, saved models |
@@ -38,42 +38,78 @@ struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.
 | `rp3beta(alpha, beta)` | `Options::rp3beta(alpha, beta)` |
 | `s_plus(...)` | `Options::s_plus()`, any field on top |
 
-## Example
+## Example: from Python to Rust
 
-Item-item cosine on a 3 users x 3 items matrix, then the top items for a user
-who saw item 0:
+Recommend items from a log of (user, item) events. In Python:
+
+```python
+import similaripy as sim
+from similaripy.preprocessing import interactions_to_urm
+from similaripy.serving import SparseKNN
+
+users = [10, 10, 20, 20, 30, 30, 40, 40, 40, 50, 50, 60, 60, 70, 70]
+items = [101, 102, 103, 105, 101, 103, 101, 102, 104, 102, 105, 104, 105, 103, 104]
+
+urm, user_ids, item_ids = interactions_to_urm(users, items)
+urm = sim.normalization.bm25(urm)
+S = sim.cosine(urm.T, k=50)
+
+model = SparseKNN(S.T, ids=item_ids)
+ids, scores = model.recommend([101, 104], k=3)
+
+model.set_view("in-stock", [102, 103], kind="include")
+ids, scores = model.recommend([101, 104], k=3, views=["in-stock"])
+```
+
+The same in Rust:
 
 ```rust
-use similaripy_core::preprocessing::Sparse;
-use similaripy_core::serving::{Build, Model, Request, Worker};
+use similaripy_core::Error;
+use similaripy_core::normalization::{Axis, Bm25, bm25};
+use similaripy_core::preprocessing::{Duplicates, Interactions, interactions_to_urm};
+use similaripy_core::serving::{Build, Model, Request, ViewKind, ViewTable};
 use similaripy_core::similarity::{Options, similarity};
-use similaripy_core::{BlockSize, Error};
 
 fn main() -> Result<(), Error> {
-    // The user-item matrix (URM) as CSR arrays: user 0 saw items 0 and 1, ...
-    let (indptr, indices, data) = ([0i64, 2, 5, 7], [0i64, 1, 0, 1, 2, 1, 2], [1.0f32; 7]);
-    let (n_users, n_items) = (3, 3);
-    let urm = Sparse::csr((n_users, n_items), &indptr, &indices, &data);
-    // The same arrays read as CSC are URM.T: items x users.
-    let urm_t = Sparse::csc((n_items, n_users), &indptr, &indices, &data);
+    let users = [10, 10, 20, 20, 30, 30, 40, 40, 40, 50, 50, 60, 60, 70, 70];
+    let items = [101, 102, 103, 105, 101, 103, 101, 102, 104, 102, 105, 104, 105, 103, 104];
 
-    // Similarity: S = top-k of URM.T · URM, cosine-normalized. Inputs are
-    // copied and made canonical inside (any order, duplicates summed).
-    let options = Options { k: 3, ..Options::cosine() };
-    let s = similarity(urm_t, urm, options)?.csr;
+    let log = Interactions { users: &users, items: &items, ..Default::default() };
+    let (urm, _user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
+    let urm = bm25(urm.as_sparse(), Axis::Rows, &Bm25::default())?;
+    // matrix2 is always explicit: Python's default is matrix1.T
+    let s = similarity(urm.t(), urm.as_sparse(), Options { k: 50, ..Options::cosine() })?;
 
-    // Serving: build the model once (S read in place, no copy), then
-    // answer requests with a worker.
-    let model = Model::new(s.as_sparse(), &Build::default())?;
-    let mut worker = Worker::new(&model, BlockSize::Auto, 1);
-    let (mut ids, mut scores) = (Vec::new(), Vec::new());
-    let request = Request { ids: &[0], k: 2, ..Request::default() };
-    worker.recommend(&model, &request, &mut ids, &mut scores)?;
-    // Item 0's neighbors, best first, without the seen item 0.
-    assert_eq!(ids, [1, 2]);
+    let model = Model::new(s.t(), &Build { ids: Some(&item_ids), ..Default::default() })?;
+    let request = Request { history: &[101, 104], k: 3, ..Default::default() };
+    let (ids, _scores) = model.recommend(&request)?;
+    assert_eq!(ids, [102, 103, 105]);
+
+    // Views live in a table beside the model
+    let views = ViewTable::new(&model);
+    views.set("in-stock", ViewKind::Include, &[102, 103])?;
+    let now = views.load(); // the views as they are now
+    let in_stock = now.models(&["in-stock"])?;
+    let (ids, _scores) = model.recommend(&Request { views: &in_stock, ..request })?;
+    assert_eq!(ids, [102, 103]);
     Ok(())
 }
 ```
+
+What differs from Python:
+
+- **Matrices:** a function takes a borrowed `Sparse` (your CSR / CSC / COO
+  arrays) and returns an owned `Csr`; `as_sparse()` and `t()` (the transpose)
+  borrow a result. The function it goes to makes its own canonical copy
+  (`Model::new` reads an `as_sparse()` in place).
+- **Optional arguments** are struct fields: set what differs, then
+  `..Default::default()`.
+- **`bm25plus`** is `bm25` with `Bm25 { delta: 1.0, ..Default::default() }`.
+- **Scores and batches:** `model.score` is `Worker::score`; the batches are
+  functions, `recommend_batch(&model, block_size, &request)` and `score_batch`.
+- **Serving many requests:** `model.recommend` allocates its answer. A server
+  gives each thread a `Worker`, which takes the same `Request`, reuses the
+  output buffers and counts its requests.
 
 ## Versions
 
