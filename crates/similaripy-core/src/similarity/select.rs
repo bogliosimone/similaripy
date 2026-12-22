@@ -11,7 +11,7 @@ fn bad<T>(msg: String) -> Result<T, Error> {
 }
 
 /// Every id in [0, n).
-fn ids_in_range(name: &str, ids: &[i64], n: usize) -> Result<(), Error> {
+pub(crate) fn ids_in_range(name: &str, ids: &[i64], n: usize) -> Result<(), Error> {
     let (Some(&min), Some(&max)) = (ids.iter().min(), ids.iter().max()) else {
         return Ok(());
     };
@@ -25,6 +25,7 @@ fn ids_in_range(name: &str, ids: &[i64], n: usize) -> Result<(), Error> {
 
 /// The m1 rows to compute, sorted and unique (output rows come out in row
 /// order; a duplicate would duplicate its row's entries); None = every row.
+/// `ids`: checked (`ids_in_range`).
 pub(crate) fn targets(ids: Option<&[i64]>, n_rows: usize) -> Result<Vec<i32>, Error> {
     if n_rows > i32::MAX as usize + 1 {
         return bad("more than 2^31 rows in matrix1 (row ids are int32)".into());
@@ -32,7 +33,6 @@ pub(crate) fn targets(ids: Option<&[i64]>, n_rows: usize) -> Result<Vec<i32>, Er
     let Some(ids) = ids else {
         return Ok((0..n_rows).map(|r| r as i32).collect());
     };
-    ids_in_range("rows", ids, n_rows)?;
     let mut t: Vec<i32> = ids.iter().map(|&i| i as i32).collect();
     t.sort_unstable();
     t.dedup();
@@ -79,8 +79,12 @@ impl<'a> Sel<'a> {
             }
             Some(Selector::Matrix(m)) => {
                 if m.shape() != (n_rows, n_cols) {
+                    if !m.has_entries() {
+                        // Nothing selected; not copied, the copy allocates per claimed row.
+                        return empty();
+                    }
                     return bad(format!(
-                        "{name} must have shape ({n_rows}, {n_cols}), got {:?}",
+                        "{name} shape {:?} does not match expected shape ({n_rows}, {n_cols})",
                         m.shape()
                     ));
                 }
@@ -174,12 +178,12 @@ mod tests {
         assert_eq!(targets(Some(&[2, 0, 2, 1, 0]), 3).unwrap(), [0, 1, 2]);
         assert_eq!(targets(Some(&[]), 3).unwrap(), Vec::<i32>::new());
         assert!(
-            err(targets(Some(&[0, 3]), 3))
+            err(ids_in_range("rows", &[0, 3], 3))
                 .contains("rows must be positions in [0, 3), got min 0 and max 3")
         );
-        assert!(err(targets(Some(&[-1]), 3)).contains("got min -1"));
+        assert!(err(ids_in_range("rows", &[-1], 3)).contains("got min -1"));
         assert!(
-            err(targets(Some(&[1 << 32]), 3)).contains("must be positions in"),
+            err(ids_in_range("rows", &[1 << 32], 3)).contains("must be positions in"),
             "no i32 wrap"
         );
     }
@@ -214,10 +218,27 @@ mod tests {
             Sel::None
         ));
         assert!(err(new("include_neighbors", empty())).contains("include_neighbors is empty"));
+        // No entries: the same whatever the shape.
+        let empty = || m(1, &[0, 0], &[]);
+        assert!(matches!(
+            new("exclude_neighbors", empty()).unwrap(),
+            Sel::None
+        ));
+        assert!(err(new("include_neighbors", empty())).contains("include_neighbors is empty"));
+        // ... and never allocated for the rows it claims.
+        let none: [i32; 0] = [];
+        let huge = Selector::Matrix(Sparse::coo((1 << 40, 4), &none, &none, &[0f32; 0]));
+        assert!(matches!(new("exclude_neighbors", huge).unwrap(), Sel::None));
+        // Zeros are entries: the shape counts.
+        let zeros = Selector::Matrix(Sparse::csr((1, 7), &[0i64, 1], &[0i32], &[0f32]));
+        assert!(err(new("exclude_neighbors", zeros)).contains("shape (1, 7) does not match"));
+        // Arrays that disagree are an error, not an empty matrix.
+        let broken = Selector::Matrix(Sparse::csr((2, 4), &[0i64, 1, 2], &[0i32, 1], &[0f32; 0]));
+        assert!(err(new("exclude_neighbors", broken)).contains("len(data) != len(indices)"));
         let short = m(1, &[0, 1], &[0]);
         assert!(
             err(new("include_neighbors", short))
-                .contains("include_neighbors must have shape (2, 4), got (1, 4)")
+                .contains("include_neighbors shape (1, 4) does not match expected shape (2, 4)")
         );
         let wide = m(2, &[0, 1, 1], &[4]);
         assert!(err(new("exclude_neighbors", wide)).contains("column index out of range"));

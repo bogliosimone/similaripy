@@ -1,6 +1,6 @@
-//! The value rules (RC-2): options (re-checked for Rust callers: the Python
-//! layer checks scalars first, with its own messages), finite values, and the
-//! score rules on signed / weighted input. Messages as the Python layer's.
+//! The value rules (RC-2): options, finite values, and the score rules on
+//! signed / weighted input. Messages for both languages: a parameter by its
+//! Python (= field) name, then the preset argument it can come from.
 
 use super::{Options, Popularity, Shrink};
 use crate::Error;
@@ -14,7 +14,7 @@ fn bad<T>(msg: String) -> Result<T, Error> {
 /// Scalars finite and >= 0 (input exponents > 0, k >= 1), popularity.
 pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), Error> {
     if o.k < 1 {
-        return bad("k must be >= 1".into());
+        return bad(format!("k must be an integer >= 1, got {}", o.k));
     }
     let shrink = match o.shrink {
         Shrink::Stabilized(s) | Shrink::Bayesian(s) | Shrink::Additive(s) => s,
@@ -24,15 +24,21 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
         ("tversky_weight", o.tversky_weight),
         ("cosine_weight", o.cosine_weight),
         ("popularity_weight", o.popularity_weight),
-        ("tversky_alpha", o.tversky_alpha),
-        ("tversky_beta", o.tversky_beta),
+        ("tversky_alpha (tversky alpha)", o.tversky_alpha),
+        ("tversky_beta (tversky beta)", o.tversky_beta),
         ("shrink", shrink),
         ("threshold", o.threshold),
-        ("cosine_row_exponent", o.cosine_row_exponent),
-        ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
+        (
+            "cosine_row_exponent (asymmetric_cosine alpha)",
+            o.cosine_row_exponent,
+        ),
+        (
+            "cosine_neighbor_exponent (1 - asymmetric_cosine alpha)",
+            o.cosine_neighbor_exponent,
+        ),
         ("popularity_row_exponent", o.popularity_row_exponent),
         (
-            "popularity_neighbor_exponent",
+            "popularity_neighbor_exponent (rp3beta beta)",
             o.popularity_neighbor_exponent,
         ),
     ];
@@ -42,8 +48,14 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
         }
     }
     for (name, v) in [
-        ("input_row_exponent", o.input_row_exponent),
-        ("input_neighbor_exponent", o.input_neighbor_exponent),
+        (
+            "input_row_exponent (p3alpha / rp3beta alpha)",
+            o.input_row_exponent,
+        ),
+        (
+            "input_neighbor_exponent (p3alpha / rp3beta alpha)",
+            o.input_neighbor_exponent,
+        ),
     ] {
         if !(v.is_finite() && v > 0.0) {
             return bad(format!("{name} must be finite and > 0, got {v}"));
@@ -189,15 +201,22 @@ mod tests {
                     k: 0,
                     ..Options::dot_product()
                 },
-                "k must be",
+                "k must be an integer >= 1, got 0",
             ),
             (
                 Options {
                     cosine_row_exponent: f32::NAN,
                     ..Options::dot_product()
                 },
-                "cosine_row_exponent must be finite and >= 0",
+                "cosine_row_exponent (asymmetric_cosine alpha) must be finite and >= 0",
             ),
+            // A preset's own argument is named, also where it is derived.
+            (
+                Options::asymmetric_cosine(1.5),
+                "(1 - asymmetric_cosine alpha) must be finite and >= 0, got -0.5",
+            ),
+            (Options::rp3beta(0.0, 0.5), "rp3beta alpha) must be"),
+            (Options::rp3beta(1.0, -0.1), "(rp3beta beta) must be"),
             (
                 Options {
                     cosine_weight: -1.0,
@@ -210,7 +229,7 @@ mod tests {
                     input_neighbor_exponent: 0.0,
                     ..Options::dot_product()
                 },
-                "input_neighbor_exponent must be finite and > 0",
+                "input_neighbor_exponent (p3alpha / rp3beta alpha) must be finite and > 0",
             ),
             (
                 Options {

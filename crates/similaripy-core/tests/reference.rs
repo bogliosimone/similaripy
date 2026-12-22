@@ -734,7 +734,7 @@ mod driver {
         // m1 column 1 has no m2 row
         let e = err(signed(), csr(&[&[1.0]]), Options::dot_product());
         assert!(
-            e.contains("matrix1 has 2 columns and matrix2 1 rows"),
+            e.contains("matrix1.shape[1]=2 must equal matrix2.shape[0]=1"),
             "{e}"
         );
     }
@@ -828,4 +828,34 @@ mod driver {
             assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
         }
     }
+}
+
+#[test]
+fn options_are_checked_before_the_inputs_are_copied() {
+    use similaripy_core::similarity::{Options, Selector, similarity};
+    // m has a NaN and a bad column: every other mistake is reported first.
+    let (indptr, indices, data) = ([0i64, 1], [7i32], [f32::NAN]);
+    let m = similaripy_core::preprocessing::Sparse::csr((1, 1), &indptr, &indices, &data);
+    let e = |o: Options| similarity(m, m, o).unwrap_err().to_string();
+    let o = Options::cosine;
+    assert!(e(o().k(0)).contains("k must be an integer >= 1, got 0"));
+    assert!(e(o().threshold(-1.0)).contains("threshold must be"));
+    assert!(e(o().rows(&[1])).contains("rows must be positions"));
+    assert!(e(o().include_neighbors(Selector::Ids(&[]))).contains("include_neighbors is empty"));
+    assert!(e(o()).contains("column index out of range"));
+}
+
+#[test]
+fn claimed_rows_are_checked_before_they_are_allocated() {
+    use similaripy_core::preprocessing::Sparse;
+    use similaripy_core::similarity::{Options, similarity};
+    // 2^40 rows claimed, one row of offsets: the row list (4 bytes per row,
+    // its own error past 2^31) must come after the arrays' check.
+    let (indptr, indices, data) = ([0i64, 1], [0i32], [1f32]);
+    let m1 = Sparse::csr((1 << 40, 1), &indptr, &indices, &data);
+    let m2 = Sparse::csr((1, 1), &indptr, &indices, &data);
+    let e = similarity(m1, m2, Options::cosine())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("len(indptr)"), "{e}");
 }

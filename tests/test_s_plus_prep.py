@@ -7,6 +7,7 @@ import scipy.sparse as sp
 from _helpers import assert_same_csr, raw_csr
 
 import similaripy as sim
+from similaripy import _s_plus
 
 
 def _m(rows=60, cols=40, seed=0):
@@ -865,3 +866,25 @@ def test_core_canonical_rejects_bad_inputs():
     assert run(minor=np.array([0, 1], np.int32))[1].tolist() == [0, 1]  # index widths mixed
     with pytest.raises(TypeError):
         run(minor=np.array([0, 1], np.uint8))  # not int32 / int64
+
+
+def test_the_core_refuses_what_python_checks_first(monkeypatch):
+    # Python's checks off: a bad argument must not run as if it were another one
+    monkeypatch.setattr(_s_plus, "_check_args", lambda **kwargs: None)
+    m = sp.csr_array(np.eye(3, dtype=np.float32))
+    for kwargs, match in [
+        ({"input_row_norm": "l2"}, "^input_row_norm must be 'none' or 'l1', got 'l2'$"),
+        ({"input_neighbor_norm": "l2"}, "^input_neighbor_norm must be 'none' or 'l1', got 'l2'$"),
+        ({"include_neighbors": sp.csr_array((3, 3))}, "^include_neighbors is empty"),
+        ({"include_neighbors": []}, "^include_neighbors is empty"),
+        ({"popularity_row": "max"}, "^popularity_row must be .* of length 3, got 'max'$"),
+        ({"k": 0}, "^k must be an integer >= 1, got 0$"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            _s_plus.s_plus(m, **kwargs)
+
+
+@pytest.mark.parametrize("empty", [sp.csr_array((7, 2)), sp.coo_array((3,)), sp.csr_array((3, 2**33))])
+def test_an_empty_exclude_matrix_of_any_shape_excludes_nothing(empty):
+    m = _m()
+    assert_same_csr(sim.cosine(m, exclude_neighbors=empty, format="csr"), sim.cosine(m, format="csr"))

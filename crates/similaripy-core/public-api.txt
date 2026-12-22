@@ -1105,8 +1105,8 @@ impl similaripy_core::similarity::Progress for ()
 pub fn ()::phase(&self, similaripy_core::similarity::Phase)
 pub fn ()::row(&self)
 pub fn similaripy_core::similarity::similarity<'a, 'b>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, similaripy_core::similarity::Options<'_>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
-pub fn similaripy_core::similarity::similarity_timed<P: similaripy_core::similarity::Progress + ?core::marker::Sized>(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, similaripy_core::similarity::Options<'_>, core::option::Option<&P>) -> core::result::Result<(similaripy_core::preprocessing::Csr, f64), similaripy_core::Error>
-pub fn similaripy_core::similarity::similarity_with_progress<'a, 'b, P: similaripy_core::similarity::Progress + ?core::marker::Sized>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, similaripy_core::similarity::Options<'_>, &P) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::similarity::similarity_timed(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, similaripy_core::similarity::Options<'_>, core::option::Option<&dyn similaripy_core::similarity::Progress>) -> core::result::Result<(similaripy_core::preprocessing::Csr, f64), similaripy_core::Error>
+pub fn similaripy_core::similarity::similarity_with_progress<'a, 'b>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, similaripy_core::similarity::Options<'_>, &dyn similaripy_core::similarity::Progress) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
 pub enum similaripy_core::BlockSize
 pub similaripy_core::BlockSize::Auto
 pub similaripy_core::BlockSize::Off

@@ -167,7 +167,7 @@ impl Progress for ProgressBar {
     }
 }
 
-/// 'none', 'sum' or one float32 weight per row / column.
+/// 'none', 'sum' or one float32 weight per row / column (`n`).
 enum PopularityArg<'py> {
     None,
     Sum,
@@ -175,12 +175,12 @@ enum PopularityArg<'py> {
 }
 
 impl<'py> PopularityArg<'py> {
-    fn new(v: &Bound<'py, PyAny>) -> PyResult<Self> {
+    fn new(name: &str, v: &Bound<'py, PyAny>, n: usize) -> PyResult<Self> {
         match v.extract::<&str>() {
             Ok("none") => Ok(Self::None),
             Ok("sum") => Ok(Self::Sum),
             Ok(s) => Err(PyValueError::new_err(format!(
-                "popularity must be \"none\", \"sum\" or an array, got {s:?}"
+                "{name} must be \"none\", \"sum\" or an array of length {n}, got '{s}'"
             ))),
             Err(_) => Ok(Self::Weights(v.extract()?)),
         }
@@ -223,7 +223,7 @@ impl<'py> SelArg<'py> {
 /// (each a `Sparse`, see `Input`; output columns = m2's): every copy and the
 /// driver run with the GIL released, on the global rayon pool
 /// (`num_threads = 0`) or the calling thread's pool. `popularity_row` / `popularity_neighbor`: 'none',
-/// 'sum' or float32 weights; `input_row` / `input_neighbor`: (l1, exponent); selectors:
+/// 'sum' or float32 weights; `input_*_norm`: 'none' or 'l1'; selectors:
 /// int64 ids, a `Sparse` or None; `block_size`: 'auto', None or an int > 0;
 /// `column_order`: 'popularity' | 'original'. `progress` ticks per row and
 /// shows the core's phases. Returns (indptr int64, indices int32, data
@@ -231,7 +231,8 @@ impl<'py> SelArg<'py> {
 #[pyfunction]
 #[pyo3(signature = (
     *, m1, m2, k, tversky_weight, cosine_weight, popularity_weight, tversky_alpha, tversky_beta, shrink_type, shrink, threshold,
-    cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, popularity_row, popularity_neighbor, binary, input_row, input_neighbor,
+    cosine_row_exponent, cosine_neighbor_exponent, popularity_row_exponent, popularity_neighbor_exponent, popularity_row, popularity_neighbor, binary,
+    input_row_norm, input_neighbor_norm, input_row_exponent, input_neighbor_exponent,
     rows, exclude_neighbors, include_neighbors, block_size, column_order, num_threads, progress
 ))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -255,8 +256,10 @@ pub(crate) fn similarity<'py>(
     popularity_row: Bound<'py, PyAny>,
     popularity_neighbor: Bound<'py, PyAny>,
     binary: bool,
-    input_row: (bool, f32),
-    input_neighbor: (bool, f32),
+    input_row_norm: &str,
+    input_neighbor_norm: &str,
+    input_row_exponent: f32,
+    input_neighbor_exponent: f32,
     rows: Option<Ro<'py, i64>>,
     exclude_neighbors: Option<Bound<'py, PyAny>>,
     include_neighbors: Option<Bound<'py, PyAny>>,
@@ -270,7 +273,13 @@ pub(crate) fn similarity<'py>(
     Bound<'py, PyArray1<f32>>,
     f64,
 )> {
-    let input_norm = |l1| if l1 { InputNorm::L1 } else { InputNorm::None };
+    let input_norm = |name: &str, norm: &str| match norm {
+        "none" => Ok(InputNorm::None),
+        "l1" => Ok(InputNorm::L1),
+        _ => Err(PyValueError::new_err(format!(
+            "{name} must be 'none' or 'l1', got '{norm}'"
+        ))),
+    };
     let column_order = match column_order {
         "popularity" => ColumnOrder::Popularity,
         "original" => ColumnOrder::Original,
@@ -286,15 +295,15 @@ pub(crate) fn similarity<'py>(
         "additive" => Shrink::Additive(shrink),
         t => {
             return Err(PyValueError::new_err(format!(
-                "shrink_type must be 'stabilized', 'bayesian' or 'additive', got {t:?}"
+                "shrink_type must be one of 'stabilized', 'bayesian', or 'additive', got '{t}'"
             )));
         }
     };
     let (m1, m2) = (Input::from_arg(&m1)?, Input::from_arg(&m2)?);
     let (s1, s2) = (m1.sparse()?, m2.sparse()?);
     let (popularity_row, popularity_neighbor) = (
-        PopularityArg::new(&popularity_row)?,
-        PopularityArg::new(&popularity_neighbor)?,
+        PopularityArg::new("popularity_row", &popularity_row, s1.shape().0)?,
+        PopularityArg::new("popularity_neighbor", &popularity_neighbor, s2.shape().1)?,
     );
     let (filter, target) = (
         SelArg::new(exclude_neighbors)?,
@@ -321,17 +330,17 @@ pub(crate) fn similarity<'py>(
         popularity_row: popularity_row.pop()?,
         popularity_neighbor: popularity_neighbor.pop()?,
         binary,
-        input_row_norm: input_norm(input_row.0),
-        input_neighbor_norm: input_norm(input_neighbor.0),
-        input_row_exponent: input_row.1,
-        input_neighbor_exponent: input_neighbor.1,
+        input_row_norm: input_norm("input_row_norm", input_row_norm)?,
+        input_neighbor_norm: input_norm("input_neighbor_norm", input_neighbor_norm)?,
+        input_row_exponent,
+        input_neighbor_exponent,
         rows,
         exclude_neighbors: filter,
         include_neighbors: target,
         block_size: serve::block_size(&block_size)?,
         column_order,
     };
-    let bar = progress.as_ref().map(|b| b.get());
+    let bar = progress.as_ref().map(|b| b.get() as &dyn Progress);
     let (s, kernel_seconds) = py
         .detach(|| with_pool(num_threads, || core::similarity_timed(s1, s2, o, bar)))
         .map_err(to_py)?;

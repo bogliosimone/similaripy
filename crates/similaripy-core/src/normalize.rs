@@ -587,9 +587,9 @@ fn check_one_per_event(t: &[f64], users: Indices) -> Result<(), Error> {
         return Ok(());
     }
     Err(Error::InvalidInput(format!(
-        "one user and one timestamp per event: got {} users, {} timestamps",
-        users.len(),
-        t.len()
+        "users must have one id per event ({}), got {}",
+        t.len(),
+        users.len()
     )))
 }
 
