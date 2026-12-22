@@ -14,9 +14,12 @@ First release, beside SimilariPy 1.0.0.
   function, `SparseKnn::new` included; `t()`: the transpose, no copy),
   `interactions_to_urm` on an `Interactions` log (int32 or int64 ids; the URM
   and its id maps; duplicates summed or the first / last kept; values and
-  timestamps must be finite), `time_decay` and `rank_decay` (one weight per
-  event, offline and online; users by your own ids, optional in `rank_decay`)
-  with a `Decay` curve (`exponential`, `power`, `linear`, `step`).
+  timestamps must be finite), `interactions_to_histories` and
+  `urm_to_histories` (each user's events, or each row of a URM, as a history:
+  a `HistoryLists`, which goes into `SparseKnn::recommend_batch`),
+  `time_decay` and `rank_decay` (one weight per event, offline and online;
+  users by your own ids, optional in `rank_decay`) with a `Decay` curve
+  (`exponential`, `power`, `linear`, `step`).
 - `similarity`: `similarity(m1, m2, options)` on two `Sparse` inputs (copied
   canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
   similarity, from dot product to RP3beta; one `Shrink`, ignored where it can

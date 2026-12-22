@@ -14,7 +14,7 @@ use super::batch::{
 use super::model::{Build, Model};
 use super::request::{Request, ScoreRequest, recommend, score};
 use super::views::{Change, Record, ViewKind, ViewTable};
-use crate::prep::Sparse;
+use crate::prep::{HistoryLists, Sparse};
 use crate::setters::setters;
 use crate::{BlockSize, Error};
 
@@ -50,7 +50,8 @@ impl<'a, const N: usize> From<&'a [i64; N]> for History<'a> {
 }
 
 /// One history per user, flat: a `Lists` where histories are asked for,
-/// `Histories::from(lists).weights(&weights)` with weights.
+/// `Histories::from(lists).weights(&weights)` with weights, or a
+/// `&HistoryLists` (`preprocessing::interactions_to_histories`).
 #[derive(Clone, Copy, Debug)]
 pub struct Histories<'a> {
     /// Each user's items.
@@ -66,6 +67,19 @@ impl<'a> From<Lists<'a>> for Histories<'a> {
         Self {
             lists,
             weights: None,
+        }
+    }
+}
+
+impl<'a> From<&'a HistoryLists> for Histories<'a> {
+    fn from(h: &'a HistoryLists) -> Self {
+        let lists = Lists {
+            offsets: &h.offsets,
+            ids: &h.ids,
+        };
+        Self {
+            lists,
+            weights: Some(&h.weights),
         }
     }
 }

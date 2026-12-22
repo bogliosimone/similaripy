@@ -6,7 +6,7 @@ import re
 import numpy as np
 import pytest
 import scipy.sparse as sp
-from _helpers import assert_same_csr, raw_csr
+from _helpers import assert_same_csr, canonical_csr, raw_csr
 
 import similaripy as sim
 
@@ -60,7 +60,7 @@ def test_inputs_not_mutated():
 
 
 def _input_formats():
-    """One square matrix in each input form `_canonical_csr` handles."""
+    """One square matrix in each input form the core's canonical copy handles."""
     m = _m(40, 40, seed=6)
     zeros = m.copy()
     zeros.data[::5] = 0
@@ -86,7 +86,7 @@ def _arrays(m):
 @pytest.mark.parametrize("fmt", list(_input_formats()))
 @pytest.mark.parametrize("name", ["dot_product", "cosine", "rp3beta"])
 def test_inputs_not_mutated_any_format(name, fmt):
-    # prep copies each input once, then works in place (`_canonical_csr`): the
+    # prep copies each input once, then works in place: the
     # caller's arrays never change, also as matrix2 (sorted in place) and when
     # the same object is both inputs
     m = _input_formats()[fmt]
@@ -644,10 +644,8 @@ def test_csr_arrays_longer_than_indptr():
 @pytest.mark.parametrize("fmt", ["csr", "csc", "coo", "lil"])
 def test_canonical_csr_indptr_int64(fmt):
     # the prep's own copy always has the core's int64 offsets (no widening in the bindings); outputs keep int32
-    from similaripy._s_plus import _canonical_csr
-
     m = _m(20, 30).asformat(fmt)
-    assert _canonical_csr(m, 0).indptr.dtype == np.int64
+    assert canonical_csr(m).indptr.dtype == np.int64
     assert sim.cosine(m, k=5, show_progress=False).indptr.dtype == np.int32
 
 
@@ -725,7 +723,7 @@ def test_empty_exclude_and_partly_empty_rows_accepted():
     np.testing.assert_array_equal(out.toarray()[1:], ref.toarray()[1:])
 
 
-# ---- `_canonical_csr`: the core's one copy of CSR / CSC / COO (`_core.canonical`) ----
+# ---- `_core.canonical`: the core's one copy of CSR / CSC / COO ----
 
 
 def _entries(n_rows=30, n_cols=20, nnz=400, seed=0):
@@ -738,7 +736,7 @@ def _entries(n_rows=30, n_cols=20, nnz=400, seed=0):
 
 
 def _forms(rows, cols, vals, shape):
-    """The same entries in every form `_canonical_csr` reads, duplicates kept (lil: summed by scipy)."""
+    """The same entries in every form `_core.canonical` reads, duplicates kept (lil: summed by scipy)."""
     shuffled = np.random.default_rng(1).permutation(len(vals))
     csr = raw_csr(rows, cols, vals, shape)
     return {
@@ -760,16 +758,14 @@ def _dense_canonical(rows, cols, vals, shape):
 @pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
 @pytest.mark.parametrize("data_dtype", [np.float32, np.float64, np.int64])
 def test_canonical_csr_every_form(form, index_dtype, data_dtype):
-    from similaripy._s_plus import _canonical_csr
-
     rows, cols, vals, shape = _entries()
     vals = vals.astype(data_dtype)
     m = _forms(rows.astype(index_dtype), cols.astype(index_dtype), vals, shape)[form]
     before = [a.copy() for a in _arrays(m)] if form != "lil" else None
-    c = _canonical_csr(m, 2)
+    c = canonical_csr(m, 2)
     want = _dense_canonical(rows, cols, vals.astype(np.float32), shape)
     assert (c.data.dtype, c.indices.dtype, c.indptr.dtype) == (np.float32, np.int32, np.int64)
-    assert c.shape == shape and len(c.data) == len(c.indices) == c.indptr[-1]
+    assert len(c.indptr) == shape[0] + 1 and len(c.data) == len(c.indices) == c.indptr[-1]
     np.testing.assert_array_equal(c.indptr, want.indptr)
     np.testing.assert_array_equal(c.indices, want.indices)
     np.testing.assert_array_equal(c.data, want.data)
@@ -779,33 +775,27 @@ def test_canonical_csr_every_form(form, index_dtype, data_dtype):
 
 def test_canonical_csr_ignores_scipy_hint():
     # scipy's has_canonical_format is never trusted: a (wrongly) flagged CSR is sorted too
-    from similaripy._s_plus import _canonical_csr
-
     m = sp.csr_array((np.array([1.0, 2.0]), np.array([1, 0]), np.array([0, 2])), shape=(1, 2))
-    assert _canonical_csr(m, 0).indices.tolist() == [0, 1]
+    assert canonical_csr(m).indices.tolist() == [0, 1]
     m.has_canonical_format = True
-    assert _canonical_csr(m, 0).indices.tolist() == [0, 1]
+    assert canonical_csr(m).indices.tolist() == [0, 1]
 
 
 def test_canonical_csr_csc_sums_in_stored_order():
     # float32 sums that depend on the order: a column holding row 0 three times
     # sums in stored order (as scipy's tocsr + a per-row sum), after the cast
-    from similaripy._s_plus import _canonical_csr
-
     data = np.array([-1e8, 1e8, 1.0, 1e8, 1.0, -1e8])
     m = sp.csc_array((data, np.zeros(6, np.int32), np.array([0, 3, 6])), shape=(1, 2))
-    c = _canonical_csr(m, 0)
+    c = canonical_csr(m)
     assert c.indices.tolist() == [0] and c.data.tolist() == [1.0]  # column 1: 1e8 + 1 - 1e8 = 0 in float32
 
 
 def test_canonical_csr_float64_overflow_and_underflow():
     # cast before summing: past float32's range -> inf (the similarities' finite check reports it),
     # below it -> 0 (dropped)
-    from similaripy._s_plus import _canonical_csr
-
     m = sp.coo_array((np.array([1e300, 1e-50, 1.0]), ([0, 0, 1], [0, 1, 1])), shape=(2, 2))
     for form in (m, m.tocsr(), m.tocsc()):
-        c = _canonical_csr(form, 0)
+        c = canonical_csr(form)
         assert c.indptr.tolist() == [0, 1, 2] and c.data.tolist() == [np.inf, 1.0]
     with pytest.raises(ValueError, match="must be finite"):
         sim.cosine(m.tocsr(), k=5, show_progress=False)
@@ -818,19 +808,15 @@ def test_canonical_csr_float64_overflow_and_underflow():
 @pytest.mark.parametrize("shape", [(0, 0), (0, 4), (4, 0), (5, 3)])
 @pytest.mark.parametrize("fmt", ["csr", "csc", "coo"])
 def test_canonical_csr_empty(shape, fmt):
-    from similaripy._s_plus import _canonical_csr
-
-    c = _canonical_csr(sp.csr_array(shape, dtype=np.float32).asformat(fmt), 0)
-    assert c.shape == shape and c.indptr.tolist() == [0] * (shape[0] + 1) and len(c.data) == 0
+    c = canonical_csr(sp.csr_array(shape, dtype=np.float32).asformat(fmt))
+    assert c.indptr.tolist() == [0] * (shape[0] + 1) and len(c.data) == 0
     # entries that all cancel or are zero: nnz 0 after the copy
     zero = sp.coo_array((np.array([1.0, -1.0, 0.0]), ([0, 0, 1], [1, 1, 2])), shape=(5, 3)).asformat(fmt)
-    assert _canonical_csr(zero, 0).indptr.tolist() == [0] * 6
+    assert canonical_csr(zero).indptr.tolist() == [0] * 6
 
 
 def test_canonical_csr_unusual_arrays():
     # strided COO coords, int16 coords set by hand, arrays longer than nnz: as plain arrays
-    from similaripy._s_plus import _canonical_csr
-
     rows, cols, vals, shape = _entries()
     want = _dense_canonical(rows, cols, vals, shape)
     strided = sp.coo_array((vals, (np.repeat(rows, 2)[::2], cols)), shape=shape)
@@ -839,7 +825,7 @@ def test_canonical_csr_unusual_arrays():
     small.row, small.col = small.row.astype(np.int16), small.col.astype(np.int16)
     long = sp.csr_array((np.r_[want.data, 7.0], np.r_[want.indices, 0], want.indptr), shape=shape)
     for m in (strided, small, long):
-        c = _canonical_csr(m, 0)
+        c = canonical_csr(m)
         np.testing.assert_array_equal(c.indices, want.indices)
         np.testing.assert_array_equal(c.data, want.data.astype(np.float32))
 

@@ -191,7 +191,7 @@ def test_zero_weights_not_stored(axis):
 @pytest.mark.parametrize("name", ["normalize", "binarize", "tfidf", "bm25", "bm25plus"])
 def test_output_dtypes(name):
     # float32 values and int32 indices for any input, as the similarities (one
-    # cleaner, `_canonical_csr`); counts are exact in every dtype: same values
+    # cleaner, `_core.canonical`); counts are exact in every dtype: same values
     X = random_csr()
     X.data = np.ceil(X.data * 9)
     X.indices, X.indptr = X.indices.astype(np.int64), X.indptr.astype(np.int64)

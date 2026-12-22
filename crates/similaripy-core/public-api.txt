@@ -282,6 +282,28 @@ impl core::marker::Unpin for similaripy_core::preprocessing::Decay
 impl core::marker::UnsafeUnpin for similaripy_core::preprocessing::Decay
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Decay
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Decay
+#[non_exhaustive] pub struct similaripy_core::preprocessing::HistoryLists
+pub similaripy_core::preprocessing::HistoryLists::ids: alloc::vec::Vec<i64>
+pub similaripy_core::preprocessing::HistoryLists::offsets: alloc::vec::Vec<i64>
+pub similaripy_core::preprocessing::HistoryLists::weights: alloc::vec::Vec<f32>
+impl similaripy_core::preprocessing::HistoryLists
+pub fn similaripy_core::preprocessing::HistoryLists::get(&self, usize) -> core::option::Option<(&[i64], &[f32])>
+impl core::clone::Clone for similaripy_core::preprocessing::HistoryLists
+pub fn similaripy_core::preprocessing::HistoryLists::clone(&self) -> Self
+impl core::cmp::PartialEq for similaripy_core::preprocessing::HistoryLists
+pub fn similaripy_core::preprocessing::HistoryLists::eq(&self, &Self) -> bool
+impl core::fmt::Debug for similaripy_core::preprocessing::HistoryLists
+pub fn similaripy_core::preprocessing::HistoryLists::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for similaripy_core::preprocessing::HistoryLists
+impl<'a> core::convert::From<&'a similaripy_core::preprocessing::HistoryLists> for similaripy_core::serving::Histories<'a>
+pub fn similaripy_core::serving::Histories<'a>::from(&'a similaripy_core::preprocessing::HistoryLists) -> Self
+impl core::marker::Freeze for similaripy_core::preprocessing::HistoryLists
+impl core::marker::Send for similaripy_core::preprocessing::HistoryLists
+impl core::marker::Sync for similaripy_core::preprocessing::HistoryLists
+impl core::marker::Unpin for similaripy_core::preprocessing::HistoryLists
+impl core::marker::UnsafeUnpin for similaripy_core::preprocessing::HistoryLists
+impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::HistoryLists
+impl core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::HistoryLists
 pub struct similaripy_core::preprocessing::Interactions<'a>
 pub similaripy_core::preprocessing::Interactions::items: similaripy_core::preprocessing::Indices<'a>
 pub similaripy_core::preprocessing::Interactions::timestamps: core::option::Option<&'a [f64]>
@@ -328,9 +350,11 @@ impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Sparse<'a
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::canonical<'a>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::interactions_to_histories<'a>(impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, core::option::Option<&[f32]>) -> core::result::Result<(alloc::vec::Vec<i64>, similaripy_core::preprocessing::HistoryLists), similaripy_core::Error>
 pub fn similaripy_core::preprocessing::interactions_to_urm(&similaripy_core::preprocessing::Interactions<'_>, similaripy_core::preprocessing::Duplicates) -> core::result::Result<(similaripy_core::preprocessing::Csr, alloc::vec::Vec<i64>, alloc::vec::Vec<i64>), similaripy_core::Error>
 pub fn similaripy_core::preprocessing::rank_decay(core::option::Option<similaripy_core::preprocessing::Indices<'_>>, core::option::Option<&[f64]>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::time_decay(&[f64], similaripy_core::preprocessing::Reference<'_>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
+pub fn similaripy_core::preprocessing::urm_to_histories<'a>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, core::option::Option<&[i64]>) -> core::result::Result<similaripy_core::preprocessing::HistoryLists, similaripy_core::Error>
 pub mod similaripy_core::serving
 #[non_exhaustive] pub enum similaripy_core::serving::Layout
 pub similaripy_core::serving::Layout::Auto
@@ -473,6 +497,8 @@ pub fn similaripy_core::serving::Histories<'a>::weights(self, &'a [f32]) -> Self
 impl<'a> core::clone::Clone for similaripy_core::serving::Histories<'a>
 pub fn similaripy_core::serving::Histories<'a>::clone(&self) -> Self
 impl<'a> core::clone::TrivialClone for similaripy_core::serving::Histories<'a>
+impl<'a> core::convert::From<&'a similaripy_core::preprocessing::HistoryLists> for similaripy_core::serving::Histories<'a>
+pub fn similaripy_core::serving::Histories<'a>::from(&'a similaripy_core::preprocessing::HistoryLists) -> Self
 impl<'a> core::convert::From<similaripy_core::serving::Lists<'a>> for similaripy_core::serving::Histories<'a>
 pub fn similaripy_core::serving::Histories<'a>::from(similaripy_core::serving::Lists<'a>) -> Self
 impl<'a> core::fmt::Debug for similaripy_core::serving::Histories<'a>
