@@ -191,7 +191,7 @@ impl Reply {
 }
 
 /// Python's call: `SparseKNN.recommend` → `serving::recommend` with the block
-/// resolved for every core busy (`ServeModel`).
+/// resolved for every core busy (`SparseKnn`).
 fn python(m: &Model, req: &Request) -> (Vec<i64>, Vec<u32>) {
     let block = BlockSize::Auto.resolve(m.n_recommendable(), usize::MAX);
     let (mut ids, mut scores) = (vec![], vec![]);

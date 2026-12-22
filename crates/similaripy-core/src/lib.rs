@@ -82,7 +82,8 @@ pub mod serving {
     #[doc(hidden)]
     pub use crate::serve::views::{View, ViewTable, Views};
     /// The engine under `SparseKnn`, for the server (a `Worker` per thread,
-    /// reused buffers, counters, its own view changes) and the binding.
+    /// reused buffers, counters, its own view changes) and the binding's
+    /// batches and pickles.
     #[doc(hidden)]
     pub use crate::serve::{
         BatchRequest, FORMAT, Model, Request, ScoreBatchRequest, ScoreRequest, Stats, Worker,
@@ -95,8 +96,8 @@ pub mod serving {
     /// The binding's pickles (`Model::parts` / `from_parts`).
     #[doc(hidden)]
     pub use crate::serve::{Entry, Parts};
-    /// `Worker`'s calls on a thread-local worker, a resolved block: the
-    /// binding's single calls.
+    /// `Worker`'s calls on a thread-local worker, a resolved block:
+    /// `SparseKnn`'s single calls, for the server's tests.
     #[doc(hidden)]
     pub use crate::serve::{recommend, score};
 }

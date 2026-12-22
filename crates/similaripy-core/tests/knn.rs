@@ -66,7 +66,8 @@ fn same_numbers_as_python() {
     close(&scores, &[0.888391, 0.702886, 0.0]);
 }
 
-/// `tests/test_serve.py` checks Python's defaults against `Request`'s.
+/// The server's defaults (`Request`) and Python's (`RecommendOptions`, checked
+/// in `tests/test_serve.py`).
 #[test]
 fn same_defaults_as_the_engine() {
     let (o, r) = (RecommendOptions::default(), Request::default());

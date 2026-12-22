@@ -748,6 +748,8 @@ pub struct similaripy_core::serving::SparseKnn
 impl similaripy_core::serving::SparseKnn
 pub fn similaripy_core::serving::SparseKnn::block_size(self, similaripy_core::BlockSize) -> Self
 pub fn similaripy_core::serving::SparseKnn::delete_view(&self, &str) -> core::result::Result<(), similaripy_core::Error>
+pub fn similaripy_core::serving::SparseKnn::engine(&self) -> (&similaripy_core::serving::Model, &similaripy_core::serving::ViewTable, similaripy_core::BlockSize)
+pub fn similaripy_core::serving::SparseKnn::from_model(similaripy_core::serving::Model) -> Self
 pub fn similaripy_core::serving::SparseKnn::get_view(&self, &str) -> core::result::Result<(alloc::vec::Vec<i64>, similaripy_core::serving::ViewKind), similaripy_core::Error>
 pub fn similaripy_core::serving::SparseKnn::ids(&self) -> core::option::Option<&[i64]>
 pub fn similaripy_core::serving::SparseKnn::list_views(&self) -> alloc::vec::Vec<similaripy_core::serving::Record>

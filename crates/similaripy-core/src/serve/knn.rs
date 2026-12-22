@@ -187,10 +187,12 @@ impl SparseKnn {
     /// Errors: S not square, an S `preprocessing::canonical` rejects, a value
     /// not finite, `Build::ids` without one unique id per item.
     pub fn new<'a>(s: impl Into<Sparse<'a>>, build: &Build) -> Result<Self, Error> {
-        Model::new(s.into(), build).map(Self::wrap)
+        Model::new(s.into(), build).map(Self::from_model)
     }
 
-    fn wrap(model: Model) -> Self {
+    /// `model` (no mask) with no views, block size `Auto`.
+    #[doc(hidden)] // the binding's pickles
+    pub fn from_model(model: Model) -> Self {
         Self {
             views: ViewTable::new(&model),
             block: 0,
@@ -369,7 +371,7 @@ impl SparseKnn {
     /// checked. A corrupted file is an error; resource exhaustion is not
     /// guarded (a file asking for billions of items): load files you trust.
     pub fn load_model(dir: impl AsRef<Path>) -> Result<Self, Error> {
-        Model::load(dir.as_ref()).map(Self::wrap)
+        Model::load(dir.as_ref()).map(Self::from_model)
     }
 
     /// As `load_model`, with the files mapped (Python's `mmap=True`): one copy
@@ -381,7 +383,13 @@ impl SparseKnn {
     /// to a new directory instead.
     pub unsafe fn load_model_mapped(dir: impl AsRef<Path>) -> Result<Self, Error> {
         // SAFETY: the caller's promise, the same.
-        unsafe { Model::load_mapped(dir.as_ref()) }.map(Self::wrap)
+        unsafe { Model::load_mapped(dir.as_ref()) }.map(Self::from_model)
+    }
+
+    /// What it is made of.
+    #[doc(hidden)] // the binding's batches, pickles, repr and saved label
+    pub fn engine(&self) -> (&Model, &ViewTable, BlockSize) {
+        (&self.model, &self.views, self.block_size)
     }
 
     /// Your id per column of S (`Build::ids`); None: the ids are S's column
