@@ -44,6 +44,8 @@ Everything is on the `SparseKNN` class: build a `model`, then call its methods.
 | `model.save_model(path)` | Writes the model to a directory. |
 | `model = SparseKNN.load_model(path)` | Class method: a saved model, memory-mapped by default. |
 | `model.ids` | Property: the id of each item (column of S). |
+| `model.n_ids` | Property: the number of items, `len(model.ids)`. |
+| `model.n_recommendable` | Property: the number of items a request can return: those with an entry in their column of S, after `candidate_ids`; views aside. |
 
 ## Parameters
 

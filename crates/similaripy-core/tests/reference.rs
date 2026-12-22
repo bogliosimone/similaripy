@@ -293,7 +293,11 @@ mod driver {
                     Just(BlockSize::Auto),
                     (1..=n).prop_map(|b| BlockSize::Size(b.try_into().unwrap()))
                 ],
-                prop_oneof![Just(ColumnOrder::Popularity), Just(ColumnOrder::Original)],
+                prop_oneof![
+                    Just(ColumnOrder::Auto),
+                    Just(ColumnOrder::Popularity),
+                    Just(ColumnOrder::Original)
+                ],
             )
                 .prop_map(
                     |(m1, m2, cfg, binary, k, targets, (filter, target), block, order)| Case {

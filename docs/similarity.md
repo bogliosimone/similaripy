@@ -40,6 +40,7 @@ All similarity functions in Similaripy share the following parameters (everythin
 | `format`  | Output format: `'csr'` or `'coo'`. *(default: `'csr'`)* |
 | `num_threads`    | Number of threads to use. `0` = all cores, on one shared thread pool (concurrent calls queue on it; `RAYON_NUM_THREADS` caps it). *(default: `0`)* |
 | `block_size`     | Block size for column-blocked accumulation. `'auto'` (recommended: the library's choice, from the output width, the L2 cache and the threads; may change in future versions), `None` = disabled, or an int > 0. Results are the same at any size. Set an int where the estimate misses: flat column work such as `dot_product(URM, S)` for recommendations (`262144`), or a container that reports the host's L2 or core count. *(default: `'auto'`)* |
+| `column_order`   | Order the output columns are processed in: speed only, the scores are the same. `'auto'` (recommended: the library's choice, today `'popularity'`; may change in future versions), `'popularity'` = the columns with the most entries first (faster on large catalogs with a popular head), `'original'` = your own column order (worth a try when popularity is flat or your ids already group similar items). Exactly tied scores go to the first column in this order. *(default: `'auto'`)* |
 
 ## Shrinkage Types
 

@@ -472,7 +472,7 @@ def test_layouts_same_scores_ties_by_internal_order(tmp_path):
                 assert np.array_equal(SparseKNN(S, **opts, num_threads=1)._model.parts()[3], new_to_old)
             if trim:
                 n_cand = np.count_nonzero(counts[cand])
-                assert rec._model.n_active == n_cand
+                assert (rec.n_ids, rec.n_recommendable) == (S.shape[0], n_cand)
                 assert set(new_to_old[:n_cand]) == set(cand[counts[cand] > 0])
             else:
                 layout[order] = new_to_old

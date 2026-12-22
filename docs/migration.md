@@ -82,7 +82,7 @@ can break your code come first; the full lists are at the end.
   relative on the longest rows for `cosine`, `asymmetric_cosine` and `rp3beta`.
 - **Ties** are deterministic: on equal scores the more popular column wins,
   whatever `block_size` or `num_threads`, so which of two tied items makes the
-  top-k can differ from 0.7.0.
+  top-k can differ from 0.7.0 (`column_order='original'`: the lower column wins).
 - **Output layout:** rows are sorted by column; COO output has no padding, and
   exact `0` scores are dropped in both formats.
 - **BM25** (`bm25`, `bm25plus`): `idf_mode='bm25'` is now

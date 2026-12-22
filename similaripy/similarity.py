@@ -97,6 +97,7 @@ def dot_product(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k dot products between the rows of matrix1 and the columns of matrix2.
@@ -134,6 +135,11 @@ def dot_product(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -161,6 +167,7 @@ def dot_product(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )
 
 
@@ -181,6 +188,7 @@ def cosine(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k cosine similarities between the rows of matrix1 and the columns of matrix2.
@@ -217,6 +225,11 @@ def cosine(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -244,6 +257,7 @@ def cosine(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )
 
 
@@ -265,6 +279,7 @@ def asymmetric_cosine(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k asymmetric cosine similarities between the rows of matrix1 and the columns of matrix2.
@@ -303,6 +318,11 @@ def asymmetric_cosine(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -332,6 +352,7 @@ def asymmetric_cosine(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )
 
 
@@ -354,6 +375,7 @@ def tversky(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k Tversky similarities between the rows of matrix1 and the columns of matrix2.
@@ -395,6 +417,11 @@ def tversky(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -424,6 +451,7 @@ def tversky(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )
 
 
@@ -444,6 +472,7 @@ def jaccard(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k Jaccard similarities (intersection over union) between the rows of matrix1 and the
@@ -482,6 +511,11 @@ def jaccard(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -509,6 +543,7 @@ def jaccard(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )
 
 
@@ -529,6 +564,7 @@ def dice(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k Dice similarities between the rows of matrix1 and the columns of matrix2.
@@ -566,6 +602,11 @@ def dice(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -593,6 +634,7 @@ def dice(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )
 
 
@@ -614,6 +656,7 @@ def p3alpha(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k P3alpha similarities: a normalized 3-step random walk from the rows of matrix1 to the
@@ -655,6 +698,11 @@ def p3alpha(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -682,6 +730,7 @@ def p3alpha(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
         binary=binary,
     )
 
@@ -706,6 +755,7 @@ def rp3beta(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k RP3beta similarities: P3alpha with a popularity penalization.
@@ -752,6 +802,11 @@ def rp3beta(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -780,6 +835,7 @@ def rp3beta(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
         binary=binary,
     )
 
@@ -816,6 +872,7 @@ def s_plus(
     format: Literal["csr", "coo"] = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: Literal["auto", "popularity", "original"] = "auto",
 ) -> csr_array | coo_array:
     """
     Top-k S-Plus similarities: Tversky and cosine normalizations with an RP3beta-style popularity
@@ -892,6 +949,11 @@ def s_plus(
         block_size: Block size for column-blocked accumulation: 'auto' (the library's choice,
             from the output width, the L2 cache and the threads; may change in future versions),
             None = disabled, int > 0 = explicit size in float32 entries.
+        column_order: Order the output columns are processed in, for speed only: 'auto' (the
+            library's choice, today 'popularity'; may change in future versions),
+            'popularity' = columns with the most entries in matrix2 first, 'original' =
+            matrix2's own order. The scores are the same; exactly tied ones go to the
+            first column in this order.
 
     Returns:
         Top-k similarities, shape (n_rows, n_cols), in `format` (CSR or COO).
@@ -933,4 +995,5 @@ def s_plus(
         format=format,
         num_threads=num_threads,
         block_size=block_size,
+        column_order=column_order,
     )

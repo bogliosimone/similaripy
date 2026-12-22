@@ -29,11 +29,6 @@ DEFAULT_BLOCK_SIZE: int = _core.DEFAULT_BLOCK_SIZE
 # calls: read it only after serial calls.
 _last_timings = {"kernel": 0.0, "output": 0.0}
 
-# Kernel column order: 'popularity' (default, see `_s_plus`) or 'original'
-# (no renumbering: ties go to the lower original column). Private switch for
-# benchmarks and tests, not an API; don't flip it under concurrent calls.
-_COLUMN_ORDER = "popularity"
-
 # Largest nnz with an int32 CSR indptr; past it indptr is int64 (and a scipy
 # matrix's indices too: scipy keeps one index dtype). A module constant so
 # tests can lower it.
@@ -149,6 +144,7 @@ def s_plus(
     format: str = "csr",
     num_threads: int = 0,
     block_size: int | Literal["auto"] | None = "auto",
+    column_order: str = "auto",
 ) -> sp.csr_array | sp.coo_array:
     """
     Compute top-K similarity between rows of two sparse matrices using the S_Plus algorithm.
@@ -199,6 +195,8 @@ def s_plus(
             threads; may change in future versions (results are the same at any size).
             None = disabled (no blocking).
             int > 0 = explicit size in number of float32 entries.
+        column_order: Order the core numbers matrix2's columns in: 'auto', 'popularity'
+            or 'original' (`ColumnOrder` in the core): speed and exact ties only.
 
     Returns:
         A sparse matrix of shape (n_rows, n_cols) in the specified format,
@@ -261,7 +259,7 @@ def s_plus(
             exclude_neighbors=_selector("exclude_neighbors", exclude_neighbors),
             include_neighbors=_selector("include_neighbors", include_neighbors),
             block_size=block_size,
-            column_order=_COLUMN_ORDER,
+            column_order=column_order,
             num_threads=num_threads,
             progress=bar,
         )

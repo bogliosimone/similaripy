@@ -24,7 +24,7 @@ First release, beside SimilariPy 1.0.0.
   canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
   similarity, from dot product to RP3beta; one `Shrink`, ignored where it can
   do nothing), a `Csr` out: top-K per row, row selection, include / exclude
-  neighbors; the Python similarities as `Options` presets (`Options::cosine()`,
+  neighbors, block size and `ColumnOrder` (speed only); the Python similarities as `Options` presets (`Options::cosine()`,
   `Options::rp3beta(alpha, beta)`, ...); `similarity_with_progress` reports
   phases and rows to a `Progress`.
 - `normalization`: `normalize` (l1, l2, max), `tfidf` (`Tfidf`), `bm25`

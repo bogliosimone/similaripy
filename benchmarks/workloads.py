@@ -107,7 +107,6 @@ def make_cases(opts, URM):
     """(cases, info) of the workload opts["workload"]; info = facts about the setup, stored in the report."""
     workload = opts["workload"]
     if workload == "similarity":
-        compat.set_column_order(opts["column_order"])
         cases, info = similarity_cases(URM, opts["similarities"], similarity_options(opts)), {}
     elif workload == "recommend":
         cases, info = recommend_cases(URM, opts)
@@ -131,10 +130,10 @@ def call_options(opts):
 
 
 def similarity_options(opts):
-    """The harness kwargs of a similarity run: k + call options, shrink/threshold only when set, block size."""
+    """The harness kwargs of a similarity run: k + call options, shrink/threshold only when set, block size, column order."""
     options = {"k": opts["k"], **call_options(opts)}
     options |= {k: opts[k] for k in ("shrink", "threshold") if opts[k] is not None}
-    return options | compat.block_size_kwargs(opts["block_size"])
+    return options | compat.block_size_kwargs(opts["block_size"]) | compat.column_order_kwargs(opts["column_order"])
 
 
 def similarity_cases(URM, names, options):
