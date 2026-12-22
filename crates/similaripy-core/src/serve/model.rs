@@ -528,10 +528,10 @@ impl Model {
 
     fn read_dir(dir: &Path, mmap: bool) -> Result<Self, Error> {
         let path = dir.join("meta.json");
-        let text = std::fs::read_to_string(&path).map_err(store::io(&path))?;
+        let text = std::fs::read(&path).map_err(store::io(&path))?; // not UTF-8: serde_json's error
         let bad = |m: String| Error::InvalidInput(format!("{}: {m}", path.display()));
         let meta: serde_json::Value =
-            serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
+            serde_json::from_slice(&text).map_err(|e| bad(e.to_string()))?;
         let field = |k: &str| meta.get(k).ok_or_else(|| bad(format!("no {k:?}")));
         let uint = |k: &str| {
             field(k)?

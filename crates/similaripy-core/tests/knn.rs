@@ -264,8 +264,12 @@ fn save_and_load() {
     }
     // A broken array, then a broken meta.json: the model's fault, not the
     // caller's input; a missing file is `Io`.
-    for file in ["pairs.npy", "meta.json"] {
-        std::fs::write(dir.join(file), "{").unwrap();
+    for (file, bytes) in [
+        ("pairs.npy", &b"{"[..]),
+        ("meta.json", b"{"),
+        ("meta.json", b"{\"a\": \"\xff\"}"), // not UTF-8
+    ] {
+        std::fs::write(dir.join(file), bytes).unwrap();
         let e = SparseKnn::load_model(&dir).unwrap_err();
         assert!(matches!(e, Error::InvalidModel(_)), "{file}: {e:?}");
     }
