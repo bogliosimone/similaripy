@@ -12,8 +12,9 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use similaripy_core::BlockSize;
 use similaripy_core::serving::{
-    BatchRequest, Build, Change, Entry, History, Layout, Lists, Model, Modified, RecommendOptions,
-    Record, ScoreBatchRequest, SparseKnn, View, ViewKind, ViewUpdate, recommend_batch, score_batch,
+    BatchRequest, Build, Entry, History, Layout, Lists, Model, Modified, RecommendOptions,
+    ScoreBatchRequest, SparseKnn, View, ViewChange, ViewKind, ViewRecord, ViewUpdate,
+    recommend_batch, score_batch,
 };
 
 use crate::similarity::{Input, SparseArg};
@@ -60,6 +61,7 @@ fn block_size_py(py: Python<'_>, b: BlockSize) -> PyResult<Py<PyAny>> {
         BlockSize::Auto => "auto".into_pyobject(py)?.into_any().unbind(),
         BlockSize::Off => py.None(),
         BlockSize::Size(n) => n.get().into_pyobject(py)?.into_any().unbind(),
+        b => return Err(PyValueError::new_err(format!("unknown block size {b:?}"))),
     })
 }
 
@@ -75,7 +77,7 @@ fn names(views: &Names) -> Vec<&str> {
 
 /// A view record as a dict: name, kind, version, modified (text), known,
 /// allowed.
-fn record<'py>(py: Python<'py>, r: &Record) -> PyResult<Bound<'py, PyDict>> {
+fn record<'py>(py: Python<'py>, r: &ViewRecord) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("name", &r.name)?;
     d.set_item("kind", r.kind.as_str())?;
@@ -87,7 +89,7 @@ fn record<'py>(py: Python<'py>, r: &Record) -> PyResult<Bound<'py, PyDict>> {
 }
 
 /// A change's answer: the record plus the call's `given` and `unknown`.
-fn change<'py>(py: Python<'py>, c: &Change) -> PyResult<Bound<'py, PyDict>> {
+fn change<'py>(py: Python<'py>, c: &ViewChange) -> PyResult<Bound<'py, PyDict>> {
     let d = record(py, &c.record)?;
     d.set_item("given", c.given)?;
     d.set_item("unknown", c.unknown)?;

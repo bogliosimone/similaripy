@@ -76,7 +76,7 @@ pub mod serving {
     /// The server's check of a view name before it reaches a `ViewTable`.
     #[doc(hidden)]
     pub use crate::serve::views::valid_name;
-    pub use crate::serve::views::{Change, Modified, Record, ViewKind};
+    pub use crate::serve::views::{Modified, ViewChange, ViewKind, ViewRecord};
     #[doc(hidden)]
     pub use crate::serve::views::{View, ViewTable, Views};
     /// The engine under `SparseKnn`, for the server (a `Worker` per thread,
@@ -113,6 +113,9 @@ pub enum Error {
     /// Arguments or arrays that break a documented rule (shapes, ranges,
     /// finite values, the score rules).
     InvalidInput(String),
+    /// A saved model that can't be served: corrupted files, not a model, or a
+    /// newer format. The message has the path where one file is at fault.
+    InvalidModel(String),
     /// A file system error (saved models): kind + message with the path.
     Io(std::io::ErrorKind, String),
     /// A serving request or a view change refused: why (a server maps it to
@@ -143,6 +146,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Error::InvalidModel(m) => write!(f, "invalid model: {m}"),
             Error::Io(_, m) | Error::Request(_, m) => write!(f, "{m}"),
         }
     }

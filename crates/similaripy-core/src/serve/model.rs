@@ -519,6 +519,14 @@ impl Model {
     }
 
     fn load_from(dir: &Path, mmap: bool) -> Result<Self, Error> {
+        // The caller's only argument is the path: what is invalid is the model.
+        Self::read_dir(dir, mmap).map_err(|e| match e {
+            Error::InvalidInput(m) => Error::InvalidModel(m),
+            e => e,
+        })
+    }
+
+    fn read_dir(dir: &Path, mmap: bool) -> Result<Self, Error> {
         let path = dir.join("meta.json");
         let text = std::fs::read_to_string(&path).map_err(store::io(&path))?;
         let bad = |m: String| Error::InvalidInput(format!("{}: {m}", path.display()));

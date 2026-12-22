@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::prelude::*;
 use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{Build, Layout, MAX_VIEWS, Model, Request, recommend};
-use similaripy_core::serving::{Modified, Record, View, ViewKind, ViewTable, Views};
+use similaripy_core::serving::{Modified, View, ViewKind, ViewRecord, ViewTable, Views};
 use similaripy_core::{Error, Reason};
 
 /// An id no item has.
@@ -137,7 +137,7 @@ fn reason<T: std::fmt::Debug>(r: Result<T, Error>) -> Reason {
     }
 }
 
-fn fields(r: &Record) -> (String, ViewKind, u64, Modified, usize, usize) {
+fn fields(r: &ViewRecord) -> (String, ViewKind, u64, Modified, usize, usize) {
     (
         r.name.clone(),
         r.kind,
@@ -154,7 +154,7 @@ fn run(c: &Case) -> Result<(), TestCaseError> {
     let (known, served) = reference_items(c);
     let mut r: BTreeMap<&str, RefView> = BTreeMap::new();
     let mut last: Option<Modified> = None;
-    // A record's fields (Record is non_exhaustive: compared as a tuple).
+    // A record's fields (ViewRecord is non_exhaustive: compared as a tuple).
     let record = |name: &str, v: &RefView| {
         let allowed = match v.kind {
             ViewKind::Include => v.list.intersection(&served).count(),

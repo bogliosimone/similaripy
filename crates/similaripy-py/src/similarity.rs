@@ -353,7 +353,7 @@ pub(crate) fn similarity<'py>(
     };
     let bar = progress.as_ref().map(|b| b.get() as &dyn Progress);
     let (s, kernel_seconds) = py
-        .detach(|| with_pool(num_threads, || core::similarity_timed(s1, s2, o, bar)))
+        .detach(|| with_pool(num_threads, || core::similarity_timed(s1, s2, &o, bar)))
         .map_err(to_py)?;
     Ok((
         s.indptr.into_pyarray(py),

@@ -308,12 +308,12 @@ pub struct similaripy_core::preprocessing::Interactions<'a>
 pub similaripy_core::preprocessing::Interactions::items: similaripy_core::preprocessing::Indices<'a>
 pub similaripy_core::preprocessing::Interactions::timestamps: core::option::Option<&'a [f64]>
 pub similaripy_core::preprocessing::Interactions::users: similaripy_core::preprocessing::Indices<'a>
-pub similaripy_core::preprocessing::Interactions::values: core::option::Option<&'a [f64]>
+pub similaripy_core::preprocessing::Interactions::values: core::option::Option<similaripy_core::preprocessing::Values<'a>>
 impl<'a> similaripy_core::preprocessing::Interactions<'a>
 pub fn similaripy_core::preprocessing::Interactions<'a>::new(impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Indices<'a>>) -> Self
+pub fn similaripy_core::preprocessing::Interactions<'a>::values(self, impl core::convert::Into<similaripy_core::preprocessing::Values<'a>>) -> Self
 impl<'a> similaripy_core::preprocessing::Interactions<'a>
 pub fn similaripy_core::preprocessing::Interactions<'a>::timestamps(self, &'a [f64]) -> Self
-pub fn similaripy_core::preprocessing::Interactions<'a>::values(self, &'a [f64]) -> Self
 impl<'a> core::clone::Clone for similaripy_core::preprocessing::Interactions<'a>
 pub fn similaripy_core::preprocessing::Interactions<'a>::clone(&self) -> Self
 impl<'a> core::clone::TrivialClone for similaripy_core::preprocessing::Interactions<'a>
@@ -448,26 +448,6 @@ impl<'a> core::marker::Unpin for similaripy_core::serving::Build<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::serving::Build<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::Build<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::Build<'a>
-#[non_exhaustive] pub struct similaripy_core::serving::Change
-pub similaripy_core::serving::Change::given: usize
-pub similaripy_core::serving::Change::record: similaripy_core::serving::Record
-pub similaripy_core::serving::Change::unknown: usize
-impl core::clone::Clone for similaripy_core::serving::Change
-pub fn similaripy_core::serving::Change::clone(&self) -> Self
-impl core::cmp::Eq for similaripy_core::serving::Change
-pub fn similaripy_core::serving::Change::assert_fields_are_eq(&self)
-impl core::cmp::PartialEq for similaripy_core::serving::Change
-pub fn similaripy_core::serving::Change::eq(&self, &Self) -> bool
-impl core::fmt::Debug for similaripy_core::serving::Change
-pub fn similaripy_core::serving::Change::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for similaripy_core::serving::Change
-impl core::marker::Freeze for similaripy_core::serving::Change
-impl core::marker::Send for similaripy_core::serving::Change
-impl core::marker::Sync for similaripy_core::serving::Change
-impl core::marker::Unpin for similaripy_core::serving::Change
-impl core::marker::UnsafeUnpin for similaripy_core::serving::Change
-impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::Change
-impl core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::Change
 #[repr(C)] pub struct similaripy_core::serving::Entry
 pub similaripy_core::serving::Entry::col: i32
 pub similaripy_core::serving::Entry::val: f32
@@ -674,29 +654,6 @@ impl<'a> core::marker::Unpin for similaripy_core::serving::RecommendOptions<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::serving::RecommendOptions<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::RecommendOptions<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::RecommendOptions<'a>
-#[non_exhaustive] pub struct similaripy_core::serving::Record
-pub similaripy_core::serving::Record::allowed: usize
-pub similaripy_core::serving::Record::kind: similaripy_core::serving::ViewKind
-pub similaripy_core::serving::Record::known: usize
-pub similaripy_core::serving::Record::modified: similaripy_core::serving::Modified
-pub similaripy_core::serving::Record::name: alloc::string::String
-pub similaripy_core::serving::Record::version: u64
-impl core::clone::Clone for similaripy_core::serving::Record
-pub fn similaripy_core::serving::Record::clone(&self) -> Self
-impl core::cmp::Eq for similaripy_core::serving::Record
-pub fn similaripy_core::serving::Record::assert_fields_are_eq(&self)
-impl core::cmp::PartialEq for similaripy_core::serving::Record
-pub fn similaripy_core::serving::Record::eq(&self, &Self) -> bool
-impl core::fmt::Debug for similaripy_core::serving::Record
-pub fn similaripy_core::serving::Record::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for similaripy_core::serving::Record
-impl core::marker::Freeze for similaripy_core::serving::Record
-impl core::marker::Send for similaripy_core::serving::Record
-impl core::marker::Sync for similaripy_core::serving::Record
-impl core::marker::Unpin for similaripy_core::serving::Record
-impl core::marker::UnsafeUnpin for similaripy_core::serving::Record
-impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::Record
-impl core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::Record
 pub struct similaripy_core::serving::Request<'a>
 pub similaripy_core::serving::Request::exclude_history: bool
 pub similaripy_core::serving::Request::exclude_ids: core::option::Option<&'a [i64]>
@@ -777,7 +734,7 @@ pub fn similaripy_core::serving::SparseKnn::engine(&self) -> (&similaripy_core::
 pub fn similaripy_core::serving::SparseKnn::from_model(similaripy_core::serving::Model) -> Self
 pub fn similaripy_core::serving::SparseKnn::get_view(&self, &str) -> core::result::Result<(alloc::vec::Vec<i64>, similaripy_core::serving::ViewKind), similaripy_core::Error>
 pub fn similaripy_core::serving::SparseKnn::ids(&self) -> core::option::Option<&[i64]>
-pub fn similaripy_core::serving::SparseKnn::list_views(&self) -> alloc::vec::Vec<similaripy_core::serving::Record>
+pub fn similaripy_core::serving::SparseKnn::list_views(&self) -> alloc::vec::Vec<similaripy_core::serving::ViewRecord>
 pub fn similaripy_core::serving::SparseKnn::load_model(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, similaripy_core::Error>
 pub unsafe fn similaripy_core::serving::SparseKnn::load_model_mapped(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, similaripy_core::Error>
 pub fn similaripy_core::serving::SparseKnn::n_ids(&self) -> usize
@@ -788,8 +745,8 @@ pub fn similaripy_core::serving::SparseKnn::recommend_batch<'a>(&self, impl core
 pub fn similaripy_core::serving::SparseKnn::save_model(&self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), similaripy_core::Error>
 pub fn similaripy_core::serving::SparseKnn::score<'a>(&self, impl core::convert::Into<similaripy_core::serving::History<'a>>, &[i64], &[&str]) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
 pub fn similaripy_core::serving::SparseKnn::score_batch<'a>(&self, impl core::convert::Into<similaripy_core::serving::Histories<'a>>, similaripy_core::serving::Lists<'_>, &[&str]) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
-pub fn similaripy_core::serving::SparseKnn::set_view(&self, &str, &[i64], similaripy_core::serving::ViewKind) -> core::result::Result<similaripy_core::serving::Change, similaripy_core::Error>
-pub fn similaripy_core::serving::SparseKnn::update_view(&self, &str, &similaripy_core::serving::ViewUpdate<'_>) -> core::result::Result<similaripy_core::serving::Change, similaripy_core::Error>
+pub fn similaripy_core::serving::SparseKnn::set_view(&self, &str, &[i64], similaripy_core::serving::ViewKind) -> core::result::Result<similaripy_core::serving::ViewChange, similaripy_core::Error>
+pub fn similaripy_core::serving::SparseKnn::update_view(&self, &str, &similaripy_core::serving::ViewUpdate<'_>) -> core::result::Result<similaripy_core::serving::ViewChange, similaripy_core::Error>
 impl core::fmt::Debug for similaripy_core::serving::SparseKnn
 pub fn similaripy_core::serving::SparseKnn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl !core::marker::Freeze for similaripy_core::serving::SparseKnn
@@ -831,7 +788,7 @@ impl similaripy_core::serving::View
 pub fn similaripy_core::serving::View::bits(&self) -> &[u64]
 pub fn similaripy_core::serving::View::model(&self) -> &similaripy_core::serving::Model
 pub fn similaripy_core::serving::View::new(similaripy_core::serving::Mask, u64, similaripy_core::serving::Modified) -> Self
-pub fn similaripy_core::serving::View::record(&self, &str) -> similaripy_core::serving::Record
+pub fn similaripy_core::serving::View::record(&self, &str) -> similaripy_core::serving::ViewRecord
 impl core::clone::Clone for similaripy_core::serving::View
 pub fn similaripy_core::serving::View::clone(&self) -> Self
 impl core::fmt::Debug for similaripy_core::serving::View
@@ -843,21 +800,64 @@ impl core::marker::Unpin for similaripy_core::serving::View
 impl core::marker::UnsafeUnpin for similaripy_core::serving::View
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::View
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::View
+#[non_exhaustive] pub struct similaripy_core::serving::ViewChange
+pub similaripy_core::serving::ViewChange::given: usize
+pub similaripy_core::serving::ViewChange::record: similaripy_core::serving::ViewRecord
+pub similaripy_core::serving::ViewChange::unknown: usize
+impl core::clone::Clone for similaripy_core::serving::ViewChange
+pub fn similaripy_core::serving::ViewChange::clone(&self) -> Self
+impl core::cmp::Eq for similaripy_core::serving::ViewChange
+pub fn similaripy_core::serving::ViewChange::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for similaripy_core::serving::ViewChange
+pub fn similaripy_core::serving::ViewChange::eq(&self, &Self) -> bool
+impl core::fmt::Debug for similaripy_core::serving::ViewChange
+pub fn similaripy_core::serving::ViewChange::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for similaripy_core::serving::ViewChange
+impl core::marker::Freeze for similaripy_core::serving::ViewChange
+impl core::marker::Send for similaripy_core::serving::ViewChange
+impl core::marker::Sync for similaripy_core::serving::ViewChange
+impl core::marker::Unpin for similaripy_core::serving::ViewChange
+impl core::marker::UnsafeUnpin for similaripy_core::serving::ViewChange
+impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::ViewChange
+impl core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::ViewChange
+#[non_exhaustive] pub struct similaripy_core::serving::ViewRecord
+pub similaripy_core::serving::ViewRecord::allowed: usize
+pub similaripy_core::serving::ViewRecord::kind: similaripy_core::serving::ViewKind
+pub similaripy_core::serving::ViewRecord::known: usize
+pub similaripy_core::serving::ViewRecord::modified: similaripy_core::serving::Modified
+pub similaripy_core::serving::ViewRecord::name: alloc::string::String
+pub similaripy_core::serving::ViewRecord::version: u64
+impl core::clone::Clone for similaripy_core::serving::ViewRecord
+pub fn similaripy_core::serving::ViewRecord::clone(&self) -> Self
+impl core::cmp::Eq for similaripy_core::serving::ViewRecord
+pub fn similaripy_core::serving::ViewRecord::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for similaripy_core::serving::ViewRecord
+pub fn similaripy_core::serving::ViewRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for similaripy_core::serving::ViewRecord
+pub fn similaripy_core::serving::ViewRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for similaripy_core::serving::ViewRecord
+impl core::marker::Freeze for similaripy_core::serving::ViewRecord
+impl core::marker::Send for similaripy_core::serving::ViewRecord
+impl core::marker::Sync for similaripy_core::serving::ViewRecord
+impl core::marker::Unpin for similaripy_core::serving::ViewRecord
+impl core::marker::UnsafeUnpin for similaripy_core::serving::ViewRecord
+impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::ViewRecord
+impl core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::ViewRecord
 pub struct similaripy_core::serving::ViewTable
 impl similaripy_core::serving::ViewTable
 pub fn similaripy_core::serving::ViewTable::delete(&self, &str) -> core::result::Result<(), similaripy_core::Error>
 pub fn similaripy_core::serving::ViewTable::ids(&self, &str) -> core::result::Result<(similaripy_core::serving::ViewKind, alloc::vec::Vec<i64>), similaripy_core::Error>
 pub fn similaripy_core::serving::ViewTable::install(&self, alloc::vec::Vec<(alloc::string::String, similaripy_core::serving::View)>) -> core::result::Result<(), similaripy_core::Error>
-pub fn similaripy_core::serving::ViewTable::list(&self) -> alloc::vec::Vec<similaripy_core::serving::Record>
+pub fn similaripy_core::serving::ViewTable::list(&self) -> alloc::vec::Vec<similaripy_core::serving::ViewRecord>
 pub fn similaripy_core::serving::ViewTable::load(&self) -> impl core::ops::deref::Deref<Target = alloc::rcs::arc::Arc<similaripy_core::serving::Views>> + use<>
 pub fn similaripy_core::serving::ViewTable::load_full(&self) -> alloc::rcs::arc::Arc<similaripy_core::serving::Views>
 pub fn similaripy_core::serving::ViewTable::mask_of_bits(&self, similaripy_core::serving::ViewKind, alloc::vec::Vec<u64>) -> core::result::Result<similaripy_core::serving::Mask, similaripy_core::Error>
 pub fn similaripy_core::serving::ViewTable::mask_of_ids(&self, similaripy_core::serving::ViewKind, &[i64]) -> (similaripy_core::serving::Mask, usize, usize)
 pub fn similaripy_core::serving::ViewTable::new(&similaripy_core::serving::Model) -> Self
 pub fn similaripy_core::serving::ViewTable::next_modified(&self) -> core::result::Result<similaripy_core::serving::Modified, similaripy_core::Error>
-pub fn similaripy_core::serving::ViewTable::put(&self, &str, similaripy_core::serving::View) -> core::result::Result<similaripy_core::serving::Record, similaripy_core::Error>
-pub fn similaripy_core::serving::ViewTable::set(&self, &str, similaripy_core::serving::ViewKind, &[i64]) -> core::result::Result<similaripy_core::serving::Change, similaripy_core::Error>
-pub fn similaripy_core::serving::ViewTable::update(&self, &str, &[i64], &[i64]) -> core::result::Result<similaripy_core::serving::Change, similaripy_core::Error>
+pub fn similaripy_core::serving::ViewTable::put(&self, &str, similaripy_core::serving::View) -> core::result::Result<similaripy_core::serving::ViewRecord, similaripy_core::Error>
+pub fn similaripy_core::serving::ViewTable::set(&self, &str, similaripy_core::serving::ViewKind, &[i64]) -> core::result::Result<similaripy_core::serving::ViewChange, similaripy_core::Error>
+pub fn similaripy_core::serving::ViewTable::update(&self, &str, &[i64], &[i64]) -> core::result::Result<similaripy_core::serving::ViewChange, similaripy_core::Error>
 impl core::fmt::Debug for similaripy_core::serving::ViewTable
 pub fn similaripy_core::serving::ViewTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl !core::marker::Freeze for similaripy_core::serving::ViewTable
@@ -1117,8 +1117,10 @@ pub fn similaripy_core::similarity::Options<'a>::tversky_beta(self, f32) -> Self
 pub fn similaripy_core::similarity::Options<'a>::tversky_weight(self, f32) -> Self
 impl<'a> core::clone::Clone for similaripy_core::similarity::Options<'a>
 pub fn similaripy_core::similarity::Options<'a>::clone(&self) -> Self
+impl<'a> core::clone::TrivialClone for similaripy_core::similarity::Options<'a>
 impl<'a> core::fmt::Debug for similaripy_core::similarity::Options<'a>
 pub fn similaripy_core::similarity::Options<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for similaripy_core::similarity::Options<'a>
 impl<'a> core::marker::Freeze for similaripy_core::similarity::Options<'a>
 impl<'a> core::marker::Send for similaripy_core::similarity::Options<'a>
 impl<'a> core::marker::Sync for similaripy_core::similarity::Options<'a>
@@ -1132,10 +1134,10 @@ pub fn similaripy_core::similarity::Progress::row(&self)
 impl similaripy_core::similarity::Progress for ()
 pub fn ()::phase(&self, similaripy_core::similarity::Phase)
 pub fn ()::row(&self)
-pub fn similaripy_core::similarity::similarity<'a, 'b>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, similaripy_core::similarity::Options<'_>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
-pub fn similaripy_core::similarity::similarity_timed(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, similaripy_core::similarity::Options<'_>, core::option::Option<&dyn similaripy_core::similarity::Progress>) -> core::result::Result<(similaripy_core::preprocessing::Csr, f64), similaripy_core::Error>
-pub fn similaripy_core::similarity::similarity_with_progress<'a, 'b>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, similaripy_core::similarity::Options<'_>, &dyn similaripy_core::similarity::Progress) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
-pub enum similaripy_core::BlockSize
+pub fn similaripy_core::similarity::similarity<'a, 'b>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, &similaripy_core::similarity::Options<'_>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+pub fn similaripy_core::similarity::similarity_timed(similaripy_core::preprocessing::Sparse<'_>, similaripy_core::preprocessing::Sparse<'_>, &similaripy_core::similarity::Options<'_>, core::option::Option<&dyn similaripy_core::similarity::Progress>) -> core::result::Result<(similaripy_core::preprocessing::Csr, f64), similaripy_core::Error>
+pub fn similaripy_core::similarity::similarity_with_progress<'a, 'b>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>, impl core::convert::Into<similaripy_core::preprocessing::Sparse<'b>>, &similaripy_core::similarity::Options<'_>, &dyn similaripy_core::similarity::Progress) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
+#[non_exhaustive] pub enum similaripy_core::BlockSize
 pub similaripy_core::BlockSize::Auto
 pub similaripy_core::BlockSize::Off
 pub similaripy_core::BlockSize::Size(core::num::nonzero::NonZeroUsize)
@@ -1148,6 +1150,8 @@ impl core::cmp::Eq for similaripy_core::BlockSize
 pub fn similaripy_core::BlockSize::assert_fields_are_eq(&self)
 impl core::cmp::PartialEq for similaripy_core::BlockSize
 pub fn similaripy_core::BlockSize::eq(&self, &Self) -> bool
+impl core::default::Default for similaripy_core::BlockSize
+pub fn similaripy_core::BlockSize::default() -> Self
 impl core::fmt::Debug for similaripy_core::BlockSize
 pub fn similaripy_core::BlockSize::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for similaripy_core::BlockSize
@@ -1161,6 +1165,7 @@ impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::BlockSize
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::BlockSize
 #[non_exhaustive] pub enum similaripy_core::Error
 pub similaripy_core::Error::InvalidInput(alloc::string::String)
+pub similaripy_core::Error::InvalidModel(alloc::string::String)
 pub similaripy_core::Error::Io(core::io::error::ErrorKind, alloc::string::String)
 pub similaripy_core::Error::Request(similaripy_core::Reason, alloc::string::String)
 impl core::clone::Clone for similaripy_core::Error

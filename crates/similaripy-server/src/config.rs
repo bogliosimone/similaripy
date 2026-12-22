@@ -476,6 +476,9 @@ mod block_size {
             BlockSize::Auto => s.serialize_str("auto"),
             BlockSize::Off => s.serialize_str("off"),
             BlockSize::Size(n) => s.serialize_u64(n.get() as u64),
+            b => Err(serde::ser::Error::custom(format!(
+                "unknown block size {b:?}"
+            ))),
         }
     }
 

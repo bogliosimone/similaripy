@@ -23,10 +23,10 @@ use similaripy_core::preprocessing::{self as prep, Duplicates, HistoryLists, Int
 use similarity::{IndexArr, Input, SparseArg};
 
 /// A core error as Python raises it: the message alone, without `Display`'s
-/// "invalid input: " (ValueError says that).
+/// prefix (ValueError says that).
 pub(crate) fn to_py(e: Error) -> PyErr {
     match e {
-        Error::InvalidInput(m) => PyValueError::new_err(m),
+        Error::InvalidInput(m) | Error::InvalidModel(m) => PyValueError::new_err(m),
         // FileNotFoundError, FileExistsError, ... as Python's own
         Error::Io(kind, msg) => std::io::Error::new(kind, msg).into(),
         e => PyValueError::new_err(e.to_string()),
@@ -145,7 +145,9 @@ fn interactions_to_urm<'py>(
     };
     let (users, items) = (IndexArr::new(&users)?, IndexArr::new(&items)?);
     let mut log = Interactions::new(users.slice()?, items.slice()?);
-    log.values = values.as_ref().map(|v| v.as_slice()).transpose()?;
+    if let Some(v) = &values {
+        log = log.values(v.as_slice()?);
+    }
     log.timestamps = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
     let (urm, user_ids, item_ids) = py
         .detach(|| with_pool(0, || prep::interactions_to_urm(&log, duplicates)))

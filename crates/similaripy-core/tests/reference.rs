@@ -522,7 +522,7 @@ mod driver {
             column_order: c.order,
         };
         let (m1, m2) = (to_csr(&c.m1), to_csr(&c.m2));
-        let res = similarity(m1.sparse(), m2.sparse(), opts);
+        let res = similarity(m1.sparse(), m2.sparse(), &opts);
         let selects_nothing = match &c.target {
             Some(Sel::Matrix(m)) => m.iter().flatten().all(|&v| v == 0.0),
             _ => false,
@@ -635,7 +635,7 @@ mod driver {
     }
 
     fn err(m1: Csr, m2: Csr, o: Options) -> String {
-        match similarity(m1.sparse(), m2.sparse(), o) {
+        match similarity(m1.sparse(), m2.sparse(), &o) {
             Ok(_) => panic!("expected an error"),
             Err(e) => e.to_string(),
         }
@@ -680,7 +680,7 @@ mod driver {
         let out = similarity_with_progress(
             csr(&[&[1.0, 0.0], &[0.0, 2.0]]).sparse(),
             csr(&[&[1.0, 1.0], &[3.0, 0.0]]).sparse(),
-            o,
+            &o,
             &seen,
         )
         .unwrap();
@@ -758,7 +758,7 @@ mod driver {
         );
         let clean = csr(&[&[0.0, 3.0, 1.0], &[2.0, 0.0, 0.0]]);
         let m2 = csr(&[&[1.0, 0.0], &[1.0, 1.0], &[0.0, 1.0]]);
-        let run = |m1| similarity(m1, m2.sparse(), Options::cosine()).unwrap();
+        let run = |m1| similarity(m1, m2.sparse(), &Options::cosine()).unwrap();
         let (a, b) = (run(messy), run(clean.sparse()));
         assert_eq!((&a.indptr, &a.indices), (&b.indptr, &b.indices));
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
@@ -776,7 +776,7 @@ mod driver {
             csr(&[&[1.0, 0.0], &[2.0, 1.0], &[0.0, 4.0]]),
         );
         let bits = |o: Options| {
-            let out = similarity(x.sparse(), y.sparse(), o).unwrap();
+            let out = similarity(x.sparse(), y.sparse(), &o).unwrap();
             (
                 out.indices,
                 out.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
@@ -827,7 +827,7 @@ mod driver {
         for (name, o, want) in cases {
             let x = csr(&[&[1.0, 1.0, 1.0, 0.0]]);
             let y = csr(&[&[1.0], &[0.0], &[0.0], &[1.0]]);
-            let out = similarity(x.sparse(), y.sparse(), o).unwrap();
+            let out = similarity(x.sparse(), y.sparse(), &o).unwrap();
             let got = out.data[0] as f64;
             assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
         }
@@ -840,7 +840,7 @@ fn options_are_checked_before_the_inputs_are_copied() {
     // m has a NaN and a bad column: every other mistake is reported first.
     let (indptr, indices, data) = ([0i64, 1], [7i32], [f32::NAN]);
     let m = similaripy_core::preprocessing::Sparse::csr((1, 1), &indptr, &indices, &data);
-    let e = |o: Options| similarity(m, m, o).unwrap_err().to_string();
+    let e = |o: Options| similarity(m, m, &o).unwrap_err().to_string();
     let o = Options::cosine;
     assert!(e(o().k(0)).contains("k must be an integer >= 1, got 0"));
     assert!(e(o().threshold(-1.0)).contains("threshold must be"));
@@ -858,7 +858,7 @@ fn claimed_rows_are_checked_before_they_are_allocated() {
     let (indptr, indices, data) = ([0i64, 1], [0i32], [1f32]);
     let m1 = Sparse::csr((1 << 40, 1), &indptr, &indices, &data);
     let m2 = Sparse::csr((1, 1), &indptr, &indices, &data);
-    let e = similarity(m1, m2, Options::cosine())
+    let e = similarity(m1, m2, &Options::cosine())
         .unwrap_err()
         .to_string();
     assert!(e.contains("len(indptr)"), "{e}");
