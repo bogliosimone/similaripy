@@ -372,37 +372,13 @@ where
     Ok((vocab, codes))
 }
 
-/// `interactions_to_urm` on row and column numbers: a canonical CSR of
-/// `shape`. A counting sort by row (stable: input order), then per row, in
-/// parallel, a stable sort by (col, timestamp) and one pass per pair: values
-/// summed in that order, or the first / last value (timestamps only order
-/// first / last). Pairs whose value is 0 in f32 aren't stored. Peak: the
-/// per-row buckets (col + value + timestamp per event) plus the output.
-/// Errors: lengths that differ, a code out of range, a value or timestamp not
-/// finite.
-pub fn group_interactions(
-    rows: &[i32],
-    cols: &[i32],
-    values: Option<&[f64]>,
-    t: Option<&[f64]>,
-    shape: (usize, usize),
-    duplicates: Duplicates,
-) -> Result<Csr, Error> {
-    let (n_rows, n_cols) = shape;
-    check_events(rows.len(), cols.len(), values, t)?;
-    if rows
-        .iter()
-        .zip(cols)
-        .any(|(&r, &c)| r < 0 || c < 0 || r as usize >= n_rows || c as usize >= n_cols)
-    {
-        return Err(Error::InvalidInput(
-            "interactions: code out of range".into(),
-        ));
-    }
-    Ok(group(rows, cols, values, t, shape, duplicates))
-}
-
-/// `group_interactions` on checked events.
+/// `interactions_to_urm` on row and column numbers (`codes`) and checked
+/// events: a canonical CSR of `shape`. A counting sort by row (stable: input
+/// order), then per row, in parallel, a stable sort by (col, timestamp) and
+/// one pass per pair: values summed in that order, or the first / last value
+/// (timestamps only order first / last). Pairs whose value is 0 in f32 aren't
+/// stored. Peak: the per-row buckets (col + value + timestamp per event) plus
+/// the output.
 fn group(
     rows: &[i32],
     cols: &[i32],
@@ -1177,13 +1153,13 @@ mod tests {
     }
 
     #[test]
-    fn group_interactions_rules() {
+    fn group_rules() {
         // events: (row, col, value, t); row 1: a +1/-1 pair
         let rows = [0, 0, 0, 1, 1, 0];
         let cols = [2, 0, 2, 1, 1, 2];
         let vals = [1.0, 5.0, 2.0, 1.0, -1.0, 3.0];
         let t = [7.0, 1.0, 9.0, 0.0, 0.0, 7.0];
-        let g = |d| group_interactions(&rows, &cols, Some(&vals), Some(&t), (2, 3), d).unwrap();
+        let g = |d| group(&rows, &cols, Some(&vals), Some(&t), (2, 3), d);
         let sum = g(Duplicates::Sum);
         assert_eq!(
             (sum.indptr, sum.indices, sum.data),
@@ -1192,18 +1168,14 @@ mod tests {
         // (0, 2) by time: 1.0 @7, 3.0 @7 (tie: input order), 2.0 @9
         assert_eq!(g(Duplicates::First).data, [5.0, 1.0, 1.0]); // row 1: first = +1 (tie: input order)
         assert_eq!(g(Duplicates::Last).data, [5.0, 2.0, -1.0]);
-        let no_t = group_interactions(&rows, &cols, None, None, (2, 3), Duplicates::Sum).unwrap();
+        let no_t = group(&rows, &cols, None, None, (2, 3), Duplicates::Sum);
         assert_eq!(
             (no_t.data, no_t.indptr),
             (vec![1.0, 3.0, 2.0], vec![0, 2, 3])
         );
-        let one = |r, c| group_interactions(&[r], &[c], None, None, (1, 3), Duplicates::Sum);
-        assert!(one(0, 2).is_ok());
-        assert!(one(0, 3).is_err());
-        assert!(one(-1, 0).is_err());
         let bad = |v: f64, t: f64| {
             let (v, t) = ([v], [t]);
-            group_interactions(&[0], &[0], Some(&v), Some(&t), (1, 1), Duplicates::Last)
+            check_events(1, 1, Some(&v), Some(&t))
                 .unwrap_err()
                 .to_string()
         };

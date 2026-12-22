@@ -500,24 +500,16 @@ def test_s_plus_defaults_are_the_rust_preset():
         assert value == (want if isinstance(want, str) else np.float32(want)), key
 
 
-def test_preset_returns_the_callers_values_only_where_it_uses_them():
-    # 1e-50 rounds to float32 0, like the constant weights: only tversky_alpha is alpha
-    alpha, beta = 1e-50, -1
-    got = sim._core.preset("tversky", alpha, beta)
-    assert got["tversky_alpha"] is alpha and got["tversky_beta"] is beta
-    assert all(type(got[k]) is float and got[k] == 0 for k in ("cosine_weight", "popularity_weight"))
-
-
 @pytest.mark.parametrize(
     ("call", "message"),
     [
-        (lambda m: sim.tversky(m, alpha=-0.1), r"tversky_alpha \(tversky alpha\) must be finite and >= 0, got -0.1$"),
-        (lambda m: sim.tversky(m, beta=-1), r"tversky_beta \(tversky beta\) must be finite and >= 0, got -1$"),
-        (lambda m: sim.rp3beta(m, beta=-0.3), r"\(rp3beta beta\) must be finite and >= 0, got -0.3$"),
+        (lambda m: sim.tversky(m, alpha=-0.1), "^alpha must be finite and >= 0, got -0.1$"),
+        (lambda m: sim.tversky(m, beta=-1), "^beta must be finite and >= 0, got -1$"),
+        (lambda m: sim.rp3beta(m, beta=-0.3), "^beta must be finite and >= 0, got -0.3$"),
     ],
 )
-def test_preset_arguments_reported_as_passed(call, message):
-    # The preset hands back the caller's own alpha / beta, not their float32 rounding.
+def test_own_arguments_reported_as_typed(call, message):
+    # by the function's names, not s_plus's, and not rounded to float32
     m = sp.csr_array(np.eye(3, dtype=np.float32))
     with pytest.raises(ValueError, match=message):
         call(m)

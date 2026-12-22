@@ -1,6 +1,6 @@
 """
-s_plus on the Rust core: argument checks, one `_core.similarity` call
-(canonical copies + the S-Plus pipeline), output wrap.
+s_plus on the Rust core: type checks, one `_core.similarity` call (value
+checks, canonical copies, the S-Plus pipeline), output wrap.
 """
 
 import contextlib
@@ -83,117 +83,8 @@ class Csr(NamedTuple):
         return len(self.indptr) - 1, self.n_cols
 
 
-def _check_args(
-    matrix1: SparseInput,
-    matrix2: SparseInput,
-    popularity_row: str | np.ndarray,
-    popularity_neighbor: str | np.ndarray,
-    k: int,
-    exclude_neighbors: list | np.ndarray | SparseInput | None,
-    include_neighbors: list | np.ndarray | SparseInput | None,
-    format: str,
-    weights: dict,
-    inputs: dict,
-    num_threads: int,
-    block_size: int | Literal["auto"] | None,
-) -> None:
-    """
-    Check the `s_plus` arguments that don't need the values, before the copy
-    (fail fast): types, shapes and scalars. The rules on the values (id
-    ranges, popularity, finite data, signed input, tversky) are the core's.
-
-    `weights`: name -> value of every scalar that must be finite and >= 0.
-    `inputs`: name -> (norm, exponent) of each side's input step.
-
-    Raises:
-        TypeError: If matrix1 or matrix2 are not sparse matrices.
-        ValueError: If any parameter has invalid value or incompatible dimensions.
-    """
-    # Check matrix types
-    if not sp.issparse(matrix1):
-        raise TypeError("matrix1 must be a sparse matrix")
-    if not sp.issparse(matrix2):
-        raise TypeError("matrix2 must be a sparse matrix")
-
-    # Check matrix dimensions
-    if matrix1.shape[1] != matrix2.shape[0]:
-        raise ValueError(
-            f"Incompatible matrix shapes: matrix1.shape[1]={matrix1.shape[1]} "
-            f"must equal matrix2.shape[0]={matrix2.shape[0]}"
-        )
-
-    if not _is_int(k) or k < 1:
-        raise ValueError(f"k must be an integer >= 1, got {k!r}")
-
-    _check_popularity("popularity_row", popularity_row, matrix1.shape[0])
-    _check_popularity("popularity_neighbor", popularity_neighbor, matrix2.shape[1])
-
-    # Column selectors: a list/array is one set of column ids for every row, a
-    # sparse matrix one row of columns per output row (the core checks the
-    # shape too; here first, with Python's message).
-    expected_shape = (matrix1.shape[0], matrix2.shape[1])
-    for name, cols in (("exclude_neighbors", exclude_neighbors), ("include_neighbors", include_neighbors)):
-        if cols is None:
-            continue
-        if isinstance(cols, (list, np.ndarray)):
-            _ids(name, cols)
-        elif not sp.issparse(cols):
-            raise TypeError(f"{name} must be a sparse matrix, list, numpy array, or None")
-        elif cols.nnz != 0 and cols.shape != expected_shape:
-            raise ValueError(f"{name} shape {cols.shape} does not match expected shape {expected_shape}")
-    # An empty include_neighbors would score nothing: None is "all columns". An empty
-    # exclude_neighbors excludes nothing, the same as None.
-    if (
-        include_neighbors is not None
-        and (np.size(include_neighbors) if isinstance(include_neighbors, (list, np.ndarray)) else include_neighbors.nnz)
-        == 0
-    ):
-        raise ValueError("include_neighbors is empty: pass None to score all columns")
-
-    # Check format
-    if format not in ("coo", "csr"):
-        raise ValueError(f"format must be 'coo' or 'csr', got '{format}'")
-
-    # Every weight >= 0: the norms (sums of x^2), popularities (sums of |x|) and
-    # cosine and popularity terms are then >= 0 on any finite input, and tversky's
-    # denominator is kept > 0 by its rule in the core (with the rules for
-    # signed input). Negative weights would flip signs or make NaN (a negative
-    # base to a fractional power); an input exponent <= 0 would flatten (every
-    # value 1) or invert the ranking.
-    for name, value in weights.items():
-        _check_scalar(name, value)
-    for side, (norm, exponent) in inputs.items():
-        if not (isinstance(norm, str) and norm in ("none", "l1")):
-            raise ValueError(f"input_{side}_norm must be 'none' or 'l1', got {norm!r}")
-        _check_scalar(f"input_{side}_exponent", exponent, strict=True)
-
-    if not (
-        block_size is None
-        or (isinstance(block_size, str) and block_size == "auto")
-        or (_is_int(block_size) and block_size > 0)
-    ):
-        raise ValueError(f"block_size must be 'auto', None (no blocking) or an integer > 0, got {block_size!r}")
-    if not (_is_int(num_threads) and num_threads >= 0):
-        raise ValueError(f"num_threads must be an integer >= 0, got {num_threads!r}")
-
-
 def _is_int(x) -> bool:
     return isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_))
-
-
-def _check_scalar(name: str, value, strict: bool = False) -> None:
-    """Finite and >= 0 (> 0 if `strict`)."""
-    if not (np.isfinite(value) and (value > 0 if strict else value >= 0)):
-        raise ValueError(f"{name} must be finite and {'>' if strict else '>='} 0, got {value}")
-
-
-def _check_shrink(shrink: float, shrink_type: str) -> None:
-    """The shrink's type and value. A shrink that would do nothing is ignored
-    in the core (`Shrink`; D135: a hyperparameter search samples knobs
-    independently, so no error)."""
-    if shrink_type not in ("stabilized", "bayesian", "additive"):
-        raise ValueError("shrink_type must be one of 'stabilized', 'bayesian', or 'additive'")
-    _check_scalar("shrink", shrink)
 
 
 def _ids(name: str, ids) -> np.ndarray:
@@ -204,24 +95,14 @@ def _ids(name: str, ids) -> np.ndarray:
     return np.ascontiguousarray(ids.ravel(), dtype=np.int64)
 
 
-def _check_popularity(name: str, weights, n: int) -> None:
-    """'none', 'sum' or n weights (the core checks the values: finite, >= 0,
-    > 0 where used)."""
-    if isinstance(weights, str):
-        if weights not in ("none", "sum"):
-            raise ValueError(f'{name} must be "none", "sum" or an array of length {n}, got {weights!r}')
-        return
-    w = np.asarray(weights)
-    if w.shape != (n,):
-        raise ValueError(f'{name} must be "none", "sum" or an array of length {n}, got shape {w.shape}')
-
-
 def _sparse(matrix: SparseInput) -> Sparse:
     """
     `matrix`'s arrays as the core's one door in (`prep::canonical`) reads them:
     CSR / CSC / COO as they are, other formats via `tocsr()`, other value
     types (int, bool, float16, ...) one `astype(float32)`.
     """
+    if matrix.ndim != 2:
+        raise ValueError(f"expected a 2-d sparse matrix, got shape {matrix.shape}")
     if matrix.format not in ("csr", "csc", "coo"):
         matrix = matrix.tocsr()
     if matrix.format == "coo":
@@ -233,13 +114,9 @@ def _sparse(matrix: SparseInput) -> Sparse:
         data = data.astype(np.float32)
     if major.dtype != minor.dtype or major.dtype not in (np.int32, np.int64):  # scipy never does this
         major, minor = major.astype(np.int64), minor.astype(np.int64)
-    return Sparse(
-        matrix.format,
-        matrix.shape,
-        np.ascontiguousarray(major),  # COO coords may be strided views
-        np.ascontiguousarray(minor),
-        np.ascontiguousarray(data),
-    )
+    # Read in place by the binding: contiguous (COO coords may be strided views), aligned
+    major, minor, data = (np.require(a, requirements=["C", "A"]) for a in (major, minor, data))
+    return Sparse(matrix.format, matrix.shape, major, minor, data)
 
 
 def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
@@ -249,8 +126,8 @@ def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
     Arrays, not a scipy matrix: the indptr is int64 (as the core reads it), and
     scipy would copy the indices to int64 too.
     Always a copy: the caller's matrix never changes, and every later step may
-    change the arrays in place. Used by serving and the preprocessing; the
-    similarities and normalizations copy inside their `_core` call.
+    change the arrays in place. Used by `urm_to_histories`; the similarities,
+    normalizations and `SparseKNN` pass `_sparse` to their `_core` call.
 
     Explicit zeros are wrong in binary mode (they would become 1.0), and
     unsummed duplicates give wrong norms and binary counts. The Rust core
@@ -269,7 +146,11 @@ def _selector(name: str, cols) -> np.ndarray | Sparse | None:
     selector, or an empty exclude; an empty include is an error, the core's)."""
     if cols is None or (name == "exclude_neighbors" and sp.issparse(cols) and cols.nnz == 0):
         return None
-    return _sparse(cols) if sp.issparse(cols) else _ids(name, cols)
+    if sp.issparse(cols):
+        return _sparse(cols)
+    if not isinstance(cols, (list, np.ndarray)):
+        raise TypeError(f"{name} must be a sparse matrix, list, numpy array, or None")
+    return _ids(name, cols)
 
 
 # ---- Entry point ----
@@ -362,7 +243,7 @@ def s_plus(
         sorted by column, canonical (`has_canonical_format`).
 
     Raises:
-        ValueError: invalid shapes or parameters (see `_check_args`),
+        ValueError: invalid shapes or parameters (the core's `similarity` checks),
             a block_size other than 'auto', None or an int > 0, input values
             not finite in float32, a bayesian shrink on signed input
             (values < 0, not binary), or tversky_weight != 0 with tversky_alpha, tversky_beta whose tversky
@@ -370,39 +251,21 @@ def s_plus(
             for a score computed from pre-scaled inputs (the core's
             `similarity` rules), ids out of range.
     """
-    _check_shrink(shrink, shrink_type)
+    # Only what the core can't see: types (k and num_threads' sign with them)
+    # and the output format. Every rule on the values is the core's, checked
+    # before it copies the matrices.
+    if not sp.issparse(matrix1):
+        raise TypeError("matrix1 must be a sparse matrix")
     if matrix2 is None:
         matrix2 = matrix1.T
-
-    _check_args(
-        matrix1=matrix1,
-        matrix2=matrix2,
-        popularity_row=popularity_row,
-        popularity_neighbor=popularity_neighbor,
-        k=k,
-        exclude_neighbors=exclude_neighbors,
-        include_neighbors=include_neighbors,
-        format=format,
-        weights={
-            "tversky_weight": tversky_weight,
-            "cosine_weight": cosine_weight,
-            "popularity_weight": popularity_weight,
-            "tversky_alpha (tversky alpha)": tversky_alpha,
-            "tversky_beta (tversky beta)": tversky_beta,
-            "cosine_row_exponent": cosine_row_exponent,
-            "cosine_neighbor_exponent": cosine_neighbor_exponent,
-            "popularity_row_exponent": popularity_row_exponent,
-            "popularity_neighbor_exponent (rp3beta beta)": popularity_neighbor_exponent,
-            "threshold": threshold,
-        },
-        inputs={
-            "row": (input_row_norm, input_row_exponent),
-            "neighbor": (input_neighbor_norm, input_neighbor_exponent),
-        },
-        num_threads=num_threads,
-        block_size=block_size,
-    )
-
+    elif not sp.issparse(matrix2):
+        raise TypeError("matrix2 must be a sparse matrix")
+    if not _is_int(k) or k < 1:
+        raise ValueError(f"k must be an integer >= 1, got {k!r}")
+    if not _is_int(num_threads) or num_threads < 0:
+        raise ValueError(f"num_threads must be an integer >= 0, got {num_threads!r}")
+    if format not in ("coo", "csr"):
+        raise ValueError(f"format must be 'coo' or 'csr', got '{format}'")
     if rows is not None:  # any order, duplicates ignored (the core sorts)
         rows = _ids("rows", rows)
 
@@ -465,8 +328,9 @@ def _columns() -> int | None:
 
 
 def _pop(weights):
-    """'none' / 'sum' as they are, custom weights as float32."""
-    return weights if isinstance(weights, str) else np.ascontiguousarray(weights, dtype=np.float32)
+    """'none' / 'sum' as they are, custom weights as float32 in the shape given
+    (`ascontiguousarray` would make a scalar an array of length 1)."""
+    return weights if isinstance(weights, str) else np.require(weights, np.float32, ["C", "A"])
 
 
 def _build_output(indptr, cols, vals, shape, format):

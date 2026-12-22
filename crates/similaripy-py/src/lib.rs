@@ -1,6 +1,6 @@
 //! Python bindings of the Rust core (`similaripy._core`). `similaripy/_s_plus.py`
-//! checks the arguments and calls `similarity` (`similarity.rs`: canonical
-//! copies + the S-Plus driver); `similaripy/serving.py` builds the serving
+//! checks the arguments' types and calls `similarity` (`similarity.rs`: value
+//! checks, canonical copies, the S-Plus driver); `similaripy/serving.py` builds the serving
 //! model (`serve.rs`).
 
 mod normalize;
@@ -12,13 +12,15 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use numpy::{PyArray1, PyReadonlyArray1};
+use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use progress::ProgressBar;
 use similaripy_core::Error;
+use similaripy_core::preprocessing::{self as prep, Duplicates, Interactions};
+use similarity::IndexArr;
 
 /// A core error as Python raises it: the message alone, without `Display`'s
 /// "invalid input: " (ValueError says that).
@@ -111,54 +113,51 @@ where
     }
 }
 
-/// Interaction logs grouped into a canonical CSR (`preprocessing::group_interactions`):
-/// (indptr, indices, data float32).
+/// `preprocessing::interactions_to_urm`: (indptr, indices, data float32,
+/// user_ids, item_ids).
 #[pyfunction]
-#[pyo3(signature = (*, rows, cols, values, t, n_rows, n_cols, duplicates))]
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn group_interactions<'py>(
+#[pyo3(signature = (*, users, items, values, timestamps, duplicates))]
+#[allow(clippy::type_complexity)]
+fn interactions_to_urm<'py>(
     py: Python<'py>,
-    rows: PyReadonlyArray1<'py, i32>,
-    cols: PyReadonlyArray1<'py, i32>,
+    users: Bound<'py, PyAny>,
+    items: Bound<'py, PyAny>,
     values: Option<PyReadonlyArray1<'py, f64>>,
-    t: Option<PyReadonlyArray1<'py, f64>>,
-    n_rows: usize,
-    n_cols: usize,
-    duplicates: &str,
+    timestamps: Option<PyReadonlyArray1<'py, f64>>,
+    duplicates: Bound<'py, PyAny>,
 ) -> PyResult<(
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<i32>>,
     Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<i64>>,
 )> {
-    use similaripy_core::preprocessing::Duplicates;
-    let duplicates = match duplicates {
-        "sum" => Duplicates::Sum,
-        "first" => Duplicates::First,
-        "last" => Duplicates::Last,
+    let duplicates = match duplicates.extract::<&str>() {
+        Ok("sum") => Duplicates::Sum,
+        Ok("first") => Duplicates::First,
+        Ok("last") => Duplicates::Last,
         _ => {
             return Err(PyValueError::new_err(format!(
-                "unknown duplicates '{duplicates}'"
+                "duplicates must be 'sum', 'first' or 'last', got {}",
+                duplicates.repr()?
             )));
         }
     };
-    let (rows, cols) = (rows.as_slice()?, cols.as_slice()?);
-    let values = values.as_ref().map(|v| v.as_slice()).transpose()?;
-    let t = t.as_ref().map(|t| t.as_slice()).transpose()?;
-    let g = py
-        .detach(|| {
-            with_pool(0, || {
-                similaripy_core::preprocessing::group_interactions(
-                    rows,
-                    cols,
-                    values,
-                    t,
-                    (n_rows, n_cols),
-                    duplicates,
-                )
-            })
-        })
+    let (users, items) = (IndexArr::new(&users)?, IndexArr::new(&items)?);
+    let mut log = Interactions::new(users.slice()?, items.slice()?);
+    log.values = values.as_ref().map(|v| v.as_slice()).transpose()?;
+    log.timestamps = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
+    let (urm, user_ids, item_ids) = py
+        .detach(|| with_pool(0, || prep::interactions_to_urm(&log, duplicates)))
         .map_err(to_py)?;
-    Ok(similarity::arrays(py, g))
+    let (indptr, indices, data) = similarity::arrays(py, urm);
+    Ok((
+        indptr,
+        indices,
+        data,
+        user_ids.into_pyarray(py),
+        item_ids.into_pyarray(py),
+    ))
 }
 
 /// `block_size='auto'` of the similarity functions over `n_cols` output
@@ -190,7 +189,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<serve::PyModel>()?;
     m.add_function(wrap_pyfunction!(similarity::canonical, m)?)?;
     m.add_class::<ProgressBar>()?;
-    m.add_function(wrap_pyfunction!(group_interactions, m)?)?;
+    m.add_function(wrap_pyfunction!(interactions_to_urm, m)?)?;
     m.add_function(wrap_pyfunction!(normalize::normalize, m)?)?;
     m.add_function(wrap_pyfunction!(normalize::tfidf, m)?)?;
     m.add_function(wrap_pyfunction!(normalize::time_decay, m)?)?;

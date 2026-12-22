@@ -1,13 +1,14 @@
 """s_plus prep: input canonicalization, layout, selectors, output build, and the
 regressions they fixed."""
 
+import re
+
 import numpy as np
 import pytest
 import scipy.sparse as sp
 from _helpers import assert_same_csr, raw_csr
 
 import similaripy as sim
-from similaripy import _s_plus
 
 
 def _m(rows=60, cols=40, seed=0):
@@ -351,15 +352,15 @@ _BAD_PARAMS = [
     ("dot_product", {"matrix2": np.ones((60, 60))}, "matrix2 must be a sparse"),
     ("dot_product", {"matrix2": _m(40, 60)}, "Incompatible matrix shapes"),
     ("asymmetric_cosine", {"alpha": 1.5}, "alpha must be in"),
-    ("tversky", {"alpha": -0.5}, "tversky alpha"),
-    ("p3alpha", {"alpha": 0}, "alpha must be finite and > 0"),
-    ("rp3beta", {"alpha": -1}, "alpha must be finite and > 0"),
-    ("rp3beta", {"beta": -0.5}, "rp3beta beta"),
+    ("tversky", {"alpha": -0.5}, "^alpha must be finite and >= 0"),
+    ("p3alpha", {"alpha": 0}, "^alpha must be finite and > 0"),
+    ("rp3beta", {"alpha": -1}, "^alpha must be finite and > 0"),
+    ("rp3beta", {"beta": -0.5}, "^beta must be finite and >= 0"),
     ("rp3beta", {"popularity_neighbor": np.ones(5)}, "array of length 60"),
     ("rp3beta", {"popularity_neighbor": -np.ones(60)}, "finite and >= 0"),
     ("s_plus", {"alpha": 2}, "unexpected keyword argument 'alpha'"),  # 0.x dot power: removed in 1.0
-    ("s_plus", {"input_row_exponent": 0}, "input_row_exponent must be finite and > 0"),
-    ("s_plus", {"input_neighbor_exponent": np.nan}, "input_neighbor_exponent must be finite and > 0"),
+    ("s_plus", {"input_row_exponent": 0}, "^input_row_exponent .* must be finite and > 0"),
+    ("s_plus", {"input_neighbor_exponent": np.nan}, "^input_neighbor_exponent .* must be finite and > 0"),
     ("s_plus", {"input_row_norm": "l2"}, "input_row_norm must be 'none' or 'l1'"),
     ("s_plus", {"input_neighbor_norm": None}, "input_neighbor_norm must be 'none' or 'l1'"),
     ("s_plus", {"cosine_weight": -1}, "cosine_weight"),
@@ -868,23 +869,59 @@ def test_core_canonical_rejects_bad_inputs():
         run(minor=np.array([0, 1], np.uint8))  # not int32 / int64
 
 
-def test_the_core_refuses_what_python_checks_first(monkeypatch):
-    # Python's checks off: a bad argument must not run as if it were another one
-    monkeypatch.setattr(_s_plus, "_check_args", lambda **kwargs: None)
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"input_row_norm": "l2"}, "input_row_norm must be 'none' or 'l1', got 'l2'"),
+        ({"input_neighbor_norm": None}, "input_neighbor_norm must be 'none' or 'l1', got None"),
+        ({"shrink_type": None}, "shrink_type must be one of 'stabilized', 'bayesian', or 'additive', got None"),
+        ({"popularity_row": "max"}, 'popularity_row must be "none", "sum" or an array of length 3, got \'max\''),
+        (
+            {"popularity_row": np.ones((3, 1))},
+            'popularity_row must be "none", "sum" or an array of length 3, got shape (3, 1)',
+        ),
+        ({"include_neighbors": []}, "include_neighbors is empty: pass None to score all columns"),
+        ({"cosine_weight": np.nan}, "cosine_weight must be finite and >= 0, got NaN"),
+        ({"matrix2": sp.coo_array((3,))}, "expected a 2-d sparse matrix, got shape (3,)"),
+        ({"k": 0}, "k must be an integer >= 1, got 0"),
+    ],
+)
+def test_bad_arguments_are_named_as_typed(kwargs, message):
     m = sp.csr_array(np.eye(3, dtype=np.float32))
-    for kwargs, match in [
-        ({"input_row_norm": "l2"}, "^input_row_norm must be 'none' or 'l1', got 'l2'$"),
-        ({"input_neighbor_norm": "l2"}, "^input_neighbor_norm must be 'none' or 'l1', got 'l2'$"),
-        ({"include_neighbors": sp.csr_array((3, 3))}, "^include_neighbors is empty"),
-        ({"include_neighbors": []}, "^include_neighbors is empty"),
-        ({"popularity_row": "max"}, "^popularity_row must be .* of length 3, got 'max'$"),
-        ({"k": 0}, "^k must be an integer >= 1, got 0$"),
-    ]:
-        with pytest.raises(ValueError, match=match):
-            _s_plus.s_plus(m, **kwargs)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        sim.s_plus(m, **kwargs)
 
 
 @pytest.mark.parametrize("empty", [sp.csr_array((7, 2)), sp.coo_array((3,)), sp.csr_array((3, 2**33))])
 def test_an_empty_exclude_matrix_of_any_shape_excludes_nothing(empty):
     m = _m()
     assert_same_csr(sim.cosine(m, exclude_neighbors=empty, format="csr"), sim.cosine(m, format="csr"))
+
+
+@pytest.mark.parametrize("side", ["popularity_row", "popularity_neighbor"])
+@pytest.mark.parametrize("value", [2.0, None])
+def test_a_scalar_popularity_is_not_an_array_of_length_1(side, value):
+    m = sp.csr_array(np.ones((1, 1), dtype=np.float32))
+    with pytest.raises(ValueError, match=rf"^{side} must be .* of length 1, got shape \(\)$"):
+        sim.s_plus(m, popularity_weight=1, **{side: value})
+
+
+def test_unaligned_arrays_are_read():
+    from similaripy.preprocessing import interactions_to_urm
+    from similaripy.serving import SparseKNN
+
+    def unaligned(a):
+        out = np.frombuffer(bytearray(a.nbytes + 1), a.dtype, a.size, offset=1)
+        out[:] = a
+        assert not out.flags.aligned
+        return out
+
+    m = sp.csr_array(_m(40, 40), dtype=np.float64)
+    odd = m.copy()
+    odd.data, odd.indices, odd.indptr = unaligned(m.data), unaligned(m.indices), unaligned(m.indptr)
+    assert_same_csr(sim.cosine(odd), sim.cosine(m))
+    assert SparseKNN(odd).recommend([1, 2])[0].tolist() == SparseKNN(m).recommend([1, 2])[0].tolist()
+    t = np.array([2.0, 1.0])
+    for duplicates in ("sum", "last"):
+        got = interactions_to_urm([1, 1], [5, 5], unaligned(t), timestamps=unaligned(t), duplicates=duplicates)[0]
+        assert got.data.tolist() == ([3.0] if duplicates == "sum" else [2.0])
