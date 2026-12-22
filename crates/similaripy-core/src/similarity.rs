@@ -70,16 +70,20 @@ pub enum Selector<'a> {
     Matrix(Sparse<'a>),
 }
 
-/// Kernel column order: `Popularity` (default) renumbers m2's columns by
-/// descending count (popular columns share the cache-hot blocks; ties go to
-/// the more popular column, then the lower id); `Original` keeps the ids
-/// (ties to the lower id). Results are the same up to tie order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The order the kernel numbers m2's columns in: speed only. The scores are the
+/// same; of exactly tied ones, the first in this order is kept at the k-th place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ColumnOrder {
-    /// Columns by descending count (the default).
+    /// The library's choice: `Popularity` today; may change between versions.
+    #[default]
+    Auto,
+    /// Descending entry count: popular columns share the cache-hot blocks.
+    /// Ties go to the more popular column, then the lower id.
     Popularity,
-    /// Columns in id order.
+    /// m2's own order, no renumbering (usually slower on large inputs; can
+    /// help when popularity is flat or the ids already group similar
+    /// columns). Ties go to the lower id.
     Original,
 }
 
@@ -182,8 +186,8 @@ pub struct Options<'a> {
     pub include_neighbors: Option<Selector<'a>>,
     /// The kernel's accumulator block.
     pub block_size: BlockSize,
-    /// The kernel's column order (results equal up to ties: which tied score
-    /// is kept at the k-th place, and their order).
+    /// Order of m2's columns in the kernel: speed only, scores are the same
+    /// (exact ties: see `ColumnOrder`).
     pub column_order: ColumnOrder,
 }
 
@@ -254,7 +258,7 @@ impl Options<'_> {
             exclude_neighbors: None,
             include_neighbors: None,
             block_size: BlockSize::Auto,
-            column_order: ColumnOrder::Popularity,
+            column_order: ColumnOrder::Auto,
         }
     }
 

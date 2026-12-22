@@ -933,6 +933,7 @@ pub fn similaripy_core::serving::score_batch(&similaripy_core::serving::Model, s
 pub fn similaripy_core::serving::valid_name(&str) -> bool
 pub mod similaripy_core::similarity
 #[non_exhaustive] pub enum similaripy_core::similarity::ColumnOrder
+pub similaripy_core::similarity::ColumnOrder::Auto
 pub similaripy_core::similarity::ColumnOrder::Original
 pub similaripy_core::similarity::ColumnOrder::Popularity
 impl core::clone::Clone for similaripy_core::similarity::ColumnOrder
@@ -941,6 +942,8 @@ impl core::clone::TrivialClone for similaripy_core::similarity::ColumnOrder
 impl core::cmp::Eq for similaripy_core::similarity::ColumnOrder
 impl core::cmp::PartialEq for similaripy_core::similarity::ColumnOrder
 pub fn similaripy_core::similarity::ColumnOrder::eq(&self, &Self) -> bool
+impl core::default::Default for similaripy_core::similarity::ColumnOrder
+pub fn similaripy_core::similarity::ColumnOrder::default() -> Self
 impl core::fmt::Debug for similaripy_core::similarity::ColumnOrder
 pub fn similaripy_core::similarity::ColumnOrder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for similaripy_core::similarity::ColumnOrder

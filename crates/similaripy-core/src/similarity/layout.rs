@@ -1,4 +1,4 @@
-//! Kernel column order. `Popularity`: m2's columns renumbered by descending
+//! Kernel column order. `Popularity` (and `Auto`, today): m2's columns renumbered by descending
 //! count (after list selectors dropped theirs), on every call, blocked or
 //! not: popular columns share the first, cache-hot blocks, and the kernel's
 //! tie rule (lower column wins) means the same on every path: ties go to the

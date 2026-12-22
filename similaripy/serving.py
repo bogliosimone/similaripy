@@ -256,6 +256,17 @@ class SparseKNN:
             self._ids = ids
         return ids
 
+    @property
+    def n_ids(self) -> int:
+        """The number of items (columns of S): `len(ids)`."""
+        return self._model.n_cols
+
+    @property
+    def n_recommendable(self) -> int:
+        """The number of items a call can return: those with an entry in their
+        column of S, after the `candidate_ids` trim; views aside."""
+        return self._model.n_active
+
     def set_view(self, name: str, ids: list[int] | np.ndarray, *, kind: Literal["include", "exclude"]) -> dict:
         """
         Creates view `name`, or replaces it whole: a named list of item ids

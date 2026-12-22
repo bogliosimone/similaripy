@@ -232,7 +232,7 @@ impl<'py> SelArg<'py> {
 /// (`num_threads = 0`) or the calling thread's pool. `popularity_row` / `popularity_neighbor`: 'none',
 /// 'sum' or float32 weights; `input_*_norm`: 'none' or 'l1'; selectors:
 /// int64 ids, a `Sparse` or None; `block_size`: 'auto', None or an int > 0;
-/// `column_order`: 'popularity' | 'original'. `progress` ticks per row and
+/// `column_order`: 'auto' | 'popularity' | 'original'. `progress` ticks per row and
 /// shows the core's phases. Returns (indptr int64, indices int32, data
 /// float32, kernel seconds).
 #[pyfunction]
@@ -271,7 +271,7 @@ pub(crate) fn similarity<'py>(
     exclude_neighbors: Option<Bound<'py, PyAny>>,
     include_neighbors: Option<Bound<'py, PyAny>>,
     block_size: Bound<'py, PyAny>,
-    column_order: &str,
+    column_order: Bound<'py, PyAny>,
     num_threads: usize,
     progress: Option<Bound<'py, ProgressBar>>,
 ) -> PyResult<(
@@ -288,12 +288,14 @@ pub(crate) fn similarity<'py>(
             norm.repr()?
         ))),
     };
-    let column_order = match column_order {
-        "popularity" => ColumnOrder::Popularity,
-        "original" => ColumnOrder::Original,
-        o => {
+    let column_order = match column_order.extract::<&str>() {
+        Ok("auto") => ColumnOrder::Auto,
+        Ok("popularity") => ColumnOrder::Popularity,
+        Ok("original") => ColumnOrder::Original,
+        _ => {
             return Err(PyValueError::new_err(format!(
-                "column_order must be 'popularity' or 'original', got {o:?}"
+                "column_order must be 'auto', 'popularity' or 'original', got {}",
+                column_order.repr()?
             )));
         }
     };

@@ -101,7 +101,7 @@ def parser():
     s.add_argument("--shrink", type=float, default=None, help="passed only when set")
     s.add_argument("--threshold", type=float, default=None, help="passed only when set")
     s.add_argument("--block-size", type=block_size, default="auto", help="auto, none or an int > 0")
-    s.add_argument("--column-order", default=None, choices=["popularity", "original"], help="private switch")
+    s.add_argument("--column-order", default=None, choices=["popularity", "original"], help="default: the library's")
 
     r = sub.add_parser("recommend", parents=[common, rss], help="dot_product(URM, S) ± exclude_neighbors=URM")
     r.add_argument("--model-k", type=int, default=100, help="neighbours per item in S (default: 100)")

@@ -17,3 +17,5 @@
             - save_model
             - load_model
             - ids
+            - n_ids
+            - n_recommendable

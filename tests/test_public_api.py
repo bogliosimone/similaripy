@@ -59,7 +59,7 @@ def test_preprocessing_has_one_path():
 
 # Every public signature, without annotations (their text varies with the Python
 # and numpy versions). A change here is an API change: update the dict on purpose.
-_SIM = "show_progress=False, format='csr', num_threads=0, block_size='auto'"
+_SIM = "show_progress=False, format='csr', num_threads=0, block_size='auto', column_order='auto'"
 _SIM = f"k=100, shrink=0.0, shrink_type='stabilized', threshold=0.0, binary=False, rows=None, include_neighbors=None, exclude_neighbors=None, {_SIM}"
 _E = repr(math.e)
 SIGNATURES = {
@@ -147,7 +147,7 @@ def test_public_signatures():
             if (n == "__init__" or not n.startswith("_")) and callable(getattr(C, n))
         }
     assert {k: _signature(f) for k, f in found.items()} == SIGNATURES
-    assert [n for n, v in vars(K).items() if isinstance(v, property)] == ["ids"]
+    assert [n for n, v in vars(K).items() if isinstance(v, property)] == ["ids", "n_ids", "n_recommendable"]
 
 
 # 0.x keywords renamed in 1.0: no alias, a TypeError naming the new keyword (one migration.md line each).

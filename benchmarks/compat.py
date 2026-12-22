@@ -67,13 +67,17 @@ def phase_times():
     return dict(_s_plus._last_timings) if HAS_PHASES else None
 
 
-def set_column_order(order):
-    """Set the private kernel column order ('popularity' / 'original'); None leaves the library default."""
+def column_order_kwargs(order):
+    """The similarities' `column_order` when set; None = the library default, left out of the call. v1 builds
+    before the parameter have a module switch instead, set here."""
     if order is None:
-        return
+        return {}
+    if "column_order" in inspect.signature(sim.cosine).parameters:
+        return {"column_order": order}
     if not hasattr(_s_plus, "_COLUMN_ORDER"):
         raise ValueError("--column-order: this build has no column order switch")
     _s_plus._COLUMN_ORDER = order
+    return {}
 
 
 def load_block_size_kwargs(block_size):

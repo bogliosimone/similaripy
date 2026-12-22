@@ -137,28 +137,37 @@ def _csr_bytes(m):
     return [(a.dtype, a.tobytes()) for a in (m.data, m.indices, m.indptr)]
 
 
-@pytest.mark.parametrize("order", ["popularity", "original"])
+@pytest.mark.parametrize("order", ["auto", "popularity", "original"])
 @pytest.mark.parametrize("block_size", [None, 8, 64])
-def test_tie_rule_independent_of_blocking(order, block_size, monkeypatch):
+def test_tie_rule_independent_of_blocking(order, block_size):
     # Binary dot scores are small integers, so ties at the k-th place are
     # everywhere; the kept columns must not depend on block size or push order.
     # Ties go to the more popular column (m2 column count), then the lower id;
     # with the 'original' column order, to the lower id.
-    from similaripy import _s_plus
-
-    monkeypatch.setattr(_s_plus, "_COLUMN_ORDER", order)
     m = _m(60, 300)
     k = 10
     b = sim.normalization.binarize(m)
     xy = (b.T @ b).toarray()
-    pop = np.diff(b.tocsc().indptr) if order == "popularity" else np.zeros(m.shape[1])
-    out = sim.dot_product(m.T, k=k, binary=True, block_size=block_size, show_progress=False).tocsr()
+    pop = np.diff(b.tocsc().indptr) if order != "original" else np.zeros(m.shape[1])
+    out = sim.dot_product(m.T, k=k, binary=True, block_size=block_size, column_order=order, show_progress=False).tocsr()
     for row in range(xy.shape[0]):
         cols = np.flatnonzero(xy[row])
         best = cols[np.lexsort((cols, -pop[cols], -xy[row, cols]))][:k]
         got = out.indices[out.indptr[row] : out.indptr[row + 1]]
         got = got[out.data[out.indptr[row] : out.indptr[row + 1]] != 0]
         assert sorted(got.tolist()) == sorted(best.tolist()), row
+
+
+@pytest.mark.parametrize("name", sim.similarity.__all__)
+def test_column_order_same_scores(name):
+    # Every function passes it on; the k best scores of each row are the same bits in either order.
+    m, func = _m(60, 300).T, getattr(sim, name)
+    with pytest.raises(ValueError, match="column_order must be"):
+        func(m, column_order="other")
+    a, b = (func(m, k=10, binary=True, column_order=o) for o in ("popularity", "original"))
+    for row in range(m.shape[0]):
+        x, y = (np.sort(s.data[s.indptr[row] : s.indptr[row + 1]]) for s in (a, b))
+        assert np.array_equal(x, y), row
 
 
 @pytest.mark.parametrize("bad", [np.nan, np.inf, 1e39])  # 1e39: finite in f64, inf in f32
@@ -337,6 +346,8 @@ _BAD_PARAMS = [
     ("dot_product", {"block_size": -1}, "block_size"),
     ("dot_product", {"block_size": 0}, "block_size must be 'auto'"),  # 0.7.0's auto
     ("dot_product", {"block_size": "big"}, "block_size"),
+    ("dot_product", {"column_order": "clustered"}, "column_order must be 'auto', 'popularity' or 'original'"),
+    ("dot_product", {"column_order": None}, "column_order must be"),
     ("dot_product", {"threshold": -0.1}, "threshold"),
     ("dot_product", {"threshold": np.nan}, "threshold"),
     ("dot_product", {"rows": [0, 60]}, "rows must be positions"),
@@ -483,18 +494,15 @@ def _assert_canonical(out):
     assert fresh.has_canonical_format
 
 
-@pytest.mark.parametrize("order", ["popularity", "original"])
+@pytest.mark.parametrize("order", ["auto", "popularity", "original"])
 @pytest.mark.parametrize("block_size", [None, 8])
-def test_output_exact_and_canonical(order, block_size, monkeypatch):
+def test_output_exact_and_canonical(order, block_size):
     # Rows packed (no padding), sorted by column, canonical in both
     # formats; blocked, permuted and unblocked give the same arrays exactly.
-    from similaripy import _s_plus
-
-    monkeypatch.setattr(_s_plus, "_COLUMN_ORDER", order)
     m = sp.random_array((300, 60), density=0.03, format="csr", dtype=np.float32, rng=2)
     m = sp.csr_array(m.multiply((np.arange(60) != 5).astype(np.float32)))  # column 5 empty:
     m.eliminate_zeros()  # output row 5 empty
-    kw = {"k": 15, "show_progress": False}
+    kw = {"k": 15, "column_order": order, "show_progress": False}
     out = sim.cosine(m.T, block_size=block_size, format="csr", **kw)
     _assert_canonical(out)
     assert out.indptr[6] == out.indptr[5]
