@@ -180,9 +180,9 @@ impl SparseKnn {
     /// `j`), as `build` says, with no views.
     ///
     /// Memory: the model's own arrays plus O(items) when S is a `&Csr` or
-    /// another CSR of int64 offsets, int32 indices and float32 values, read in
-    /// place; any other S is first copied canonical, a copy freed before `new`
-    /// returns.
+    /// another CSR of int32 indices and float32 values, read in place. Indices
+    /// or values of another type are converted, those arrays only; a CSC or
+    /// COO is first copied canonical. Freed before `new` returns.
     ///
     /// Errors: S not square, an S `preprocessing::canonical` rejects, a value
     /// not finite, `Build::ids` without one unique id per item.
