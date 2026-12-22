@@ -99,6 +99,9 @@ What differs from Python:
   arrays) and returns an owned `Csr`; a result goes back in as `&m`, or `m.t()`
   for its transpose. The function it goes to makes its own canonical copy
   (`SparseKnn::new` reads a `&Csr` in place).
+- **A log's ids** are `&[i64]` or `&[i32]`. The decays need an `.into()`:
+  `rank_decay(Some((&users).into()), None, &decay)`,
+  `Reference::UserLatest((&users).into())`.
 - **Optional arguments** are chained on an options value, under their Python
   names: `Options::cosine().k(50)`, `Bm25::default().k1(1.5)`. They are plain
   struct fields too, for a value you hold as an `Option`:

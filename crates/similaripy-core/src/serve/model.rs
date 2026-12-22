@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::ids::{ExtIds, dense_in};
 use super::{EMPTY, invalid, words};
 use crate::csr::{CsrView, check_indptr};
-use crate::prep::{LEAF_NNZ, Sparse, canonical, canonical_copy, par_leaves_one};
+use crate::prep::{LEAF_NNZ, Sparse, canonical_copy, par_leaves_one};
 use crate::setters::setters;
 use crate::store::{self, Buf};
 use crate::{DEFAULT_BLOCK_SIZE, Error};
@@ -60,9 +60,8 @@ fn candidates(cand: &[i64], ids: Option<&[i64]>, n: usize) -> Vec<bool> {
     }
 }
 
-/// `f` on S as a checked view: S's own arrays when they are CSR in the
-/// core's types (`Sparse::csr_view`), else one canonical copy, dropped
-/// after `f`. Square and size checked first, on the shape.
+/// `f` on S as a checked view (`Sparse::with_csr_view`). Square and size
+/// checked first, on the shape.
 fn with_view<T>(s: Sparse, f: impl FnOnce(CsrView) -> Result<T, Error>) -> Result<T, Error> {
     let (n_rows, n_cols) = s.shape();
     if n_rows != n_cols {
@@ -71,10 +70,7 @@ fn with_view<T>(s: Sparse, f: impl FnOnce(CsrView) -> Result<T, Error>) -> Resul
     if n_cols > i32::MAX as usize {
         return invalid("more than 2^31 - 1 items");
     }
-    match s.csr_view() {
-        Some(view) => f(view?),
-        None => f(canonical(s)?.view()?),
-    }
+    s.with_csr_view(f)
 }
 
 /// The immutable part of a model: S in the internal layout and the id maps,
@@ -324,10 +320,11 @@ impl Model {
     /// and are dropped). No default mask.
     ///
     /// Peak memory: the model's own arrays plus O(n) when S is a CSR with
-    /// int64 offsets, int32 indices and float32 values (e.g.
-    /// a result `&Csr`; unsorted rows, duplicates and zeros are fine):
-    /// read in place. Any other S is first copied canonical
-    /// (`preprocessing::canonical`), a copy freed before `new` returns.
+    /// int32 indices and float32 values (e.g. a result `&Csr`; unsorted rows,
+    /// duplicates and zeros are fine): read in place. Indices or values of
+    /// another type are converted, those arrays only; a CSC or COO is first
+    /// copied canonical (`preprocessing::canonical`). Freed before `new`
+    /// returns.
     pub fn new<'a>(s: impl Into<Sparse<'a>>, build: &Build) -> Result<Self, Error> {
         Self::new_with_head(s.into(), build, CLUSTER_HEAD)
     }
@@ -771,6 +768,7 @@ mod tests {
         let p = inplace.parts();
         for s in [
             Sparse::csr((3, 3), &indptr, &cols, &vals64),
+            Sparse::csr((3, 3), &indptr, &cols.map(i64::from), &vals),
             Sparse::coo((3, 3), &rows, &cols, &vals),
             Sparse::csr((3, 3), &indptr.map(|x| x as i32), &cols, &vals),
         ] {
@@ -786,6 +784,13 @@ mod tests {
         assert_eq!(
             e.to_string(),
             "invalid input: S must be square (item x item)"
+        );
+        // int64 columns that would wrap into range as int32.
+        let wraps = cols.map(|c| i64::from(c) + (1 << 32));
+        let e = Model::new(Sparse::csr((3, 3), &indptr, &wraps, &vals), &b).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "invalid input: csr: column index out of range"
         );
         let short = Sparse::csr((2, 2), &indptr, &cols, &vals);
         let e = Model::new(short, &b).unwrap_err();

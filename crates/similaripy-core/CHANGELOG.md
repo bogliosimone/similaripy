@@ -12,11 +12,11 @@ First release, beside SimilariPy 1.0.0.
   or i64 indices, never trusted), `canonical` (one checked copy into a
   canonical float32 `Csr`, the result type; `&csr` goes back into any
   function, `SparseKnn::new` included; `t()`: the transpose, no copy),
-  `interactions_to_urm` on an `Interactions` log (the URM and its id maps;
-  duplicates summed or the first / last kept; values and timestamps must be
-  finite), `time_decay` and `rank_decay` (one weight per event, offline and
-  online; users by your own i64 ids) with a `Decay` curve (`exponential`,
-  `power`, `linear`, `step`).
+  `interactions_to_urm` on an `Interactions` log (int32 or int64 ids; the URM
+  and its id maps; duplicates summed or the first / last kept; values and
+  timestamps must be finite), `time_decay` and `rank_decay` (one weight per
+  event, offline and online; users by your own ids, optional in `rank_decay`)
+  with a `Decay` curve (`exponential`, `power`, `linear`, `step`).
 - `similarity`: `similarity(m1, m2, options)` on two `Sparse` inputs (copied
   canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
   similarity, from dot product to RP3beta; one `Shrink`, ignored where it can
@@ -31,8 +31,8 @@ First release, beside SimilariPy 1.0.0.
   non-negative values and check `logbase`, `k1`, `b`, `delta`.
 - `serving`: `SparseKnn`, Python's `SparseKNN` with the same methods:
   `SparseKnn::new(s, &build)` (`Build`: ids, candidate ids, layout; a `&Csr` is
-  read in place), `recommend`, `recommend_batch` (a `ScoredLists`), `score`,
-  `score_batch`, named views (`set_view`, `update_view`, `delete_view`,
+  read in place, another CSR converts only the arrays of another type),
+  `recommend`, `recommend_batch` (a `ScoredLists`), `score`, `score_batch`, named views (`set_view`, `update_view`, `delete_view`,
   `get_view`, `list_views`), `save_model`, `load_model` / `unsafe
   load_model_mapped`. `RecommendOptions` for a call, `ViewUpdate` for
   `update_view`, `History` / `Histories` for a call's input (weights optional).

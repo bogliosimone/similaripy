@@ -179,7 +179,7 @@ pub fn time_decay<'py>(
     let curve = curve(shape, scale, exponent)?;
     let t = timestamps.as_slice()?;
     let reference = match &users {
-        Some(users) => prep::Reference::UserLatest(users.as_slice()?),
+        Some(users) => prep::Reference::UserLatest(users.as_slice()?.into()),
         None => prep::Reference::At(reference),
     };
     let w = py
@@ -193,17 +193,17 @@ pub fn time_decay<'py>(
 #[pyo3(signature = (*, users, timestamps, shape, scale, exponent))]
 pub fn rank_decay<'py>(
     py: Python<'py>,
-    users: PyReadonlyArray1<'py, i64>,
+    users: Option<PyReadonlyArray1<'py, i64>>,
     timestamps: Option<PyReadonlyArray1<'py, f64>>,
     shape: &str,
     scale: f64,
     exponent: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f32>>> {
     let curve = curve(shape, scale, exponent)?;
-    let users = users.as_slice()?;
+    let users = users.as_ref().map(|u| u.as_slice()).transpose()?;
     let t = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
     let w = py
-        .detach(|| with_pool(0, || prep::rank_decay(users, t, &curve)))
+        .detach(|| with_pool(0, || prep::rank_decay(users.map(Into::into), t, &curve)))
         .map_err(to_py)?;
     Ok(w.into_pyarray(py))
 }

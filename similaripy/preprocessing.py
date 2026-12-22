@@ -412,9 +412,5 @@ def rank_decay(
     t = None
     if timestamps is not None:
         t = _timestamps(timestamps, np.size(timestamps))
-    if users is None:
-        assert t is not None
-        ids = np.zeros(t.size, dtype=np.int64)
-    else:
-        ids = _user_ids(users, np.asarray(users).size if t is None else t.size)
+    ids = None if users is None else _user_ids(users, np.asarray(users).size if t is None else t.size)
     return _core.rank_decay(users=ids, timestamps=t, shape=shape, scale=scale, exponent=exponent)

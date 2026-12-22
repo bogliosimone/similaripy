@@ -2,6 +2,8 @@
 //! kernel's column renumbering + per-row sort, and interaction logs grouped
 //! into a CSR (`interactions_to_urm`).
 
+use std::borrow::Cow;
+
 use rayon::prelude::*;
 
 use crate::Error;
@@ -218,16 +220,16 @@ pub enum Duplicates {
     Last,
 }
 
-/// An interaction log in your own ids: one user, one item and (optional)
-/// value and timestamp per event. Without values every event counts 1;
-/// timestamps only order `Duplicates::First` / `Last`.
+/// An interaction log in your own ids (int32 or int64): one user, one item
+/// and (optional) value and timestamp per event. Without values every event
+/// counts 1; timestamps only order `Duplicates::First` / `Last`.
 /// `Interactions::new(&users, &items).values(&values)`.
 #[derive(Clone, Copy, Debug)]
 pub struct Interactions<'a> {
     /// Each event's user id.
-    pub users: &'a [i64],
+    pub users: Indices<'a>,
     /// Each event's item id.
-    pub items: &'a [i64],
+    pub items: Indices<'a>,
     /// Each event's value; None = 1 per event.
     pub values: Option<&'a [f64]>,
     /// Each event's timestamp.
@@ -237,10 +239,10 @@ pub struct Interactions<'a> {
 impl<'a> Interactions<'a> {
     /// One event per position of `users` and `items`, no values, no
     /// timestamps.
-    pub fn new(users: &'a [i64], items: &'a [i64]) -> Self {
+    pub fn new(users: impl Into<Indices<'a>>, items: impl Into<Indices<'a>>) -> Self {
         Self {
-            users,
-            items,
+            users: users.into(),
+            items: items.into(),
             values: None,
             timestamps: None,
         }
@@ -251,8 +253,8 @@ setters!(Interactions<'a> {} opt { values: &'a [f64], timestamps: &'a [f64] });
 
 /// The user-item matrix (URM) of a log in your own ids, with the id maps:
 /// `(urm, user_ids, item_ids)`, where row `u` is `user_ids[u]` and column `j`
-/// is `item_ids[j]` (both sorted; any i64 ids, gaps are fine). `item_ids` is
-/// `serving::Build::ids` for a model built from it.
+/// is `item_ids[j]` (both int64, sorted; any ids, gaps are fine). `item_ids`
+/// is `serving::Build::ids` for a model built from it.
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Duplicates, Interactions, interactions_to_urm};
@@ -287,15 +289,26 @@ pub fn interactions_to_urm(
 /// (sorted distinct ids, each id's position among them), as Python's `_codes`:
 /// a lookup table for dense ids (range <= 2x the events), O(n); else a sort
 /// and a binary search per id.
-pub(crate) fn codes(name: &str, ids: &[i64]) -> Result<(Vec<i64>, Vec<i32>), Error> {
+pub(crate) fn codes(name: &str, ids: Indices) -> Result<(Vec<i64>, Vec<i32>), Error> {
+    match ids {
+        Indices::I32(ids) => codes_of(name, ids),
+        Indices::I64(ids) => codes_of(name, ids),
+    }
+}
+
+fn codes_of<I>(name: &str, ids: &[I]) -> Result<(Vec<i64>, Vec<i32>), Error>
+where
+    I: Copy + Ord + Send + Sync + Into<i64>,
+{
     let (Some(&lo), Some(&hi)) = (ids.iter().min(), ids.iter().max()) else {
         return Ok((Vec::new(), Vec::new()));
     };
+    let (lo, hi): (i64, i64) = (lo.into(), hi.into());
     let (mut vocab, codes): (Vec<i64>, Vec<i32>) = match hi.checked_sub(lo) {
         Some(span) if (span as u64) < 2 * ids.len() as u64 + 1024 => {
             let mut table = vec![-1i32; span as usize + 1];
             for &id in ids {
-                table[(id - lo) as usize] = 0;
+                table[(id.into() - lo) as usize] = 0;
             }
             let mut vocab = Vec::new();
             for (code, id) in table.iter_mut().zip(lo..=hi) {
@@ -304,16 +317,16 @@ pub(crate) fn codes(name: &str, ids: &[i64]) -> Result<(Vec<i64>, Vec<i32>), Err
                     vocab.push(id);
                 }
             }
-            let code = |id| table[(id - lo) as usize];
+            let code = |&id: &I| table[(id.into() - lo) as usize];
             (vocab, ids.par_iter().map(code).collect())
         }
         _ => {
             let mut vocab = ids.to_vec();
             vocab.par_sort_unstable();
             vocab.dedup();
-            let code = |id| vocab.partition_point(|v| v < id) as i32;
+            let code = |id: &I| vocab.partition_point(|v| v < id) as i32;
             let codes = ids.par_iter().map(code).collect();
-            (vocab, codes)
+            (vocab.into_iter().map(Into::into).collect(), codes)
         }
     };
     vocab.shrink_to_fit();
@@ -445,7 +458,7 @@ pub fn group_interactions(
     Ok(out)
 }
 
-/// A caller's index array: int32 or int64 (scipy's two widths).
+/// A caller's indices or ids: int32 or int64 (scipy's two widths).
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum Indices<'a> {
@@ -490,7 +503,7 @@ from_slices!(Values, F32, f32);
 from_slices!(Values, F64, f64);
 
 impl Indices<'_> {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::I32(s) => s.len(),
             Self::I64(s) => s.len(),
@@ -542,8 +555,9 @@ enum Format {
 /// arrays of int32 or int64 indices and float32 or float64 values, any order,
 /// duplicates and zeros allowed. Every function that reads one copies it into
 /// canonical form first (`canonical`), except `serving::SparseKnn::new`, which
-/// reads a CSR of int64 offsets, int32 indices and float32 values in place;
-/// a result goes back in as `&csr` (or `csr.t()`, its transpose).
+/// reads a CSR in place, converting only the arrays that aren't int64 offsets,
+/// int32 indices or float32 values; a result goes back in as `&csr` (or
+/// `csr.t()`, its transpose).
 ///
 /// ```
 /// use similaripy_core::preprocessing::Sparse;
@@ -644,20 +658,37 @@ impl<'a> Sparse<'a> {
         Self::new(format, (n_cols, n_rows), major, minor, data)
     }
 
-    /// A CSR already in the core's array types (int64 offsets, int32
-    /// indices, float32 values; any row order), checked as a `CsrView`:
-    /// read in place, no copy. None for any other format or type.
-    pub(crate) fn csr_view(&self) -> Option<Result<CsrView<'a>, Error>> {
-        let (Format::Csr, Indices::I64(indptr), Indices::I32(indices), Values::F32(data)) =
-            (self.format, self.major, self.minor, self.data)
-        else {
-            return None;
+    /// `f` on this matrix as a checked `CsrView` (any row order). A CSR is
+    /// read in place: only an array of another type than the core's (int64
+    /// offsets, int32 indices, float32 values) is converted, freed after `f`.
+    /// Other formats: one canonical copy.
+    pub(crate) fn with_csr_view<T>(
+        &self,
+        f: impl FnOnce(CsrView) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        if self.format != Format::Csr {
+            return f(canonical_sparse(*self)?.view()?);
+        }
+        let (n_rows, n_cols) = self.shape;
+        let bad = |m: &str| Err(Error::InvalidInput(format!("csr: {m}")));
+        let indptr: Cow<[i64]> = match self.major {
+            Indices::I32(p) => p.iter().map(|&p| p.into()).collect(),
+            Indices::I64(p) => p.into(),
         };
-        Some(if indptr.len() != self.shape.0 + 1 {
-            Err(Error::InvalidInput("csr: len(indptr) != n_rows + 1".into()))
-        } else {
-            CsrView::new(indptr, indices, data, self.shape.1)
-        })
+        if indptr.len() != n_rows + 1 {
+            return bad("len(indptr) != n_rows + 1");
+        }
+        let indices: Cow<[i32]> = match self.minor {
+            Indices::I32(i) => i.into(),
+            // Checked before the cast, which would wrap.
+            Indices::I64(i) if !in_range(i, n_cols) => return bad("column index out of range"),
+            Indices::I64(i) => i.iter().map(|&c| c as i32).collect(),
+        };
+        let data: Cow<[f32]> = match self.data {
+            Values::F32(d) => d.into(),
+            Values::F64(d) => d.iter().map(|&v| v as f32).collect(),
+        };
+        f(CsrView::new(&indptr, &indices, &data, n_cols)?)
     }
 }
 
@@ -1036,7 +1067,8 @@ mod tests {
         assert_eq!(urm.data, [2.0, 8.0, 16.0, 1.0]);
         // No events: an empty matrix.
         let (urm, u, i) =
-            interactions_to_urm(&Interactions::new(&[], &[]), Duplicates::Sum).unwrap();
+            interactions_to_urm(&Interactions::new(&[0i64; 0], &[0i32; 0]), Duplicates::Sum)
+                .unwrap();
         assert_eq!((urm.shape(), u.len(), i.len()), ((0, 0), 0, 0));
         let short = Interactions::new(&users, &[1]);
         let e = interactions_to_urm(&short, Duplicates::Sum).unwrap_err();
@@ -1050,8 +1082,19 @@ mod tests {
             let want: Vec<i64> = std::collections::BTreeSet::from_iter(ids.iter().copied())
                 .into_iter()
                 .collect();
-            let (vocab, codes) = codes("ids", ids).unwrap();
+            let (vocab, codes) = super::codes("ids", ids.into()).unwrap();
             assert_eq!(vocab, want);
+            // int32 ids: the same answer.
+            if let Ok(ids) = ids
+                .iter()
+                .map(|&x| x.try_into())
+                .collect::<Result<Vec<i32>, _>>()
+            {
+                assert_eq!(
+                    super::codes("ids", (&ids).into()).unwrap(),
+                    (vocab.clone(), codes.clone())
+                );
+            }
             let back: Vec<i64> = codes.iter().map(|&c| vocab[c as usize]).collect();
             assert_eq!(back, ids);
         };
@@ -1063,6 +1106,8 @@ mod tests {
         check(&[0, 2 * 2 + 1024]); // sort
         check(&[5_000, 1, 5_000, 900_000]); // sort
         check(&[i64::MAX, i64::MIN, 0]); // sort: the span overflows
+        check(&[i32::MAX.into(), i32::MIN.into(), 0]); // sort: a span past int32
+        check(&[i32::MAX.into(), i64::from(i32::MAX) - 5]); // table, at the end of int32
     }
 
     #[test]
