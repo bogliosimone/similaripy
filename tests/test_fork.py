@@ -62,11 +62,20 @@ def test_child_after_parallel_calls(method):
         assert _same(g, e)
 
 
-def _forked(fn):
-    """fn() in an os.fork() child killed by SIGALRM after 60 s; its exit code."""
+def _forked(fn, lock=None):
+    """fn() in an os.fork() child killed by SIGALRM after 60 s; its exit code.
+    `lock`: held at the fork, released in the parent only (in the child it may
+    be broken: another thread was waiting for it)."""
+    pid = None
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
-        pid = os.fork()
+        if lock:
+            lock.acquire()
+        try:
+            pid = os.fork()
+        finally:
+            if lock and pid != 0:
+                lock.release()
     if pid == 0:
         signal.alarm(60)
         code = 2  # an exception: the child never returns into pytest
@@ -127,10 +136,11 @@ def test_views_then_fork():
     assert model.list_views() == records
 
 
-def test_fork_while_another_thread_sets_views():
-    # a fork in the middle of another thread's view changes: the child sees
-    # the views before or after one change (compare-and-swap, no lock held
-    # across the fork) and can change them itself
+def test_fork_between_another_threads_view_changes():
+    # another thread keeps changing views, but no call is in flight at the
+    # fork (docs/serving.md: after one in the middle of a change, the child can
+    # miss a view or crash): the child sees the views after one change and can
+    # change them itself
     model = SparseKNN(sim.cosine(_m().T, k=10))
     states = [range(0, 80, 2), range(1, 80, 2)]
     model.set_view("v", states[0], kind="include")
@@ -139,11 +149,13 @@ def test_fork_while_another_thread_sets_views():
         model.set_view("v", ids, kind="include")
         want.append(model.recommend_batch(HIST, views=["v"]))
     stop = threading.Event()
+    lock = threading.Lock()  # held around each change and each fork
 
     def writer():
         i = 0
         while not stop.is_set():
-            model.set_view("v", states[i % 2], kind="include")
+            with lock:
+                model.set_view("v", states[i % 2], kind="include")
             i += 1
 
     t = threading.Thread(target=writer)
@@ -157,7 +169,7 @@ def test_fork_while_another_thread_sets_views():
             model.set_view("w", [1], kind="exclude")
             return ok and _same(model.recommend_batch(HIST, views=["v"]), want[0])
 
-        codes = [_forked(child) for _ in range(5)]
+        codes = [_forked(child, lock) for _ in range(5)]
     finally:
         stop.set()
         t.join()
