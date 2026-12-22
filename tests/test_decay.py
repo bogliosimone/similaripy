@@ -123,6 +123,10 @@ def test_pandas_timestamp_reference():
     assert time_decay(t, reference=t.max(), scale=pd.Timedelta("30D")).tolist() == [0.5, 1.0]
 
 
+def test_a_scalar_timestamp_is_one_event():
+    assert time_decay(5, reference=10, scale=5).tolist() == [0.5]
+
+
 def test_event_level_offline_equals_online():
     # repeats decay per event: offline (summed by interactions_to_urm) == online (summed by recommend)
     rng = np.random.default_rng(0)

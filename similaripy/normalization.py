@@ -1,7 +1,7 @@
 """Normalizations and weightings of sparse matrices (row/column norms,
 TF-IDF, BM25, binarize)."""
 
-from math import e, isfinite
+from math import e
 from typing import Literal
 
 import scipy.sparse as sps
@@ -10,12 +10,6 @@ from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 from ._s_plus import SparseInput, _csr_output, _sparse
 
 __all__ = ["binarize", "bm25", "bm25plus", "normalize", "tfidf"]
-
-# ---- Valid mode strings ----
-_NORMALIZATIONS = ("l1", "l2", "max")
-_TF_MODES = ("binary", "raw", "sqrt", "freq", "log")
-_IDF_MODES = ("unary", "base", "smooth", "prob", "bm25", "bm25_robertson")
-
 
 # ---- Private helpers ----
 
@@ -38,47 +32,10 @@ def _transformed(X: SparseInput, axis: int, op, **kwargs) -> sps.csr_array:
     `op` (a `_core` normalization) on X's rows (axis 1) or columns (axis 0,
     column statistics in the core: no transposes): one GIL-free call copies X
     canonical, checks it and normalizes the copy.
-
-    Raises:
-        ValueError: If axis is not 0 or 1.
     """
-    if axis not in (0, 1):
-        raise ValueError(f"axis must be 0 or 1, got {axis}")
     m = _sparse_or_raise(X)
     indptr, indices, data = op(m=m, axis=axis, **kwargs)
     return _csr_output(data, indices, indptr, m.shape)
-
-
-def _validate_modes(tf_mode: str, idf_mode: str) -> None:
-    """
-    Validate TF and IDF mode strings.
-
-    Raises:
-        ValueError: If tf_mode or idf_mode is not a recognized mode.
-    """
-    if tf_mode not in _TF_MODES:
-        raise ValueError(f"tf_mode must be one of {_TF_MODES}, got '{tf_mode}'")
-    if idf_mode not in _IDF_MODES:
-        raise ValueError(f"idf_mode must be one of {_IDF_MODES}, got '{idf_mode}'")
-
-
-def _validate_weighting(logbase: float, k1: float = 0.0, b: float = 0.0, delta: float = 0.0) -> None:
-    """
-    The values that give silently wrong weights: logbase <= 1 flips every log's
-    sign (1 divides by 0), k1 < 0 or b outside [0, 1] can make the BM25
-    denominator <= 0, delta < 0 can make a weight negative.
-
-    Raises:
-        ValueError: on any of them, or a NaN / inf.
-    """
-    if not (isfinite(logbase) and logbase > 1):
-        raise ValueError(f"logbase must be finite and > 1, got {logbase}")
-    if not (isfinite(k1) and k1 >= 0):
-        raise ValueError(f"k1 must be finite and >= 0, got {k1}")
-    if not 0 <= b <= 1:
-        raise ValueError(f"b must be in [0, 1], got {b}")
-    if not (isfinite(delta) and delta >= 0):
-        raise ValueError(f"delta must be finite and >= 0, got {delta}")
 
 
 # ---- Public API ----
@@ -110,8 +67,6 @@ def normalize(
         TypeError: on a non-sparse X.
         ValueError: on a NaN or inf value, or an invalid `norm` or `axis`.
     """
-    if norm not in _NORMALIZATIONS:
-        raise ValueError(f"norm must be one of {_NORMALIZATIONS}, got '{norm}'")
     return _transformed(X, axis, _core.normalize, norm=norm)
 
 
@@ -182,8 +137,6 @@ def bm25(
             `tf_mode` or `idf_mode`, or a `logbase` <= 1, `k1` < 0 or `b`
             outside [0, 1].
     """
-    _validate_modes(tf_mode, idf_mode)
-    _validate_weighting(logbase, k1, b)
     return _transformed(
         X,
         axis,
@@ -241,8 +194,6 @@ def bm25plus(
             `tf_mode` or `idf_mode`, or a `logbase` <= 1, `k1` < 0, `b`
             outside [0, 1] or `delta` < 0.
     """
-    _validate_modes(tf_mode, idf_mode)
-    _validate_weighting(logbase, k1, b, delta)
     return _transformed(
         X,
         axis,
@@ -288,6 +239,4 @@ def tfidf(
         ValueError: on a negative, NaN or inf value, an invalid `axis`,
             `tf_mode` or `idf_mode`, or a `logbase` <= 1.
     """
-    _validate_modes(tf_mode, idf_mode)
-    _validate_weighting(logbase)
     return _transformed(X, axis, _core.tfidf, tf_mode=tf_mode, idf_mode=idf_mode, logbase=logbase)

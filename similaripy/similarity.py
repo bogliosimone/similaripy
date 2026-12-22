@@ -2,6 +2,7 @@
 from sparse inputs. Also at the top level (`sim.cosine`, as in 0.x)."""
 
 import functools
+import math
 from collections.abc import Callable
 from typing import Literal, ParamSpec, TypeVar
 
@@ -9,7 +10,6 @@ import numpy as np
 from scipy.sparse import coo_array, csr_array, sparray, spmatrix
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
-from ._s_plus import _check_scalar
 from ._s_plus import s_plus as _s_plus
 
 __all__ = [
@@ -47,6 +47,13 @@ def _renamed(old_to_new: dict[str, str]) -> Callable[[Callable[_P, _R]], Callabl
         return checked
 
     return wrap
+
+
+def _check(name: str, value: float, *, positive: bool = False) -> None:
+    """A function's own `alpha` / `beta`, reported by the name the caller typed: the core
+    checks every value too, but knows these by their `s_plus` names only."""
+    if not (math.isfinite(value) and (value > 0 if positive else value >= 0)):
+        raise ValueError(f"{name} must be finite and {'> 0' if positive else '>= 0'}, got {value}")
 
 
 # The shared keywords of the 9 similarities (N2 PR 2).
@@ -399,6 +406,8 @@ def tversky(
         ValueError: on inputs of mismatched shapes, non-finite values, an
             invalid parameter value or an empty `include_neighbors`.
     """
+    _check("alpha", alpha)
+    _check("beta", beta)
     return _s_plus(
         matrix1,
         matrix2=matrix2,
@@ -657,7 +666,7 @@ def p3alpha(
         ValueError: on inputs of mismatched shapes, non-finite values, an
             invalid parameter value or an empty `include_neighbors`.
     """
-    _check_scalar("alpha", alpha, strict=True)  # 0 makes every probability 1, < 0 inverts them
+    _check("alpha", alpha, positive=True)  # 0 makes every probability 1, < 0 inverts them
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,
@@ -754,7 +763,8 @@ def rp3beta(
         ValueError: on inputs of mismatched shapes, non-finite values, an
             invalid parameter value or an empty `include_neighbors`.
     """
-    _check_scalar("alpha", alpha, strict=True)  # 0 makes every probability 1, < 0 inverts them
+    _check("alpha", alpha, positive=True)  # 0 makes every probability 1, < 0 inverts them
+    _check("beta", beta)
     return _s_plus(
         matrix1=matrix1,
         matrix2=matrix2,

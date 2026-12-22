@@ -11,12 +11,12 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use similaripy_core::BlockSize;
-use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{
     BatchRequest, Build, Change, Entry, History, Layout, Lists, Model, Modified, RecommendOptions,
     Record, ScoreBatchRequest, SparseKnn, View, ViewKind, ViewUpdate, recommend_batch, score_batch,
 };
 
+use crate::similarity::{Input, SparseArg};
 use crate::{to_py, with_pool};
 
 type Arr<'py, T> = Bound<'py, PyArray1<T>>;
@@ -108,19 +108,16 @@ pub struct PyModel(SparseKnn);
 
 #[pymethods]
 impl PyModel {
-    /// S (n × n CSR over the original ids, any rows: read in place, never
-    /// changed), `ids` (external id per original id, None = column
+    /// S (square, over the original ids: a CSR is read in place, never
+    /// changed; see `Input`), `ids` (external id per original id, None = column
     /// indices) and `candidate_ids` (None = all: S trimmed to them first,
     /// then ordered; unknown ids ignored), in `layout`: `SparseKnn::new`.
     #[new]
-    #[pyo3(signature = (*, indptr, indices, data, n, ids, candidate_ids, layout, block_size, num_threads))]
+    #[pyo3(signature = (*, s, ids, candidate_ids, layout, block_size, num_threads))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
-        indptr: PyReadonlyArray1<'_, i64>,
-        indices: PyReadonlyArray1<'_, i32>,
-        data: PyReadonlyArray1<'_, f32>,
-        n: usize,
+        s: SparseArg<'_>,
         ids: Option<PyReadonlyArray1<'_, i64>>,
         candidate_ids: Option<PyReadonlyArray1<'_, i64>>,
         layout: &str,
@@ -129,14 +126,14 @@ impl PyModel {
     ) -> PyResult<Self> {
         let layout = self::layout(layout)?; // first: Python's error order
         let block = self::block_size(block_size)?;
-        let (indptr, indices, data) = (indptr.as_slice()?, indices.as_slice()?, data.as_slice()?);
+        let s = Input::from_arg(&s)?;
+        let s = s.sparse()?;
         let build = Build {
             ids: slice(&ids)?,
             candidate_ids: slice(&candidate_ids)?,
             layout,
         };
         py.detach(|| {
-            let s = Sparse::csr((n, n), indptr, indices, data);
             with_pool(num_threads, || SparseKnn::new(s, &build)).map(|m| Self(m.block_size(block)))
         })
         .map_err(to_py)

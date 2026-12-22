@@ -10,7 +10,7 @@ use similaripy_core::Error;
 use similaripy_core::normalization::{self as core, Axis, Bm25, IdfMode, Norm, TfMode, Tfidf};
 use similaripy_core::preprocessing::{self as prep, Csr};
 
-use crate::similarity::{Input, SparseArg, arrays};
+use crate::similarity::{IndexArr, Input, SparseArg, arrays};
 use crate::{to_py, with_pool};
 
 type Arrays<'py> = (
@@ -20,12 +20,13 @@ type Arrays<'py> = (
 );
 
 /// numpy's axis: 1 = rows, 0 = columns.
-fn axis(axis: usize) -> PyResult<Axis> {
-    match axis {
-        1 => Ok(Axis::Rows),
-        0 => Ok(Axis::Cols),
+fn axis(axis: &Bound<PyAny>) -> PyResult<Axis> {
+    match axis.extract::<i64>() {
+        Ok(1) => Ok(Axis::Rows),
+        Ok(0) => Ok(Axis::Cols),
         _ => Err(PyValueError::new_err(format!(
-            "axis must be 0 or 1, got {axis}"
+            "axis must be 0 or 1, got {}",
+            axis.repr()?
         ))),
     }
 }
@@ -48,20 +49,21 @@ fn run<'py>(
 pub fn normalize<'py>(
     py: Python<'py>,
     m: SparseArg<'py>,
-    axis: usize,
-    norm: &str,
+    axis: Bound<'py, PyAny>,
+    norm: Bound<'py, PyAny>,
 ) -> PyResult<Arrays<'py>> {
-    let norm = match norm {
-        "l1" => Norm::L1,
-        "l2" => Norm::L2,
-        "max" => Norm::Max,
+    let norm = match norm.extract::<&str>() {
+        Ok("l1") => Norm::L1,
+        Ok("l2") => Norm::L2,
+        Ok("max") => Norm::Max,
         _ => {
             return Err(PyValueError::new_err(format!(
-                "norm must be one of ('l1', 'l2', 'max'), got '{norm}'"
+                "norm must be one of ('l1', 'l2', 'max'), got {}",
+                norm.repr()?
             )));
         }
     };
-    let axis = self::axis(axis)?;
+    let axis = self::axis(&axis)?;
     run(py, &m, |s| core::normalize(s, axis, norm))
 }
 
@@ -71,17 +73,17 @@ pub fn normalize<'py>(
 pub fn tfidf<'py>(
     py: Python<'py>,
     m: SparseArg<'py>,
-    axis: usize,
-    tf_mode: &str,
-    idf_mode: &str,
+    axis: Bound<'py, PyAny>,
+    tf_mode: Bound<'py, PyAny>,
+    idf_mode: Bound<'py, PyAny>,
     logbase: f64,
 ) -> PyResult<Arrays<'py>> {
     let w = Tfidf {
-        tf_mode: self::tf_mode(tf_mode)?,
-        idf_mode: self::idf_mode(idf_mode)?,
+        tf_mode: self::tf_mode(&tf_mode)?,
+        idf_mode: self::idf_mode(&idf_mode)?,
         logbase,
     };
-    let axis = self::axis(axis)?;
+    let axis = self::axis(&axis)?;
     run(py, &m, |s| core::tfidf(s, axis, &w))
 }
 
@@ -93,12 +95,12 @@ pub fn tfidf<'py>(
 pub fn bm25plus<'py>(
     py: Python<'py>,
     m: SparseArg<'py>,
-    axis: usize,
+    axis: Bound<'py, PyAny>,
     k1: f64,
     b: f64,
     delta: f64,
-    tf_mode: &str,
-    idf_mode: &str,
+    tf_mode: Bound<'py, PyAny>,
+    idf_mode: Bound<'py, PyAny>,
     logbase: f64,
     name: &str,
 ) -> PyResult<Arrays<'py>> {
@@ -106,11 +108,11 @@ pub fn bm25plus<'py>(
         k1,
         b,
         delta,
-        tf_mode: self::tf_mode(tf_mode)?,
-        idf_mode: self::idf_mode(idf_mode)?,
+        tf_mode: self::tf_mode(&tf_mode)?,
+        idf_mode: self::idf_mode(&idf_mode)?,
         logbase,
     };
-    let axis = self::axis(axis)?;
+    let axis = self::axis(&axis)?;
     // The core has one function, Python two
     let named = |e| match e {
         Error::InvalidInput(msg) => Error::InvalidInput(match msg.split_once(" needs ") {
@@ -129,57 +131,60 @@ pub fn binarize<'py>(py: Python<'py>, m: SparseArg<'py>) -> PyResult<Arrays<'py>
     run(py, &m, |s| core::binarize(s))
 }
 
-fn tf_mode(s: &str) -> PyResult<TfMode> {
-    Ok(match s {
-        "binary" => TfMode::Binary,
-        "raw" => TfMode::Raw,
-        "sqrt" => TfMode::Sqrt,
-        "freq" => TfMode::Freq,
-        "log" => TfMode::Log,
+fn tf_mode(s: &Bound<PyAny>) -> PyResult<TfMode> {
+    Ok(match s.extract::<&str>() {
+        Ok("binary") => TfMode::Binary,
+        Ok("raw") => TfMode::Raw,
+        Ok("sqrt") => TfMode::Sqrt,
+        Ok("freq") => TfMode::Freq,
+        Ok("log") => TfMode::Log,
         _ => {
             return Err(PyValueError::new_err(format!(
-                "tf_mode must be one of ('binary', 'raw', 'sqrt', 'freq', 'log'), got '{s}'"
+                "tf_mode must be one of ('binary', 'raw', 'sqrt', 'freq', 'log'), got {}",
+                s.repr()?
             )));
         }
     })
 }
 
-fn idf_mode(s: &str) -> PyResult<IdfMode> {
-    Ok(match s {
-        "unary" => IdfMode::Unary,
-        "base" => IdfMode::Base,
-        "smooth" => IdfMode::Smooth,
-        "prob" => IdfMode::Prob,
-        "bm25" => IdfMode::Bm25,
-        "bm25_robertson" => IdfMode::Bm25Robertson,
+fn idf_mode(s: &Bound<PyAny>) -> PyResult<IdfMode> {
+    Ok(match s.extract::<&str>() {
+        Ok("unary") => IdfMode::Unary,
+        Ok("base") => IdfMode::Base,
+        Ok("smooth") => IdfMode::Smooth,
+        Ok("prob") => IdfMode::Prob,
+        Ok("bm25") => IdfMode::Bm25,
+        Ok("bm25_robertson") => IdfMode::Bm25Robertson,
         _ => {
             return Err(PyValueError::new_err(format!(
                 "idf_mode must be one of ('unary', 'base', 'smooth', 'prob', 'bm25', \
-                 'bm25_robertson'), got '{s}'"
+                 'bm25_robertson'), got {}",
+                s.repr()?
             )));
         }
     })
 }
 
-fn curve(shape: &str, scale: f64, exponent: Option<f64>) -> PyResult<prep::Decay> {
-    let bad = |m: String| Err(PyValueError::new_err(m));
-    if !matches!(shape, "exponential" | "power" | "linear" | "step") {
-        return bad(format!(
-            "shape must be one of ('exponential', 'power', 'linear', 'step'), got '{shape}'"
-        ));
+fn curve(shape: &Bound<PyAny>, scale: f64, exponent: Option<f64>) -> PyResult<prep::Decay> {
+    let decay = match shape.extract::<&str>() {
+        Ok("power") => return prep::Decay::power(scale, exponent.unwrap_or(1.0)).map_err(to_py),
+        Ok("exponential") => prep::Decay::exponential,
+        Ok("linear") => prep::Decay::linear,
+        Ok("step") => prep::Decay::step,
+        _ => {
+            return Err(PyValueError::new_err(format!(
+                "shape must be one of ('exponential', 'power', 'linear', 'step'), got {}",
+                shape.repr()?
+            )));
+        }
+    };
+    if exponent.is_some() {
+        return Err(PyValueError::new_err(format!(
+            "exponent applies to shape='power' only, got shape={}",
+            shape.repr()?
+        )));
     }
-    if exponent.is_some() && shape != "power" {
-        return bad(format!(
-            "exponent applies to shape='power' only, got shape='{shape}'"
-        ));
-    }
-    match shape {
-        "exponential" => prep::Decay::exponential(scale),
-        "power" => prep::Decay::power(scale, exponent.unwrap_or(1.0)),
-        "linear" => prep::Decay::linear(scale),
-        _ => prep::Decay::step(scale),
-    }
-    .map_err(to_py)
+    decay(scale).map_err(to_py)
 }
 
 /// `preprocessing::time_decay`: ages from each user's latest event with
@@ -190,15 +195,16 @@ pub fn time_decay<'py>(
     py: Python<'py>,
     timestamps: PyReadonlyArray1<'py, f64>,
     reference: f64,
-    users: Option<PyReadonlyArray1<'py, i64>>,
-    shape: &str,
+    users: Option<Bound<'py, PyAny>>,
+    shape: Bound<'py, PyAny>,
     scale: f64,
     exponent: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f32>>> {
-    let curve = curve(shape, scale, exponent)?;
+    let curve = curve(&shape, scale, exponent)?;
     let t = timestamps.as_slice()?;
+    let users = users.as_ref().map(IndexArr::new).transpose()?;
     let reference = match &users {
-        Some(users) => prep::Reference::UserLatest(users.as_slice()?.into()),
+        Some(users) => prep::Reference::UserLatest(users.slice()?),
         None => prep::Reference::At(reference),
     };
     let w = py
@@ -212,17 +218,18 @@ pub fn time_decay<'py>(
 #[pyo3(signature = (*, users, timestamps, shape, scale, exponent))]
 pub fn rank_decay<'py>(
     py: Python<'py>,
-    users: Option<PyReadonlyArray1<'py, i64>>,
+    users: Option<Bound<'py, PyAny>>,
     timestamps: Option<PyReadonlyArray1<'py, f64>>,
-    shape: &str,
+    shape: Bound<'py, PyAny>,
     scale: f64,
     exponent: Option<f64>,
 ) -> PyResult<Bound<'py, PyArray1<f32>>> {
-    let curve = curve(shape, scale, exponent)?;
-    let users = users.as_ref().map(|u| u.as_slice()).transpose()?;
+    let curve = curve(&shape, scale, exponent)?;
+    let users = users.as_ref().map(IndexArr::new).transpose()?;
+    let users = users.as_ref().map(|u| u.slice()).transpose()?;
     let t = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
     let w = py
-        .detach(|| with_pool(0, || prep::rank_decay(users.map(Into::into), t, &curve)))
+        .detach(|| with_pool(0, || prep::rank_decay(users, t, &curve)))
         .map_err(to_py)?;
     Ok(w.into_pyarray(py))
 }

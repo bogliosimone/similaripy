@@ -328,7 +328,6 @@ impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Sparse<'a
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::canonical<'a>(impl core::convert::Into<similaripy_core::preprocessing::Sparse<'a>>) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
-pub fn similaripy_core::preprocessing::group_interactions(&[i32], &[i32], core::option::Option<&[f64]>, core::option::Option<&[f64]>, (usize, usize), similaripy_core::preprocessing::Duplicates) -> core::result::Result<similaripy_core::preprocessing::Csr, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::interactions_to_urm(&similaripy_core::preprocessing::Interactions<'_>, similaripy_core::preprocessing::Duplicates) -> core::result::Result<(similaripy_core::preprocessing::Csr, alloc::vec::Vec<i64>, alloc::vec::Vec<i64>), similaripy_core::Error>
 pub fn similaripy_core::preprocessing::rank_decay(core::option::Option<similaripy_core::preprocessing::Indices<'_>>, core::option::Option<&[f64]>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>
 pub fn similaripy_core::preprocessing::time_decay(&[f64], similaripy_core::preprocessing::Reference<'_>, &similaripy_core::preprocessing::Decay) -> core::result::Result<alloc::vec::Vec<f32>, similaripy_core::Error>

@@ -11,8 +11,8 @@ without them); ids the model doesn't have are ignored. The internal layout
 (items in the `layout`, items with no row and no column dropped) never shows
 beyond the order of exactly tied scores.
 
-Build: the Rust core reads S's arrays in place (cast here only when their
-dtypes aren't int32/float32) and copies S once into the model, made canonical
+Build: the Rust core reads S's arrays in place (converted there only when
+they aren't int32/float32) and copies S once into the model, made canonical
 on the way (rows sorted, duplicates summed, zeros dropped). Peak memory: S
 plus the model.
 
@@ -29,7 +29,7 @@ import numpy as np
 from scipy.sparse import issparse, sparray, spmatrix
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
-from ._s_plus import SparseInput, _canonical_csr
+from ._s_plus import _sparse
 
 __all__ = ["SparseKNN"]
 
@@ -154,31 +154,6 @@ def _histories(histories, weights):
     return offsets, ids, w
 
 
-def _csr_arrays(S: SparseInput, num_threads):
-    """S's size and CSR arrays as contiguous indptr int64 / int32 /
-    float32, copied only when the
-    dtype or layout differs (the build reads them in place and never changes
-    them). Other formats take the similarity functions' route
-    (`_canonical_csr`: one copy, values cast before duplicates are summed), so
-    the model doesn't depend on the input format."""
-    if not issparse(S):
-        raise TypeError(f"S must be a scipy sparse matrix or array, got {type(S).__name__}")
-    n = S.shape[0]
-    if S.ndim != 2 or S.shape[1] != n:
-        raise ValueError(f"S must be square (item x item), got shape {S.shape}")
-    if S.format != "csr":
-        S = _canonical_csr(S, num_threads)
-    nnz = int(S.indptr[-1])
-    with np.errstate(over="ignore"):  # inf: rejected by the build's finite check
-        data = np.ascontiguousarray(S.data[:nnz], dtype=np.float32)
-    return (
-        n,
-        np.ascontiguousarray(S.indptr, dtype=np.int64),
-        np.ascontiguousarray(S.indices[:nnz], dtype=np.int32),
-        data,
-    )
-
-
 class SparseKNN:
     """
     Item-KNN recommendations from an item-item similarity matrix S, or from any
@@ -251,20 +226,12 @@ class SparseKNN:
         block_size: int | Literal["auto"] | None = "auto",
         num_threads: int = 0,
     ):
-        n, indptr, indices, data = _csr_arrays(S, num_threads)
-        ext = None
-        if ids is not None:
-            ext = _ids("ids", ids)
-            if ext.shape != (n,):
-                raise ValueError(f"ids must have one id per item ({n}), got shape {np.shape(ids)}")
-        cand = None if candidate_ids is None else _ids("candidate_ids", candidate_ids)
+        if not issparse(S):
+            raise TypeError(f"S must be a scipy sparse matrix or array, got {type(S).__name__}")
         self._model = _core.ServeModel(
-            indptr=indptr,
-            indices=indices,
-            data=data,
-            n=n,
-            ids=ext,
-            candidate_ids=cand,
+            s=_sparse(S),
+            ids=_opt_ids("ids", ids),
+            candidate_ids=_opt_ids("candidate_ids", candidate_ids),
             layout=layout,
             block_size=block_size,
             num_threads=num_threads,

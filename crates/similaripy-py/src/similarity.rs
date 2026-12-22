@@ -19,20 +19,20 @@ use crate::{to_py, with_pool};
 type Ro<'py, T> = PyReadonlyArray1<'py, T>;
 
 /// int32 or int64 index arrays (scipy's two widths).
-enum IndexArr<'py> {
+pub(crate) enum IndexArr<'py> {
     I32(Ro<'py, i32>),
     I64(Ro<'py, i64>),
 }
 
 impl<'py> IndexArr<'py> {
-    fn new(a: &Bound<'py, PyAny>) -> PyResult<Self> {
+    pub(crate) fn new(a: &Bound<'py, PyAny>) -> PyResult<Self> {
         match a.extract::<Ro<i32>>() {
             Ok(a) => Ok(Self::I32(a)),
             Err(_) => Ok(Self::I64(a.extract()?)),
         }
     }
 
-    fn slice(&self) -> PyResult<Indices<'_>> {
+    pub(crate) fn slice(&self) -> PyResult<Indices<'_>> {
         Ok(match self {
             Self::I32(a) => Indices::I32(a.as_slice()?),
             Self::I64(a) => Indices::I64(a.as_slice()?),
@@ -176,13 +176,20 @@ enum PopularityArg<'py> {
 
 impl<'py> PopularityArg<'py> {
     fn new(name: &str, v: &Bound<'py, PyAny>, n: usize) -> PyResult<Self> {
+        let bad = |got: String| {
+            PyValueError::new_err(format!(
+                "{name} must be \"none\", \"sum\" or an array of length {n}, got {got}"
+            ))
+        };
         match v.extract::<&str>() {
             Ok("none") => Ok(Self::None),
             Ok("sum") => Ok(Self::Sum),
-            Ok(s) => Err(PyValueError::new_err(format!(
-                "{name} must be \"none\", \"sum\" or an array of length {n}, got '{s}'"
-            ))),
-            Err(_) => Ok(Self::Weights(v.extract()?)),
+            Ok(s) => Err(bad(format!("'{s}'"))),
+            // `_pop` made it float32: what is left is the number of dimensions
+            Err(_) => match v.extract() {
+                Ok(w) => Ok(Self::Weights(w)),
+                Err(_) => Err(bad(format!("shape {}", v.getattr("shape")?))),
+            },
         }
     }
 
@@ -246,7 +253,7 @@ pub(crate) fn similarity<'py>(
     popularity_weight: f32,
     tversky_alpha: f32,
     tversky_beta: f32,
-    shrink_type: &str,
+    shrink_type: Bound<'py, PyAny>,
     shrink: f32,
     threshold: f32,
     cosine_row_exponent: f32,
@@ -256,8 +263,8 @@ pub(crate) fn similarity<'py>(
     popularity_row: Bound<'py, PyAny>,
     popularity_neighbor: Bound<'py, PyAny>,
     binary: bool,
-    input_row_norm: &str,
-    input_neighbor_norm: &str,
+    input_row_norm: Bound<'py, PyAny>,
+    input_neighbor_norm: Bound<'py, PyAny>,
     input_row_exponent: f32,
     input_neighbor_exponent: f32,
     rows: Option<Ro<'py, i64>>,
@@ -273,11 +280,12 @@ pub(crate) fn similarity<'py>(
     Bound<'py, PyArray1<f32>>,
     f64,
 )> {
-    let input_norm = |name: &str, norm: &str| match norm {
-        "none" => Ok(InputNorm::None),
-        "l1" => Ok(InputNorm::L1),
+    let input_norm = |name: &str, norm: &Bound<PyAny>| match norm.extract::<&str>() {
+        Ok("none") => Ok(InputNorm::None),
+        Ok("l1") => Ok(InputNorm::L1),
         _ => Err(PyValueError::new_err(format!(
-            "{name} must be 'none' or 'l1', got '{norm}'"
+            "{name} must be 'none' or 'l1', got {}",
+            norm.repr()?
         ))),
     };
     let column_order = match column_order {
@@ -289,13 +297,14 @@ pub(crate) fn similarity<'py>(
             )));
         }
     };
-    let shrink = match shrink_type {
-        "stabilized" => Shrink::Stabilized(shrink),
-        "bayesian" => Shrink::Bayesian(shrink),
-        "additive" => Shrink::Additive(shrink),
-        t => {
+    let shrink = match shrink_type.extract::<&str>() {
+        Ok("stabilized") => Shrink::Stabilized(shrink),
+        Ok("bayesian") => Shrink::Bayesian(shrink),
+        Ok("additive") => Shrink::Additive(shrink),
+        _ => {
             return Err(PyValueError::new_err(format!(
-                "shrink_type must be one of 'stabilized', 'bayesian', or 'additive', got '{t}'"
+                "shrink_type must be one of 'stabilized', 'bayesian', or 'additive', got {}",
+                shrink_type.repr()?
             )));
         }
     };
@@ -330,8 +339,8 @@ pub(crate) fn similarity<'py>(
         popularity_row: popularity_row.pop()?,
         popularity_neighbor: popularity_neighbor.pop()?,
         binary,
-        input_row_norm: input_norm("input_row_norm", input_row_norm)?,
-        input_neighbor_norm: input_norm("input_neighbor_norm", input_neighbor_norm)?,
+        input_row_norm: input_norm("input_row_norm", &input_row_norm)?,
+        input_neighbor_norm: input_norm("input_neighbor_norm", &input_neighbor_norm)?,
         input_row_exponent,
         input_neighbor_exponent,
         rows,
@@ -353,78 +362,48 @@ pub(crate) fn similarity<'py>(
 }
 
 /// The `s_plus` weights of the Rust preset `name` (`Options::cosine()`, ...):
-/// the one source of the Python similarity functions' weights. `alpha` /
-/// `beta`: the preset's arguments (None for those without). Returns the
-/// `s_plus` keyword arguments a preset sets, every one of them. A value the
-/// preset takes from `alpha` / `beta` (it moves when they move, and has their
-/// f32 bits) is returned as the caller's own object, so `s_plus` checks and
-/// reports it as before (rounded, -0.1 would read `got -0.10000000149011612`).
+/// the one source of the Python similarity functions' weights. `args`: the
+/// preset's own (`alpha`, `beta`), as many as it has. Returns the `s_plus`
+/// keyword arguments a preset sets, every one of them.
 #[pyfunction]
-#[pyo3(signature = (name, alpha = None, beta = None))]
+#[pyo3(signature = (name, *args))]
 pub(crate) fn preset<'py>(
     py: Python<'py>,
     name: &str,
-    alpha: Option<Bound<'py, PyAny>>,
-    beta: Option<Bound<'py, PyAny>>,
+    args: Vec<f32>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let f32_of = |x: &Option<Bound<'py, PyAny>>| -> PyResult<f32> {
-        Ok(x.as_ref()
-            .map(|x| x.extract::<f32>())
-            .transpose()?
-            .unwrap_or(0.0))
+    let arg = |i: usize| args.get(i).copied().unwrap_or(0.0);
+    let (a, b) = (arg(0), arg(1));
+    let o = match name {
+        "dot_product" => Options::dot_product(),
+        "cosine" => Options::cosine(),
+        "asymmetric_cosine" => Options::asymmetric_cosine(a),
+        "tversky" => Options::tversky(a, b),
+        "jaccard" => Options::jaccard(),
+        "dice" => Options::dice(),
+        "p3alpha" => Options::p3alpha(a),
+        "rp3beta" => Options::rp3beta(a, b),
+        "s_plus" => Options::s_plus(),
+        _ => return Err(PyValueError::new_err(format!("unknown preset {name:?}"))),
     };
-    let (a, b) = (f32_of(&alpha)?, f32_of(&beta)?);
-    let build = |a: f32, b: f32| -> PyResult<Options<'static>> {
-        Ok(match name {
-            "dot_product" => Options::dot_product(),
-            "cosine" => Options::cosine(),
-            "asymmetric_cosine" => Options::asymmetric_cosine(a),
-            "tversky" => Options::tversky(a, b),
-            "jaccard" => Options::jaccard(),
-            "dice" => Options::dice(),
-            "p3alpha" => Options::p3alpha(a),
-            "rp3beta" => Options::rp3beta(a, b),
-            "s_plus" => Options::s_plus(),
-            _ => return Err(PyValueError::new_err(format!("unknown preset {name:?}"))),
-        })
-    };
-    let numbers = |o: &Options| {
-        [
-            ("tversky_weight", o.tversky_weight),
-            ("cosine_weight", o.cosine_weight),
-            ("popularity_weight", o.popularity_weight),
-            ("tversky_alpha", o.tversky_alpha),
-            ("tversky_beta", o.tversky_beta),
-            ("cosine_row_exponent", o.cosine_row_exponent),
-            ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
-            ("popularity_row_exponent", o.popularity_row_exponent),
-            (
-                "popularity_neighbor_exponent",
-                o.popularity_neighbor_exponent,
-            ),
-            ("input_row_exponent", o.input_row_exponent),
-            ("input_neighbor_exponent", o.input_neighbor_exponent),
-        ]
-    };
-    let probe = |x: f32| if x == 0.5 { 0.25 } else { 0.5 }; // any other value
-    let o = build(a, b)?;
-    let (base, moved_a, moved_b) = (
-        numbers(&o),
-        numbers(&build(probe(a), b)?),
-        numbers(&build(a, probe(b))?),
-    );
     let d = PyDict::new(py);
-    for (i, (key, v)) in base.into_iter().enumerate() {
-        let from = |obj: &Option<Bound<'py, PyAny>>, x: f32, moved: f32| {
-            obj.as_ref()
-                .filter(|_| moved.to_bits() != v.to_bits() && x.to_bits() == v.to_bits())
-                .cloned()
-        };
-        let value = match from(&alpha, a, moved_a[i].1).or_else(|| from(&beta, b, moved_b[i].1)) {
-            Some(obj) => obj,
-            None => v.into_pyobject(py)?.into_any(),
-        };
-        d.set_item(key, value)?;
+    for (key, v) in [
+        ("tversky_weight", o.tversky_weight),
+        ("cosine_weight", o.cosine_weight),
+        ("popularity_weight", o.popularity_weight),
+        ("tversky_alpha", o.tversky_alpha),
+        ("tversky_beta", o.tversky_beta),
+        ("cosine_row_exponent", o.cosine_row_exponent),
+        ("cosine_neighbor_exponent", o.cosine_neighbor_exponent),
+        ("popularity_row_exponent", o.popularity_row_exponent),
+        (
+            "popularity_neighbor_exponent",
+            o.popularity_neighbor_exponent,
+        ),
+        ("input_row_exponent", o.input_row_exponent),
+        ("input_neighbor_exponent", o.input_neighbor_exponent),
+    ] {
+        d.set_item(key, v)?;
     }
     let pop = |p: &Popularity| match p {
         Popularity::None => Ok("none"),

@@ -20,7 +20,7 @@ from numpy.typing import ArrayLike
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 from ._s_plus import _canonical_csr, _csr_output
-from .serving import _check_ids, _ids
+from .serving import _check_1d, _check_ids, _ids
 
 __all__ = ["interactions_to_histories", "interactions_to_urm", "rank_decay", "time_decay", "urm_to_histories"]
 
@@ -52,26 +52,30 @@ def _numbers(name: str, x, dtype) -> np.ndarray:
     a = np.asarray(x)
     if a.dtype.kind not in "biuf":
         raise TypeError(f"{name} must be numbers, got dtype {a.dtype}")
-    return np.ascontiguousarray(a, dtype=dtype)
+    _check_1d(name, a)
+    return np.require(a, dtype, ["C", "A"])  # aligned too: the binding reads it in place
 
 
-def _timestamps(timestamps, n: int) -> np.ndarray:
+def _timestamps(timestamps) -> np.ndarray:
     """float64, datetime64 of any unit as seconds."""
     t = np.asarray(timestamps)
     if t.dtype.kind == "M":
-        t = (t - np.datetime64(0, "s")) / np.timedelta64(1, "s")  # epoch seconds; NaT -> NaN, caught below
+        t = (t - np.datetime64(0, "s")) / np.timedelta64(1, "s")  # epoch seconds; NaT -> NaN, an error in the core
     elif t.dtype.kind in "iuf":
-        t = np.ascontiguousarray(t, dtype=np.float64)
+        t = np.require(np.atleast_1d(t), np.float64, ["C", "A"])  # a scalar = one event
     else:
         raise TypeError(
             f"timestamps must be numbers or datetime64, got dtype {t.dtype} "
             "(strings: `pd.to_datetime` first; timezone-aware: `.dt.tz_convert(None)` first)"
         )
-    if t.shape != (n,):
-        raise ValueError(f"timestamps must have one value per interaction, got shape {t.shape}")
-    if not np.isfinite(t).all():
-        raise ValueError("timestamps must be finite (no NaN / NaT)")
+    _check_1d("timestamps", t)
     return t
+
+
+def _log_ids(name: str, ids) -> np.ndarray:
+    """`ids` as the core reads them: int32 in place, any other integer type as int64."""
+    ids = _check_ids(name, ids)
+    return np.require(ids, ids.dtype if ids.dtype == np.int32 else np.int64, ["C", "A"])
 
 
 def interactions_to_urm(
@@ -121,32 +125,11 @@ def interactions_to_urm(
         Memory: about 20 bytes per event above the inputs (+ 8 with
         timestamps), plus the output; built in the Rust core.
     """
-    users, items = _check_ids("users", users), _check_ids("items", items)  # no int64 copy: ~8 B/event each
-    if users.shape != items.shape:
-        raise ValueError(f"users and items must have the same length, got {users.size} and {items.size}")
-    n = users.size
-    v = None
-    if values is not None:
-        v = _numbers("values", values, np.float64)
-        if v.shape != (n,):
-            raise ValueError(f"values must have one value per interaction, got shape {v.shape}")
-        if not np.isfinite(v).all():
-            raise ValueError("values must be finite")
-    t = None if timestamps is None else _timestamps(timestamps, n)
-    if duplicates == "sum":
-        t = None  # sums need no order
-    if duplicates not in ("sum", "first", "last"):
-        raise ValueError(f"duplicates must be 'sum', 'first' or 'last', got {duplicates!r}")
-
-    user_ids, rows = _codes("users", users)
-    item_ids, cols = _codes("items", items)
-    indptr, indices, data = _core.group_interactions(
-        rows=rows,
-        cols=cols,
-        values=v,
-        t=t,
-        n_rows=user_ids.size,
-        n_cols=item_ids.size,
+    indptr, indices, data, user_ids, item_ids = _core.interactions_to_urm(
+        users=_log_ids("users", users),
+        items=_log_ids("items", items),
+        values=None if values is None else _numbers("values", values, np.float64),
+        timestamps=None if timestamps is None else _timestamps(timestamps),
         duplicates=duplicates,
     )
     return _csr_output(data, indices, indptr, (user_ids.size, item_ids.size)), user_ids, item_ids
@@ -254,33 +237,14 @@ def urm_to_histories(URM, *, item_ids: ArrayLike | None = None) -> tuple[list[np
 
 # ---- Time and rank decay: one weight per event ----
 
-_SHAPES = ("exponential", "power", "linear", "step")
-
 
 def _scale(scale) -> float:
-    """A positive number (np.inf = no decay); durations as seconds."""
+    """A float, durations as seconds (the core checks it)."""
     if isinstance(scale, np.timedelta64):
         scale = scale / np.timedelta64(1, "s")
     elif hasattr(scale, "total_seconds"):  # datetime.timedelta, pd.Timedelta
         scale = scale.total_seconds()
-    scale = float(scale)
-    if not scale > 0:  # also NaN
-        raise ValueError(f"scale must be > 0 (np.inf = no decay), got {scale}")
-    return scale
-
-
-def _check_shape(shape: str, exponent) -> None:
-    if shape not in _SHAPES:
-        raise ValueError(f"shape must be one of {_SHAPES}, got {shape!r}")
-    if exponent is not None and shape != "power":
-        raise ValueError(f"exponent applies to shape='power' only, got shape={shape!r}")
-
-
-def _user_ids(users, n: int) -> np.ndarray:
-    ids = _check_ids("users", users)
-    if ids.shape != (n,):
-        raise ValueError(f"users must have one id per event ({n}), got shape {ids.shape}")
-    return np.require(ids, np.int64, ["C", "A"])  # aligned too: the binding reads it in place
+    return float(scale)
 
 
 def time_decay(
@@ -334,16 +298,15 @@ def time_decay(
             exponent, or `users` without `reference="user_latest"` (or the other
             way round).
     """
-    _check_shape(shape, exponent)
     scale = _scale(scale)
     dates = np.asarray(timestamps).dtype.kind == "M"
-    t = _timestamps(timestamps, np.size(timestamps))
+    t = _timestamps(timestamps)
     if isinstance(reference, str):
         if reference != "user_latest":
             raise ValueError(f"reference must be a time or 'user_latest', got {reference!r}")
         if users is None:
             raise ValueError("reference='user_latest' needs users (one id per event)")
-        ref, by_user = 0.0, _user_ids(users, t.size)
+        ref, by_user = 0.0, _log_ids("users", users)
     else:
         if users is not None:
             raise ValueError("users applies to reference='user_latest' only")
@@ -403,14 +366,9 @@ def rank_decay(
         ValueError: on neither `users` nor `timestamps`, lengths that don't
             match, non-finite timestamps, a bad shape, scale or exponent.
     """
-    _check_shape(shape, exponent)
     if isinstance(scale, np.timedelta64) or hasattr(scale, "total_seconds"):
         raise TypeError("rank_decay's scale is a number of events, not a duration (time_decay takes durations)")
     scale = _scale(scale)
-    if users is None and timestamps is None:
-        raise ValueError("rank_decay needs users and/or timestamps")
-    t = None
-    if timestamps is not None:
-        t = _timestamps(timestamps, np.size(timestamps))
-    ids = None if users is None else _user_ids(users, np.asarray(users).size if t is None else t.size)
+    t = None if timestamps is None else _timestamps(timestamps)
+    ids = None if users is None else _log_ids("users", users)
     return _core.rank_decay(users=ids, timestamps=t, shape=shape, scale=scale, exponent=exponent)

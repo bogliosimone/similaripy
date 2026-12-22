@@ -340,8 +340,13 @@ impl Model {
 
     fn from_view(s: CsrView, build: &Build, head: usize) -> Result<Self, Error> {
         let n = s.n_cols();
-        if build.ids.is_some_and(|e| e.len() != n) {
-            return invalid(format!("ids must have one id per item ({n})"));
+        if let Some(ids) = build.ids
+            && ids.len() != n
+        {
+            return invalid(format!(
+                "ids must have one id per item ({n}), got {}",
+                ids.len()
+            ));
         }
         let keep = build.candidate_ids.map(|c| candidates(c, build.ids, n));
         let (ext, order) = (build.ids.map(<[i64]>::to_vec), build.layout);
@@ -739,7 +744,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e.to_string(),
-            "invalid input: ids must have one id per item (2)"
+            "invalid input: ids must have one id per item (2), got 1"
         );
         assert!(
             Model::new(
