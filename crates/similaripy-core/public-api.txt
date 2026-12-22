@@ -248,10 +248,16 @@ pub similaripy_core::preprocessing::Csr::n_cols: usize
 impl similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::as_sparse(&self) -> similaripy_core::preprocessing::Sparse<'_>
 pub fn similaripy_core::preprocessing::Csr::n_rows(&self) -> usize
+pub fn similaripy_core::preprocessing::Csr::row(&self, usize) -> core::option::Option<(&[i32], &[f32])>
 pub fn similaripy_core::preprocessing::Csr::shape(&self) -> (usize, usize)
 pub fn similaripy_core::preprocessing::Csr::t(&self) -> similaripy_core::preprocessing::Sparse<'_>
+impl core::clone::Clone for similaripy_core::preprocessing::Csr
+pub fn similaripy_core::preprocessing::Csr::clone(&self) -> Self
+impl core::cmp::PartialEq for similaripy_core::preprocessing::Csr
+pub fn similaripy_core::preprocessing::Csr::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for similaripy_core::preprocessing::Csr
 impl<'a> core::convert::From<&'a similaripy_core::preprocessing::Csr> for similaripy_core::preprocessing::Sparse<'a>
 pub fn similaripy_core::preprocessing::Sparse<'a>::from(&'a similaripy_core::preprocessing::Csr) -> Self
 impl core::marker::Freeze for similaripy_core::preprocessing::Csr

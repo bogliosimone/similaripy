@@ -276,3 +276,29 @@ fn save_and_load() {
         "{e:?}"
     );
 }
+
+#[test]
+fn bad_lists_say_what_is_wrong() {
+    let (s, item_ids) = readme();
+    let model = SparseKnn::new(s.t(), &Build::default().ids(&item_ids)).unwrap();
+    let ids = [101, 104, 105];
+    let o = RecommendOptions::default();
+    for offsets in [&[][..], &[1, 3], &[0, 2, 1, 3], &[0, 2]] {
+        let lists = Lists { offsets, ids: &ids };
+        let e = model.recommend_batch(lists, &o).err().unwrap().to_string();
+        assert!(e.contains("histories: offsets must start at 0"), "{e}");
+    }
+    let one = Lists {
+        offsets: &[0, 3],
+        ids: &ids,
+    };
+    let two = Lists {
+        offsets: &[0, 1, 3],
+        ids: &ids,
+    };
+    let e = model.score_batch(two, one, &[]).err().unwrap().to_string();
+    assert!(
+        e.contains("ids: one list per user expected (2), got 1"),
+        "{e}"
+    );
+}

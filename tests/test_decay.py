@@ -156,6 +156,7 @@ def test_event_level_offline_equals_online():
         (lambda: time_decay([1.0], reference=1, shape="gauss", scale=1), ValueError, "shape must be one of"),
         (lambda: time_decay([1.0], reference=1, scale=0), ValueError, "scale must be > 0"),
         (lambda: time_decay([1.0], reference=1, scale=math.nan), ValueError, "scale must be > 0"),
+        (lambda: time_decay([1.0], reference=math.nan, scale=1), ValueError, "reference must be finite, got NaN"),
         (lambda: rank_decay(scale=1), ValueError, "users and/or timestamps"),
         (lambda: rank_decay([1], scale=1), TypeError, "positional"),  # users is keyword-only
         (lambda: time_decay([1.0], reference="user", users=[1], scale=1), ValueError, "or 'user_latest', got 'user'"),

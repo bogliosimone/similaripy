@@ -8,9 +8,8 @@ use std::sync::OnceLock;
 
 use crate::DEFAULT_BLOCK_SIZE;
 
-/// Column block size, as the similarity functions' `block_size`: shared by the
-/// similarity driver and serving (a runtime setting of whoever serves the
-/// model, never saved; resolved once per worker). Never changes the results
+/// Column block size of a similarity (`Options::block_size`) or a model
+/// (`SparseKnn::block_size`; never saved with it). Never changes the results
 /// (an unsorted top-K may come in another order), only the speed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]

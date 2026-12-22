@@ -72,7 +72,7 @@ fn with_view<T>(s: Sparse, f: impl FnOnce(CsrView) -> Result<T, Error>) -> Resul
     if n_cols > i32::MAX as usize {
         return invalid("more than 2^31 - 1 items");
     }
-    s.with_csr_view(f)
+    s.with_csr_view("S", f)
 }
 
 /// The immutable part of a model: S in the internal layout and the id maps,
@@ -803,15 +803,9 @@ mod tests {
         // int64 columns that would wrap into range as int32.
         let wraps = cols.map(|c| i64::from(c) + (1 << 32));
         let e = Model::new(Sparse::csr((3, 3), &indptr, &wraps, &vals), &b).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "invalid input: csr: column index out of range"
-        );
+        assert_eq!(e.to_string(), "invalid input: S: column index out of range");
         let short = Sparse::csr((2, 2), &indptr, &cols, &vals);
         let e = Model::new(short, &b).unwrap_err();
-        assert_eq!(
-            e.to_string(),
-            "invalid input: csr: len(indptr) != n_rows + 1"
-        );
+        assert_eq!(e.to_string(), "invalid input: S: len(indptr) != n_rows + 1");
     }
 }

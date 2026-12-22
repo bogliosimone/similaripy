@@ -13,7 +13,7 @@
 use rayon::prelude::*;
 
 use crate::Error;
-use crate::prep::{Csr, Indices, LEAF_NNZ, Sparse, canonical, codes, par_leaves_one};
+use crate::prep::{Csr, Indices, LEAF_NNZ, Sparse, canonical_named, codes, par_leaves_one};
 use crate::setters::setters;
 
 /// What a normalization treats as one vector (a document, for the term
@@ -75,32 +75,32 @@ pub enum IdfMode {
     Bm25Robertson,
 }
 
-/// Divides each row or column of a canonical copy of `m` by its l1 / l2 /
+/// Divides each row or column of a canonical copy of `x` by its l1 / l2 /
 /// max norm (sum of |x|, sqrt of the sum of x^2, largest |x|: signed values
 /// keep their signs). Empty vectors and zero norms are left unchanged; a
 /// value that underflows to 0 is dropped. Errors: an input `canonical`
 /// rejects, a value not finite.
-pub fn normalize<'a>(m: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
-    normalize_sparse(m.into(), axis, norm)
+pub fn normalize<'a>(x: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
+    normalize_sparse(x.into(), axis, norm)
 }
 
 fn normalize_sparse(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("normalize", &m.data, false)?;
     normalize_checked(norm, axis, &mut m.data, &m.indices, &m.indptr, m.n_cols);
     Ok(m.without_zeros())
 }
 
-/// A canonical copy of `m` with every stored value 1.0 (set semantics; a
+/// A canonical copy of `x` with every stored value 1.0 (set semantics; a
 /// negative value is an interaction too), as `Options::binary` in the
 /// similarities. Errors: an input `canonical` rejects, a value not finite
 /// (checked before the values become 1).
-pub fn binarize<'a>(m: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
-    binarize_sparse(m.into())
+pub fn binarize<'a>(x: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
+    binarize_sparse(x.into())
 }
 
 fn binarize_sparse(m: Sparse) -> Result<Csr, Error> {
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("binarize", &m.data, false)?;
     m.data.fill(1.0);
     Ok(m)
@@ -213,19 +213,19 @@ setters!(Bm25 {
     logbase: f64,
 });
 
-/// TF-IDF of a canonical copy of `m`; the documents are its rows
+/// TF-IDF of a canonical copy of `x`; the documents are its rows
 /// (`Axis::Rows`) or its columns, the terms the other side. Weight
 /// `tf * idf`, logs in base `logbase`; a weight of 0 (an IDF of 0: e.g. a
 /// term in every document with `IdfMode::Base`) is dropped. Errors:
 /// `logbase` not finite or <= 1, an input `canonical` rejects, a value not
 /// finite or < 0.
-pub fn tfidf<'a>(m: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
-    tfidf_sparse(m.into(), axis, w)
+pub fn tfidf<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
+    tfidf_sparse(x.into(), axis, w)
 }
 
 fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     check_weighting(w.logbase, 0.0, 0.0, 0.0)?;
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("tfidf", &m.data, true)?;
     let lb = w.logbase.ln();
     let (data, indices, indptr) = (&mut m.data, &m.indices, &m.indptr);
@@ -237,22 +237,21 @@ fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     Ok(m.without_zeros())
 }
 
-/// BM25 of a canonical copy of `m`, or BM25+ (`w.delta > 0`; Python's
+/// BM25 of a canonical copy of `x`, or BM25+ (`w.delta > 0`; Python's
 /// `bm25plus` is `Bm25::default().delta(1.0)`). The documents are its rows (`Axis::Rows`) or
 /// its columns, the terms the other side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
 /// the TF part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it
-/// is in [0, 1); 0.7.0's values are `(k1 + 1)` times these with
-/// `delta / (k1 + 1)`. A weight of 0 is dropped. Errors: `logbase` not finite
+/// is in [0, 1). A weight of 0 is dropped. Errors: `logbase` not finite
 /// or <= 1, `k1` or `delta` not finite or < 0, `b` outside [0, 1], an input
 /// `canonical` rejects, a value not finite or < 0.
-pub fn bm25<'a>(m: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
-    bm25_sparse(m.into(), axis, w)
+pub fn bm25<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
+    bm25_sparse(x.into(), axis, w)
 }
 
 fn bm25_sparse(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
     let Bm25 { k1, b, delta, .. } = *w;
     check_weighting(w.logbase, k1, b, delta)?;
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("bm25", &m.data, true)?;
     if m.data.is_empty() {
         return Ok(m); // no document has a length: the average would be 0 / 0
@@ -389,18 +388,19 @@ enum Shape {
     Step,
 }
 
-/// The curves. Errors: `scale` NaN or <= 0 (infinite = no decay), a power
-/// exponent not finite, <= 0 or too small for an f64 (below about 0.001).
+/// The curves, by Python's `shape`, `scale` and `exponent`. Errors: `scale`
+/// NaN or <= 0 (infinite = no decay), an `exponent` not finite, <= 0 or too
+/// small for an f64 (below about 0.001).
 impl Decay {
-    /// 0.5^(age / half_life).
-    pub fn exponential(half_life: f64) -> Result<Self, Error> {
-        Self::new(Shape::Exponential, half_life)
+    /// 0.5^(age / scale): `scale` is the half-life.
+    pub fn exponential(scale: f64) -> Result<Self, Error> {
+        Self::new(Shape::Exponential, scale)
     }
 
-    /// (1 + (2^(1/p) - 1) age / half_life)^-p: 0.5 at the half-life for
-    /// every p, a longer tail for a smaller p.
-    pub fn power(half_life: f64, p: f64) -> Result<Self, Error> {
-        Self::new(Shape::Power(p), half_life)
+    /// (1 + (2^(1/p) - 1) age / scale)^-p, p = `exponent`: `scale` is the
+    /// half-life for every p, with a longer tail for a smaller p.
+    pub fn power(scale: f64, exponent: f64) -> Result<Self, Error> {
+        Self::new(Shape::Power(exponent), scale)
     }
 
     /// max(0, 1 - age / scale): 0 from age = scale.
@@ -408,9 +408,9 @@ impl Decay {
         Self::new(Shape::Linear, scale)
     }
 
-    /// 1 if age < window, else 0.
-    pub fn step(window: f64) -> Result<Self, Error> {
-        Self::new(Shape::Step, window)
+    /// 1 if age < scale, else 0: `scale` is a window.
+    pub fn step(scale: f64) -> Result<Self, Error> {
+        Self::new(Shape::Step, scale)
     }
 
     fn new(shape: Shape, scale: f64) -> Result<Self, Error> {
@@ -478,7 +478,7 @@ pub enum Reference<'a> {
 
 /// The weight of each event of a log (or of one live history) from its age
 /// in time, `reference` - timestamp, in input order. An event after the
-/// reference (clock skew) has age 0. Errors: timestamps or ages not finite,
+/// reference (clock skew) has age 0. Errors: timestamps, reference or ages not finite,
 /// not one user per event, more than 2^31 - 1 distinct users.
 ///
 /// ```
@@ -496,6 +496,11 @@ pub fn time_decay(
 ) -> Result<Vec<f32>, Error> {
     check_timestamps(timestamps)?;
     let ages = match reference {
+        Reference::At(t) if !t.is_finite() => {
+            return Err(Error::InvalidInput(format!(
+                "reference must be finite, got {t}"
+            )));
+        }
         Reference::At(t) => timestamps.iter().map(|x| t - x).collect(),
         Reference::UserLatest(users) => {
             check_one_per_event(timestamps, users)?;

@@ -12,7 +12,7 @@ names:
 | Rust module | Python module | What |
 |---|---|---|
 | `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs into a user-item matrix or one history per user; time and rank decay weights per event |
-| `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
+| `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `matrix1 · matrix2`, normalized: every Python similarity is one `Options` here |
 | `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
 | `serving` | `similaripy.serving` (`SparseKNN`) | `SparseKnn`: a model built from S, named views, single and batch requests, saved models |
 
@@ -93,19 +93,27 @@ fn main() -> Result<(), Error> {
 }
 ```
 
+Row `i` of `s` holds item `i`'s most similar items. `SparseKnn::new(&s, ..)`
+scores a candidate from the neighbors of each history item, `s.t()` from the
+candidate's own neighbors: both are valid models, evaluate both
+([Orientation of S](https://bogliosimone.github.io/similaripy/serving/#orientation-of-s)).
+
 What differs from Python:
 
 - **Matrices:** a function takes a borrowed `Sparse` (your CSR / CSC / COO
   arrays) and returns an owned `Csr`; a result goes back in as `&m`, or `m.t()`
   for its transpose. The function it goes to makes its own canonical copy
   (`SparseKnn::new` reads a `&Csr` in place).
+- **Indices** are `i32` or `i64`. From `usize` or `u32`, convert them once:
+  `let indices: Vec<i64> = indices.iter().map(|&i| i as i64).collect();`
 - **A log's ids** are `&[i64]` or `&[i32]`. The decays need an `.into()`:
   `rank_decay(Some((&users).into()), None, &decay)`,
   `Reference::UserLatest((&users).into())`.
 - **Optional arguments** are chained on an options value, under their Python
   names: `Options::cosine().k(50)`, `Bm25::default().k1(1.5)`. They are plain
   struct fields too, for a value you hold as an `Option`:
-  `Options { rows, ..Options::cosine() }`. A function with a single one takes
+  `Options { rows, ..Options::cosine() }`. A new version may add fields: end
+  with a preset or `..Default::default()`. A function with a single one takes
   the `Option` itself: `urm_to_histories(&urm, Some(&item_ids))`.
 - **`shrink` and `shrink_type`** are one value: `Shrink::Stabilized(10.0)`.
 - **No `num_threads`:** the work runs on the current rayon pool.

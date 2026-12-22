@@ -367,7 +367,7 @@ _BAD_PARAMS = [
     ("p3alpha", {"alpha": 0}, "^alpha must be finite and > 0"),
     ("rp3beta", {"alpha": -1}, "^alpha must be finite and > 0"),
     ("rp3beta", {"beta": -0.5}, "^beta must be finite and >= 0"),
-    ("rp3beta", {"popularity_neighbor": np.ones(5)}, "array of length 60"),
+    ("rp3beta", {"popularity_neighbor": np.ones(5)}, "one weight per column \\(60\\), got 5"),
     ("rp3beta", {"popularity_neighbor": -np.ones(60)}, "finite and >= 0"),
     ("s_plus", {"alpha": 2}, "unexpected keyword argument 'alpha'"),  # 0.x dot power: removed in 1.0
     ("s_plus", {"input_row_exponent": 0}, "^input_row_exponent .* must be finite and > 0"),
@@ -377,7 +377,7 @@ _BAD_PARAMS = [
     ("s_plus", {"cosine_weight": -1}, "cosine_weight"),
     ("s_plus", {"cosine_row_exponent": np.inf}, "cosine_row_exponent"),
     ("s_plus", {"popularity_row_exponent": -1, "popularity_weight": 1}, "popularity_row_exponent"),
-    ("s_plus", {"popularity_neighbor": np.ones(5)}, "array of length 60"),
+    ("s_plus", {"popularity_neighbor": np.ones(5)}, "one weight per column \\(60\\), got 5"),
     ("s_plus", {"popularity_neighbor": "max"}, "popularity_neighbor"),
     ("s_plus", {"popularity_row": None}, 'popularity_row must be "none", "sum"'),
     ("s_plus", {"popularity_row": np.zeros(60), "popularity_weight": 1}, "on every row/column with entries"),
@@ -848,7 +848,7 @@ def test_core_canonical_rejects_bad_inputs():
         return _core.canonical(m=m._replace(**kw), num_threads=0)
 
     assert run()[1].tolist() == [0, 1]
-    with pytest.raises(ValueError, match="column index out of range"):
+    with pytest.raises(ValueError, match="^matrix: column index out of range"):
         run(minor=np.array([0, 2]))
     with pytest.raises(ValueError, match="indptr"):
         run(major=np.array([0, 1]))
@@ -919,3 +919,12 @@ def test_unaligned_arrays_are_read():
     for duplicates in ("sum", "last"):
         got = interactions_to_urm([1, 1], [5, 5], unaligned(t), timestamps=unaligned(t), duplicates=duplicates)[0]
         assert got.data.tolist() == ([3.0] if duplicates == "sum" else [2.0])
+
+
+@pytest.mark.parametrize("n_rows", [2**31 + 1, 10**14, 2**61])
+def test_huge_row_count_is_an_error(n_rows):
+    # allocated from the shape alone: it killed the process, or panicked
+    with pytest.raises(ValueError, match=r"^X: more than 2\^31 rows"):
+        sim.normalization.normalize(sp.coo_array((n_rows, 3)))
+    with pytest.raises(ValueError, match=r"^matrix1: more than 2\^31 rows"):
+        sim.cosine(sp.coo_array((n_rows, 3)), sp.csr_array((3, 3)), show_progress=False)

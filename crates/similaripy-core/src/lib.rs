@@ -118,8 +118,8 @@ pub enum Error {
     InvalidModel(String),
     /// A file system error (saved models): kind + message with the path.
     Io(std::io::ErrorKind, String),
-    /// A serving request or a view change refused: why (a server maps it to
-    /// its error code; Python raises `ValueError`) + a message.
+    /// A serving request or a view change refused: why (for a server to map
+    /// to its own error codes) + a message.
     Request(Reason, String),
 }
 

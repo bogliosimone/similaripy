@@ -26,7 +26,7 @@ pub(crate) fn check_indptr(name: &str, indptr: &[i64], nnz: usize) -> Result<(),
 }
 
 pub(crate) fn check_structure(
-    name: &'static str,
+    name: &str,
     indptr: &[i64],
     indices: &[i32],
     n_cols: usize,
@@ -94,7 +94,7 @@ impl<'a> CsrView<'a> {
 
     /// `new` with `name` in the error message (the driver's m1 / m2).
     pub(crate) fn named(
-        name: &'static str,
+        name: &str,
         indptr: &'a [i64],
         indices: &'a [i32],
         data: &'a [f32],
@@ -183,7 +183,7 @@ pub struct CsrPattern<'a> {
 
 impl<'a> CsrPattern<'a> {
     pub fn new(
-        name: &'static str,
+        name: &str,
         indptr: &'a [i64],
         indices: &'a [i32],
         n_cols: usize,
