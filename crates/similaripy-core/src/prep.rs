@@ -233,7 +233,7 @@ pub struct Interactions<'a> {
     /// Each event's value (a rating, `time_decay`'s weights); None = 1 per event.
     pub values: Option<Values<'a>>,
     /// Each event's timestamp.
-    pub timestamps: Option<&'a [f64]>,
+    pub timestamps: Option<Timestamps<'a>>,
 }
 
 impl<'a> Interactions<'a> {
@@ -247,16 +247,9 @@ impl<'a> Interactions<'a> {
             timestamps: None,
         }
     }
-
-    /// Sets [`values`](field@Self::values): `&[f64]` or `&[f32]`.
-    #[must_use]
-    pub fn values(mut self, values: impl Into<Values<'a>>) -> Self {
-        self.values = Some(values.into());
-        self
-    }
 }
 
-setters!(Interactions<'a> {} opt { timestamps: &'a [f64] });
+setters!(Interactions<'a> {} into { values: Values<'a>, timestamps: Timestamps<'a> });
 
 /// The user-item matrix (URM) of a log in your own ids, with the id maps:
 /// `(urm, user_ids, item_ids)`, where row `u` is `user_ids[u]` and column `j`
@@ -293,19 +286,14 @@ pub fn interactions_to_urm(
     log: &Interactions,
     duplicates: Duplicates,
 ) -> Result<(Csr, Vec<i64>, Vec<i64>), Error> {
+    let timestamps = log.timestamps.map(|t| t.to_f64());
+    let timestamps = timestamps.as_deref();
     // Before the ids are numbered (fail fast).
-    check_events(log.users.len(), log.items.len(), log.values, log.timestamps)?;
+    check_events(log.users.len(), log.items.len(), log.values, timestamps)?;
     let (user_ids, users) = codes("users", log.users)?;
     let (item_ids, items) = codes("items", log.items)?;
     let shape = (user_ids.len(), item_ids.len());
-    let urm = group(
-        &users,
-        &items,
-        log.values,
-        log.timestamps,
-        shape,
-        duplicates,
-    );
+    let urm = group(&users, &items, log.values, timestamps, shape, duplicates);
     Ok((urm, user_ids, item_ids))
 }
 
@@ -324,6 +312,21 @@ pub struct HistoryLists {
 }
 
 impl HistoryLists {
+    /// The number of users (`ids.len()`: the events).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// No users.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every user's items and weights, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[i64], &[f32])> {
+        (0..self.len()).map_while(|u| self.get(u))
+    }
+
     /// User u's items and weights; None past the last user.
     pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
@@ -658,6 +661,18 @@ pub enum Values<'a> {
     F64(&'a [f64]),
 }
 
+/// A caller's timestamps, in any one unit: int64 (epoch seconds, ms, ...) or
+/// float64. Read as float64: whole numbers are exact up to 2^53 (epoch
+/// microseconds fit, nanoseconds are rounded to 256).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum Timestamps<'a> {
+    /// int64 timestamps.
+    I64(&'a [i64]),
+    /// float64 timestamps.
+    F64(&'a [f64]),
+}
+
 macro_rules! from_slices {
     ($t:ident, $v:ident, $x:ty) => {
         impl<'a> From<&'a [$x]> for $t<'a> {
@@ -681,6 +696,18 @@ from_slices!(Indices, I32, i32);
 from_slices!(Indices, I64, i64);
 from_slices!(Values, F32, f32);
 from_slices!(Values, F64, f64);
+from_slices!(Timestamps, I64, i64);
+from_slices!(Timestamps, F64, f64);
+
+impl<'a> Timestamps<'a> {
+    /// int64: one converted copy.
+    pub(crate) fn to_f64(self) -> Cow<'a, [f64]> {
+        match self {
+            Self::I64(s) => s.iter().map(|&t| t as f64).collect(),
+            Self::F64(s) => s.into(),
+        }
+    }
+}
 
 impl Indices<'_> {
     pub(crate) fn len(&self) -> usize {
@@ -735,6 +762,16 @@ impl std::fmt::Debug for Values<'_> {
             "f64"
         };
         write!(f, "{w}[{}]", self.len())
+    }
+}
+
+/// Width and length only (a log can be gigabytes).
+impl std::fmt::Debug for Timestamps<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::I64(s) => write!(f, "i64[{}]", s.len()),
+            Self::F64(s) => write!(f, "f64[{}]", s.len()),
+        }
     }
 }
 
@@ -1284,7 +1321,9 @@ mod tests {
         assert_eq!(urm.shape(), (2, 3));
         assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 4], vec![0, 1, 1, 2]));
         assert_eq!(urm.data, [2.0, 8.0, 16.0, 1.0]);
-        // float32 values: the same matrix.
+        // int64 timestamps, float32 values: the same matrix.
+        let t64 = t.map(|t| t as i64);
+        let log = log.timestamps(&t64);
         let v32 = values.map(|v| v as f32);
         let (urm32, ..) = interactions_to_urm(&log.values(&v32), Duplicates::Last).unwrap();
         assert_eq!(urm32.data, [2.0, 8.0, 16.0, 1.0]);

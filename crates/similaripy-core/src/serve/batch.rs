@@ -145,6 +145,21 @@ pub struct ScoredLists {
 }
 
 impl ScoredLists {
+    /// The number of users (`ids.len()`: the recommendations).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// No users.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every user's ids and scores, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[i64], &[f32])> {
+        (0..self.len()).map_while(|u| self.get(u))
+    }
+
     /// User u's ids and scores; None past the last user.
     pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;

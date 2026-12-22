@@ -40,10 +40,10 @@ pub use block::perf_cores;
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod preprocessing {
-    pub use crate::normalize::{Decay, Reference, rank_decay, time_decay};
+    pub use crate::normalize::{Decay, Events, Reference, rank_decay, time_decay};
     pub use crate::prep::{
-        Csr, Duplicates, HistoryLists, Indices, Interactions, Sparse, Values, canonical,
-        interactions_to_histories, interactions_to_urm, urm_to_histories,
+        Csr, Duplicates, HistoryLists, Indices, Interactions, Sparse, Timestamps, Values,
+        canonical, interactions_to_histories, interactions_to_urm, urm_to_histories,
     };
 }
 

@@ -302,3 +302,32 @@ fn bad_lists_say_what_is_wrong() {
         "{e}"
     );
 }
+
+#[test]
+fn list_results_iterate_by_user() {
+    let (s, item_ids) = readme();
+    let model = SparseKnn::new(s.t(), &Build::default().ids(&item_ids)).unwrap();
+    // The second user has no history: an empty list, not a missing one.
+    let lists = Lists {
+        offsets: &[0, 2, 2, 3],
+        ids: &[101, 104, 105],
+    };
+    let mut out = model
+        .recommend_batch(lists, &RecommendOptions::default())
+        .unwrap();
+    assert_eq!((out.len(), out.is_empty()), (3, false));
+    let all: Vec<_> = out.iter().collect();
+    assert_eq!(all.len(), 3);
+    assert!((0..3).all(|u| Some(all[u]) == out.get(u)));
+    assert!(all[1].0.is_empty());
+
+    let (_, mut h) = interactions_to_histories(&[20, 10, 20], &[7, 5, 7], None).unwrap();
+    assert_eq!((h.len(), h.is_empty()), (2, false));
+    let ids: Vec<_> = h.iter().map(|(ids, _)| ids).collect();
+    assert_eq!(ids, [&[5][..], &[7, 7]]);
+
+    // The fields are public: emptied, no users.
+    (out.offsets, h.offsets) = (vec![], vec![]);
+    assert!(out.is_empty() && h.is_empty());
+    assert_eq!((out.iter().count(), h.iter().count()), (0, 0));
+}

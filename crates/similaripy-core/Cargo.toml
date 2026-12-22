@@ -11,7 +11,12 @@ readme = "README.md"
 keywords = ["knn", "similarity", "sparse", "recommender", "nearest-neighbor"]
 categories = ["algorithms", "science"]
 # The packaged crate: tests stay in the repo (one reads the repo's tests/data)
-include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE"]
+include = ["src/**", "examples/**", "README.md", "CHANGELOG.md", "LICENSE"]
+
+# `cargo test` runs it too (its one #[test])
+[[example]]
+name = "end_to_end"
+test = true
 
 [lints]
 workspace = true
