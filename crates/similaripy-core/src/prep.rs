@@ -1256,11 +1256,15 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 256 }))]
         // One list per user in input order, weight-0 events (and users left
         // without any) dropped: the same as a map of vectors.
         #[test]
         fn histories_of_a_log(
-            events in prop::collection::vec((-4i64..4, -9i32..9, 0u8..3), 0..60),
+            events in prop::collection::vec(
+                (-4i64..4, -9i32..9, 0u8..3),
+                0..if cfg!(miri) { 12 } else { 60 },
+            ),
             weighted: bool,
         ) {
             let users: Vec<i64> = events.iter().map(|e| e.0).collect();
