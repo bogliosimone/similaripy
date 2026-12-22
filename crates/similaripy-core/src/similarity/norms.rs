@@ -5,7 +5,7 @@
 
 use rayon::prelude::*;
 
-use super::{Input, Popularity};
+use super::{InputNorm, Popularity};
 use crate::kernel::{Norms, Params};
 use crate::normalize::{Axis, Norm, normalize_checked};
 use crate::prep::Csr;
@@ -184,17 +184,17 @@ pub(crate) fn popularity_as_cosine(p: &mut Params, n: &mut Owned) {
 }
 
 /// One side's input step on the call's copy, in place: rows l1-normalized
-/// (transition probabilities) if `l1`, then every value raised to the
+/// (transition probabilities) with `InputNorm::L1`, then every value raised to the
 /// exponent keeping its sign (`sign(x) |x|^exponent`; skipped at 1).
-pub(crate) fn input(m: &mut Csr, i: Input) {
-    if i.l1 {
+pub(crate) fn input(m: &mut Csr, norm: InputNorm, exponent: f32) {
+    if norm == InputNorm::L1 {
         // Rows only: the column count is unused (the driver checked the structure)
         normalize_checked(Norm::L1, Axis::Rows, &mut m.data, &m.indices, &m.indptr, 0);
     }
-    if i.exponent != 1.0 {
+    if exponent != 1.0 {
         m.data
             .par_iter_mut()
-            .for_each(|x| *x = x.abs().powf(i.exponent).copysign(*x));
+            .for_each(|x| *x = x.abs().powf(exponent).copysign(*x));
     }
 }
 
@@ -296,9 +296,9 @@ mod tests {
 
     #[test]
     fn input_l1_then_power_keeping_signs() {
-        let run = |l1, exponent| {
+        let run = |norm, exponent| {
             let mut a = m();
-            input(&mut a, Input { l1, exponent });
+            input(&mut a, norm, exponent);
             a.data
         };
         // close, not equal: Miri adds random error to powf (a few ulps:
@@ -312,12 +312,12 @@ mod tests {
             );
         };
         close(
-            run(true, 0.5),
+            run(InputNorm::L1, 0.5),
             [(1.0f32 / 3.0).sqrt(), -(2.0f32 / 3.0).sqrt(), 1.0],
         );
-        close(run(false, 2.0), [1.0, -4.0, 9.0]);
-        assert_eq!(run(true, 1.0), [1.0 / 3.0, -2.0 / 3.0, 1.0]);
-        assert_eq!(run(false, 1.0), m().data, "default: unchanged");
+        close(run(InputNorm::None, 2.0), [1.0, -4.0, 9.0]);
+        assert_eq!(run(InputNorm::L1, 1.0), [1.0 / 3.0, -2.0 / 3.0, 1.0]);
+        assert_eq!(run(InputNorm::None, 1.0), m().data, "default: unchanged");
     }
 
     #[test]

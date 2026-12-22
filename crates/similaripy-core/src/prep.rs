@@ -6,6 +6,7 @@ use rayon::prelude::*;
 
 use crate::Error;
 use crate::csr::{CsrView, check_indptr};
+use crate::setters::setters;
 
 /// Entries per sequential leaf; rows of ~100 entries sort in L1.
 pub(crate) const LEAF_NNZ: usize = 1 << 16;
@@ -220,7 +221,8 @@ pub enum Duplicates {
 /// An interaction log in your own ids: one user, one item and (optional)
 /// value and timestamp per event. Without values every event counts 1;
 /// timestamps only order `Duplicates::First` / `Last`.
-#[derive(Clone, Copy, Debug, Default)]
+/// `Interactions::new(&users, &items).values(&values)`.
+#[derive(Clone, Copy, Debug)]
 pub struct Interactions<'a> {
     /// Each event's user id.
     pub users: &'a [i64],
@@ -232,6 +234,21 @@ pub struct Interactions<'a> {
     pub timestamps: Option<&'a [f64]>,
 }
 
+impl<'a> Interactions<'a> {
+    /// One event per position of `users` and `items`, no values, no
+    /// timestamps.
+    pub fn new(users: &'a [i64], items: &'a [i64]) -> Self {
+        Self {
+            users,
+            items,
+            values: None,
+            timestamps: None,
+        }
+    }
+}
+
+setters!(Interactions<'a> {} opt { values: &'a [f64], timestamps: &'a [f64] });
+
 /// The user-item matrix (URM) of a log in your own ids, with the id maps:
 /// `(urm, user_ids, item_ids)`, where row `u` is `user_ids[u]` and column `j`
 /// is `item_ids[j]` (both sorted; any i64 ids, gaps are fine). `item_ids` is
@@ -239,7 +256,7 @@ pub struct Interactions<'a> {
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Duplicates, Interactions, interactions_to_urm};
-/// let log = Interactions { users: &[10, 20, 10], items: &[7, 7, 5], ..Default::default() };
+/// let log = Interactions::new(&[10, 20, 10], &[7, 7, 5]);
 /// let (urm, user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
 /// assert_eq!((user_ids, item_ids), (vec![10, 20], vec![5, 7]));
 /// assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 3], vec![0, 1, 1]));
@@ -526,7 +543,7 @@ enum Format {
 /// duplicates and zeros allowed. Every function that reads one copies it into
 /// canonical form first (`canonical`), except `serving::Model::new`, which
 /// reads a CSR of int64 offsets, int32 indices and float32 values in place;
-/// a result `Csr` goes back in with `Csr::as_sparse`.
+/// a result goes back in as `&csr` (or `csr.t()`, its transpose).
 ///
 /// ```
 /// use similaripy_core::preprocessing::Sparse;
@@ -657,7 +674,7 @@ impl std::fmt::Debug for Sparse<'_> {
 
 /// A canonical CSR, as the core returns it: rows sorted by column, no
 /// duplicate columns, no stored zeros, float32 values. A result only: every
-/// function takes its input as a `Sparse` (`as_sparse`) and checks it again.
+/// function takes `&csr` as an input like any other and checks it again.
 #[non_exhaustive]
 pub struct Csr {
     /// Row offsets, length n_rows + 1, from 0 to nnz.
@@ -720,6 +737,16 @@ impl Csr {
     }
 }
 
+/// `Csr::as_sparse`: a result goes into any function as `&csr`.
+/// The functions that take it only convert, then call a private `*_sparse`
+/// that is not generic: compiled here, optimized as this crate is, not in the
+/// caller's crate (a debug build there ran `similarity` 4x slower).
+impl<'a> From<&'a Csr> for Sparse<'a> {
+    fn from(m: &'a Csr) -> Self {
+        m.as_sparse()
+    }
+}
+
 /// Sizes only (a matrix can be gigabytes).
 impl std::fmt::Debug for Csr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -744,7 +771,11 @@ impl std::fmt::Debug for Csr {
 ///
 /// Errors: lengths or offsets that don't match the shape, an index out of
 /// range, more than 2^31 columns.
-pub fn canonical(m: Sparse) -> Result<Csr, Error> {
+pub fn canonical<'a>(m: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
+    canonical_sparse(m.into())
+}
+
+fn canonical_sparse(m: Sparse) -> Result<Csr, Error> {
     match m.major {
         Indices::I32(p) => with_minor(&m, p),
         Indices::I64(p) => with_minor(&m, p),
@@ -994,12 +1025,9 @@ mod tests {
         let users = [i64::MAX, -5, i64::MAX, -5, i64::MAX];
         let items = [7, i64::MIN, 7, 3, 3];
         let (values, t) = ([1.0, 2.0, 4.0, 8.0, 16.0], [9.0, 0.0, 1.0, 0.0, 0.0]);
-        let log = Interactions {
-            users: &users,
-            items: &items,
-            values: Some(&values),
-            timestamps: Some(&t),
-        };
+        let log = Interactions::new(&users, &items)
+            .values(&values)
+            .timestamps(&t);
         let (urm, user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Last).unwrap();
         assert_eq!(user_ids, [-5, i64::MAX]);
         assert_eq!(item_ids, [i64::MIN, 3, 7]);
@@ -1007,13 +1035,10 @@ mod tests {
         assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 4], vec![0, 1, 1, 2]));
         assert_eq!(urm.data, [2.0, 8.0, 16.0, 1.0]);
         // No events: an empty matrix.
-        let (urm, u, i) = interactions_to_urm(&Interactions::default(), Duplicates::Sum).unwrap();
+        let (urm, u, i) =
+            interactions_to_urm(&Interactions::new(&[], &[]), Duplicates::Sum).unwrap();
         assert_eq!((urm.shape(), u.len(), i.len()), ((0, 0), 0, 0));
-        let short = Interactions {
-            users: &users,
-            items: &[1],
-            ..Default::default()
-        };
+        let short = Interactions::new(&users, &[1]);
         let e = interactions_to_urm(&short, Duplicates::Sum).unwrap_err();
         assert!(e.to_string().contains("same length"), "{e}");
     }
@@ -1236,7 +1261,7 @@ mod tests {
         assert_eq!(csr(&[0, 2], &[1.0, 2.0]), (vec![0, 2], vec![1.0, 2.0]));
         // A result goes back in as is.
         let out = canonical(Sparse::csr((1, 3), &[0i64, 2], &[2i64, 0], &[1.0f64, 2.0])).unwrap();
-        let again = canonical(out.as_sparse()).unwrap();
+        let again = canonical(&out).unwrap();
         assert_eq!(again.shape(), (1, 3));
         assert_eq!((again.indices, again.data), (vec![0, 2], vec![2.0, 1.0]));
     }

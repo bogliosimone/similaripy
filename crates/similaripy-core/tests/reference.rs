@@ -69,7 +69,7 @@ mod driver {
     use proptest::prelude::*;
     use similaripy_core::BlockSize;
     use similaripy_core::similarity::{
-        ColumnOrder, Input, Options, Popularity, Selector, Shrink, similarity,
+        ColumnOrder, InputNorm, Options, Popularity, Selector, Shrink, similarity,
     };
 
     const RTOL: f64 = 1e-4;
@@ -96,7 +96,8 @@ mod driver {
         c: (f32, f32),
         p: (f32, f32),
         pop: (PopSpec, PopSpec),
-        inputs: (Input, Input),
+        /// (norm, exponent) of the input step, per side.
+        inputs: [(InputNorm, f32); 2],
     }
 
     /// The scoring weights.
@@ -191,12 +192,10 @@ mod driver {
                         c: (0.5, 0.5),
                         p: (0.0, 0.0),
                         pop: (PopSpec::None, PopSpec::None),
-                        inputs: (Input::default(), Input::default()),
+                        inputs: [(InputNorm::None, 1.0); 2],
                     };
-                    let walk = Input {
-                        l1: true,
-                        exponent: pw,
-                    };
+                    let walk = (InputNorm::L1, pw);
+                    let norm = |l1| if l1 { InputNorm::L1 } else { InputNorm::None };
                     p.threshold = if thr < 0.3 { 0.0 } else { thr };
                     match kind {
                         0 => cfg.name = "dot_product",
@@ -223,14 +222,14 @@ mod driver {
                         }
                         6 => {
                             cfg.name = "p3alpha";
-                            cfg.inputs = (walk, walk);
+                            cfg.inputs = [walk, walk];
                         }
                         7 => {
                             cfg.name = "rp3beta";
                             p.popularity_weight = 1.0;
                             cfg.p = (0.0, e2);
                             cfg.pop = (PopSpec::Sum, PopSpec::Sum);
-                            cfg.inputs = (walk, walk);
+                            cfg.inputs = [walk, walk];
                         }
                         _ => {
                             cfg.name = "s_plus";
@@ -243,16 +242,7 @@ mod driver {
                                 2 => Shrink::Bayesian(bs),
                                 _ => Shrink::Additive(add),
                             };
-                            cfg.inputs = (
-                                Input {
-                                    l1: l1_row,
-                                    exponent: pw,
-                                },
-                                Input {
-                                    l1: l1_neighbor,
-                                    exponent: e1,
-                                },
-                            );
+                            cfg.inputs = [(norm(l1_row), pw), (norm(l1_neighbor), e1)];
                             cfg.c = (e1, e2);
                             cfg.p = (e1, e2);
                             cfg.pop = pops;
@@ -387,19 +377,19 @@ mod driver {
             .map(|row| row.iter().map(|x| x.abs()).sum())
             .collect();
         let y_sums = col_abs(&b);
-        let input = |d: &mut Dense, i: Input| {
+        let input = |d: &mut Dense, (norm, exponent): (InputNorm, f32)| {
             for row in d.iter_mut() {
                 let s: f64 = row.iter().map(|x| x.abs()).sum();
                 for x in row.iter_mut() {
-                    if i.l1 && s != 0.0 {
+                    if norm == InputNorm::L1 && s != 0.0 {
                         *x /= s;
                     }
-                    *x = x.abs().powf(f64::from(i.exponent)).copysign(*x);
+                    *x = x.abs().powf(f64::from(exponent)).copysign(*x);
                 }
             }
         };
-        input(&mut a, c.cfg.inputs.0);
-        input(&mut b, c.cfg.inputs.1);
+        input(&mut a, c.cfg.inputs[0]);
+        input(&mut b, c.cfg.inputs[1]);
         let (cosine_row_exponent, cosine_neighbor_exponent) =
             (f64::from(c.cfg.c.0), f64::from(c.cfg.c.1));
         let (popularity_row_exponent, popularity_neighbor_exponent) =
@@ -517,8 +507,10 @@ mod driver {
             popularity_row: pop_of(&c.cfg.pop.0),
             popularity_neighbor: pop_of(&c.cfg.pop.1),
             binary: c.binary,
-            input_row: c.cfg.inputs.0,
-            input_neighbor: c.cfg.inputs.1,
+            input_row_norm: c.cfg.inputs[0].0,
+            input_neighbor_norm: c.cfg.inputs[1].0,
+            input_row_exponent: c.cfg.inputs[0].1,
+            input_neighbor_exponent: c.cfg.inputs[1].1,
             rows: c.targets.as_deref(),
             exclude_neighbors: selector(&c.filter, &filter),
             include_neighbors: selector(&c.target, &target),
@@ -649,11 +641,11 @@ mod driver {
     // no longer turns NaN into 1.0.
     #[test]
     fn non_finite_rejected_before_binary_and_input() {
-        for l1 in [false, true] {
+        for input_row_norm in [InputNorm::None, InputNorm::L1] {
             let o = Options {
                 binary: true,
-                input_row: Input { l1, exponent: 1.0 },
-                ..Options::default()
+                input_row_norm,
+                ..Options::dot_product()
             };
             let e = err(csr(&[&[f32::NAN, 1.0]]), csr(&[&[1.0], &[1.0]]), o);
             assert!(e.contains("matrix1 values must be finite"), "{e}");
@@ -679,7 +671,7 @@ mod driver {
         let seen = Seen::default();
         let o = Options {
             rows: Some(&[1, 1]),
-            ..Options::default()
+            ..Options::dot_product()
         };
         let out = similarity_with_progress(
             csr(&[&[1.0, 0.0], &[0.0, 2.0]]).sparse(),
@@ -708,14 +700,11 @@ mod driver {
     fn tversky_rule_applies_after_a_binary_l1_step() {
         let o = Options {
             binary: true,
-            input_neighbor: Input {
-                l1: true,
-                exponent: 1.0,
-            },
+            input_neighbor_norm: InputNorm::L1,
             tversky_weight: 1.0,
             tversky_alpha: 0.0,
             tversky_beta: 2.0,
-            ..Options::default()
+            ..Options::dot_product()
         };
         let m2 = csr(&[&[2.0, 3.0, 4.0, 5.0]]);
         let e = err(csr(&[&[7.0]]), m2, o);
@@ -727,23 +716,23 @@ mod driver {
         let signed = || csr(&[&[1.0, -1.0]]);
         let o = Options {
             shrink: Shrink::Bayesian(1.0),
-            ..Options::default()
+            ..Options::dot_product()
         };
         assert!(err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("not supported on signed input"));
         let o = Options {
             rows: Some(&[1]),
-            ..Options::default()
+            ..Options::dot_product()
         };
         assert!(
             err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("rows must be positions in [0, 1)")
         );
         let o = Options {
             include_neighbors: Some(Selector::Ids(&[])),
-            ..Options::default()
+            ..Options::dot_product()
         };
         assert!(err(signed(), csr(&[&[1.0], &[1.0]]), o).contains("include_neighbors is empty"));
         // m1 column 1 has no m2 row
-        let e = err(signed(), csr(&[&[1.0]]), Options::default());
+        let e = err(signed(), csr(&[&[1.0]]), Options::dot_product());
         assert!(
             e.contains("matrix1 has 2 columns and matrix2 1 rows"),
             "{e}"

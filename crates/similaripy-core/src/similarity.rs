@@ -24,6 +24,7 @@ use crate::block::{BlockSize, auto_block_size};
 use crate::csr::{CsrPattern, CsrView};
 use crate::kernel::{Inputs, compute};
 use crate::prep::{Csr, Sparse, canonical};
+use crate::setters::setters;
 
 use crate::kernel::Params;
 
@@ -42,26 +43,16 @@ pub enum Popularity<'a> {
     Weights(&'a [f32]),
 }
 
-/// One side's input step, after `binary`: `l1` scales that side's rows to sum
-/// 1 in |x| (m1's rows on the row side; m2's rows on the neighbor side, the
-/// random walk's step back), then every value becomes `sign(x) |x|^exponent`
-/// (1 = unchanged). p3alpha = l1 on both sides with exponent alpha. Popularity
-/// 'sum' is taken before this step, from the raw values.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Input {
-    /// Scale each row to sum 1 in |x| (`input_*_norm='l1'`).
-    pub l1: bool,
-    /// Every value becomes `sign(x) |x|^exponent` (> 0; 1 = unchanged).
-    pub exponent: f32,
-}
-
-impl Default for Input {
-    fn default() -> Self {
-        Self {
-            l1: false,
-            exponent: 1.0,
-        }
-    }
+/// The norm of one side's input step (`Options::input_row_norm`,
+/// `Options::input_neighbor_norm`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InputNorm {
+    /// The values as they are (the default).
+    #[default]
+    None,
+    /// Each row scaled to sum 1 in |x|: transition probabilities.
+    L1,
 }
 
 /// Columns to exclude (`exclude_neighbors`) or keep (`include_neighbors`): one id list
@@ -72,7 +63,8 @@ impl Default for Input {
 pub enum Selector<'a> {
     /// The same column ids for every row.
     Ids(&'a [i64]),
-    /// The stored columns of each row (shape n_rows x n_cols).
+    /// The stored columns of each row (shape n_rows x n_cols); a result:
+    /// `Selector::Matrix(csr.as_sparse())`.
     Matrix(Sparse<'a>),
 }
 
@@ -133,9 +125,10 @@ pub enum Shrink {
     Additive(f32),
 }
 
-/// The `s_plus` arguments. Defaults: dot product, k = 100, every row
-/// (Python's `s_plus` defaults: `Options::s_plus()`).
-#[derive(Debug)]
+/// What `similarity` computes: a preset (`Options::cosine()`, ...: no
+/// default similarity, as in Python), then what differs, chained or by
+/// struct update. Every preset starts at k = 100, every row, no shrink.
+#[derive(Clone, Debug)]
 pub struct Options<'a> {
     /// Neighbors per row: the top-k scores kept in each output row. Reserves
     /// rows x min(k, columns) x 8 bytes up front (an error when refused);
@@ -169,10 +162,16 @@ pub struct Options<'a> {
     pub popularity_neighbor: Popularity<'a>,
     /// Every stored value becomes 1 (after the finite check, before the input step).
     pub binary: bool,
-    /// The input step on m1 (p3alpha's first step).
-    pub input_row: Input,
-    /// The input step on m2's rows (the random walk's step back).
-    pub input_neighbor: Input,
+    /// The norm of m1's rows. Popularity sums are taken before it, from the
+    /// values after `binary`.
+    pub input_row_norm: InputNorm,
+    /// The same on m2's rows (the random walk's step back).
+    pub input_neighbor_norm: InputNorm,
+    /// Every value of m1 becomes `sign(x) |x|^e` (> 0; 1 = unchanged), after
+    /// `input_row_norm`: p3alpha's `alpha`, with the norm `L1`.
+    pub input_row_exponent: f32,
+    /// The same on m2, after `input_neighbor_norm`.
+    pub input_neighbor_exponent: f32,
     /// m1 rows to compute (any order, duplicates ignored); None = all.
     pub rows: Option<&'a [i64]>,
     /// Columns never kept (e.g. the items a user has seen).
@@ -184,35 +183,6 @@ pub struct Options<'a> {
     /// The kernel's column order (results equal up to ties: which tied score
     /// is kept at the k-th place, and their order).
     pub column_order: ColumnOrder,
-}
-
-impl Default for Options<'_> {
-    fn default() -> Self {
-        Self {
-            k: 100,
-            tversky_weight: 0.0,
-            cosine_weight: 0.0,
-            popularity_weight: 0.0,
-            tversky_alpha: 1.0,
-            tversky_beta: 1.0,
-            cosine_row_exponent: 0.5,
-            cosine_neighbor_exponent: 0.5,
-            popularity_row_exponent: 0.0,
-            popularity_neighbor_exponent: 0.0,
-            shrink: Shrink::None,
-            threshold: 0.0,
-            popularity_row: Popularity::None,
-            popularity_neighbor: Popularity::None,
-            binary: false,
-            input_row: Input::default(),
-            input_neighbor: Input::default(),
-            rows: None,
-            exclude_neighbors: None,
-            include_neighbors: None,
-            block_size: BlockSize::Auto,
-            column_order: ColumnOrder::Popularity,
-        }
-    }
 }
 
 impl Options<'_> {
@@ -244,18 +214,46 @@ impl Options<'_> {
 
 /// The classic similarities as `Options` presets: the same weights as the
 /// Python functions of the same name (which take theirs from here; `s_plus`
-/// keeps its own equal defaults, tested). The other options go on top by
-/// struct update:
+/// keeps its own equal defaults, tested). The other options go on top:
 ///
 /// ```
 /// use similaripy_core::similarity::{Options, Shrink};
-/// let o = Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.0), ..Options::rp3beta(0.8, 0.6) };
-/// assert_eq!((o.popularity_weight, o.popularity_neighbor_exponent), (1.0, 0.6));
+/// let o = Options::rp3beta(0.8, 0.6).k(50).threshold(0.01).shrink(Shrink::Stabilized(10.0));
+/// assert_eq!((o.k, o.popularity_weight, o.popularity_neighbor_exponent), (50, 1.0, 0.6));
+/// // The same by struct update, for a value you hold as an `Option`
+/// let rows: Option<&[i64]> = None;
+/// let o = Options { rows, ..o };
+/// assert!(o.rows.is_none());
 /// ```
 impl Options<'_> {
-    /// The plain dot product `x · y` (the default).
+    /// The plain dot product `x · y`.
     pub fn dot_product() -> Self {
-        Self::default()
+        Self {
+            k: 100,
+            tversky_weight: 0.0,
+            cosine_weight: 0.0,
+            popularity_weight: 0.0,
+            tversky_alpha: 1.0,
+            tversky_beta: 1.0,
+            cosine_row_exponent: 0.5,
+            cosine_neighbor_exponent: 0.5,
+            popularity_row_exponent: 0.0,
+            popularity_neighbor_exponent: 0.0,
+            shrink: Shrink::None,
+            threshold: 0.0,
+            popularity_row: Popularity::None,
+            popularity_neighbor: Popularity::None,
+            binary: false,
+            input_row_norm: InputNorm::None,
+            input_neighbor_norm: InputNorm::None,
+            input_row_exponent: 1.0,
+            input_neighbor_exponent: 1.0,
+            rows: None,
+            exclude_neighbors: None,
+            include_neighbors: None,
+            block_size: BlockSize::Auto,
+            column_order: ColumnOrder::Popularity,
+        }
     }
 
     /// `x · y / (|x| |y|)`.
@@ -270,7 +268,7 @@ impl Options<'_> {
             cosine_weight: 1.0,
             cosine_row_exponent: alpha,
             cosine_neighbor_exponent: 1.0 - alpha,
-            ..Self::default()
+            ..Self::dot_product()
         }
     }
 
@@ -281,7 +279,7 @@ impl Options<'_> {
             tversky_weight: 1.0,
             tversky_alpha: alpha,
             tversky_beta: beta,
-            ..Self::default()
+            ..Self::dot_product()
         }
     }
 
@@ -298,14 +296,12 @@ impl Options<'_> {
     /// P3alpha: a random walk with both steps l1-normalized and each
     /// probability raised to `alpha` (> 0).
     pub fn p3alpha(alpha: f32) -> Self {
-        let step = Input {
-            l1: true,
-            exponent: alpha,
-        };
         Self {
-            input_row: step,
-            input_neighbor: step,
-            ..Self::default()
+            input_row_norm: InputNorm::L1,
+            input_neighbor_norm: InputNorm::L1,
+            input_row_exponent: alpha,
+            input_neighbor_exponent: alpha,
+            ..Self::dot_product()
         }
     }
 
@@ -333,10 +329,38 @@ impl Options<'_> {
             popularity_neighbor: Popularity::Sum,
             popularity_row_exponent: 1.0,
             popularity_neighbor_exponent: 0.3,
-            ..Self::default()
+            ..Self::dot_product()
         }
     }
 }
+
+setters!(Options<'a> {
+    k: usize,
+    tversky_weight: f32,
+    cosine_weight: f32,
+    popularity_weight: f32,
+    tversky_alpha: f32,
+    tversky_beta: f32,
+    cosine_row_exponent: f32,
+    cosine_neighbor_exponent: f32,
+    popularity_row_exponent: f32,
+    popularity_neighbor_exponent: f32,
+    shrink: Shrink,
+    threshold: f32,
+    popularity_row: Popularity<'a>,
+    popularity_neighbor: Popularity<'a>,
+    binary: bool,
+    input_row_norm: InputNorm,
+    input_neighbor_norm: InputNorm,
+    input_row_exponent: f32,
+    input_neighbor_exponent: f32,
+    block_size: BlockSize,
+    column_order: ColumnOrder,
+} opt {
+    rows: &'a [i64],
+    exclude_neighbors: Selector<'a>,
+    include_neighbors: Selector<'a>,
+});
 
 /// Top-`k` scores of `m1 · m2` rows (m1's columns index m2's rows; the
 /// output has m2's columns), normalized as `o` says, on the current rayon
@@ -348,18 +372,26 @@ impl Options<'_> {
 /// Errors: shapes that don't match, an input `canonical` rejects, invalid
 /// options, values not finite, the score rules on signed / weighted input,
 /// values out of float32 range for a pre-scaled score.
-pub fn similarity(m1: Sparse, m2: Sparse, o: Options) -> Result<Csr, Error> {
+pub fn similarity<'a, 'b>(
+    m1: impl Into<Sparse<'a>>,
+    m2: impl Into<Sparse<'b>>,
+    o: Options,
+) -> Result<Csr, Error> {
+    similarity_sparse(m1.into(), m2.into(), o)
+}
+
+fn similarity_sparse(m1: Sparse, m2: Sparse, o: Options) -> Result<Csr, Error> {
     similarity_timed(m1, m2, o, None::<&()>).map(|r| r.0)
 }
 
 /// `similarity` reporting to `progress`: each phase, then each finished row.
-pub fn similarity_with_progress<P: Progress + ?Sized>(
-    m1: Sparse,
-    m2: Sparse,
+pub fn similarity_with_progress<'a, 'b, P: Progress + ?Sized>(
+    m1: impl Into<Sparse<'a>>,
+    m2: impl Into<Sparse<'b>>,
     o: Options,
     progress: &P,
 ) -> Result<Csr, Error> {
-    similarity_timed(m1, m2, o, Some(progress)).map(|r| r.0)
+    similarity_timed(m1.into(), m2.into(), o, Some(progress)).map(|r| r.0)
 }
 
 /// Either of the two, with the kernel's wall time in seconds: the binding's
@@ -421,10 +453,11 @@ fn run<F: Fn() + Sync>(
     // Popularity counts interactions: the raw values, before the input step
     // (rp3beta's degree); cosine and tversky see the transformed vectors.
     let popularity = norms::popularity_terms(&m1, &m2, n_cols, &params, &o_norms);
-    norms::input(&mut m1, o.input_row);
-    norms::input(&mut m2, o.input_neighbor);
+    norms::input(&mut m1, o.input_row_norm, o.input_row_exponent);
+    norms::input(&mut m2, o.input_neighbor_norm, o.input_neighbor_exponent);
     // after an l1 step the values are probabilities, no longer ones (1^a = 1)
-    let binary = o.binary && !o.input_row.l1 && !o.input_neighbor.l1;
+    let binary =
+        o.binary && o.input_row_norm == InputNorm::None && o.input_neighbor_norm == InputNorm::None;
     checks::rules(
         &m1,
         &m2,

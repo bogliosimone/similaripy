@@ -9,7 +9,7 @@ use pyo3::types::PyDict;
 
 use similaripy_core::preprocessing::{self as prep, Csr, Indices, Sparse, Values};
 use similaripy_core::similarity::{
-    self as core, ColumnOrder, Options, Phase, Popularity, Progress, Selector, Shrink,
+    self as core, ColumnOrder, InputNorm, Options, Phase, Popularity, Progress, Selector, Shrink,
 };
 
 use crate::progress::ProgressBar;
@@ -270,6 +270,7 @@ pub(crate) fn similarity<'py>(
     Bound<'py, PyArray1<f32>>,
     f64,
 )> {
+    let input_norm = |l1| if l1 { InputNorm::L1 } else { InputNorm::None };
     let column_order = match column_order {
         "popularity" => ColumnOrder::Popularity,
         "original" => ColumnOrder::Original,
@@ -320,14 +321,10 @@ pub(crate) fn similarity<'py>(
         popularity_row: popularity_row.pop()?,
         popularity_neighbor: popularity_neighbor.pop()?,
         binary,
-        input_row: core::Input {
-            l1: input_row.0,
-            exponent: input_row.1,
-        },
-        input_neighbor: core::Input {
-            l1: input_neighbor.0,
-            exponent: input_neighbor.1,
-        },
+        input_row_norm: input_norm(input_row.0),
+        input_neighbor_norm: input_norm(input_neighbor.0),
+        input_row_exponent: input_row.1,
+        input_neighbor_exponent: input_neighbor.1,
         rows,
         exclude_neighbors: filter,
         include_neighbors: target,
@@ -396,8 +393,8 @@ pub(crate) fn preset<'py>(
                 "popularity_neighbor_exponent",
                 o.popularity_neighbor_exponent,
             ),
-            ("input_row_exponent", o.input_row.exponent),
-            ("input_neighbor_exponent", o.input_neighbor.exponent),
+            ("input_row_exponent", o.input_row_exponent),
+            ("input_neighbor_exponent", o.input_neighbor_exponent),
         ]
     };
     let probe = |x: f32| if x == 0.5 { 0.25 } else { 0.5 }; // any other value
@@ -425,10 +422,10 @@ pub(crate) fn preset<'py>(
         Popularity::Sum => Ok("sum"),
         _ => Err(PyValueError::new_err("a preset has no popularity weights")),
     };
-    let norm = |i: &core::Input| if i.l1 { "l1" } else { "none" };
+    let norm = |n: InputNorm| if n == InputNorm::L1 { "l1" } else { "none" };
     d.set_item("popularity_row", pop(&o.popularity_row)?)?;
     d.set_item("popularity_neighbor", pop(&o.popularity_neighbor)?)?;
-    d.set_item("input_row_norm", norm(&o.input_row))?;
-    d.set_item("input_neighbor_norm", norm(&o.input_neighbor))?;
+    d.set_item("input_row_norm", norm(o.input_row_norm))?;
+    d.set_item("input_neighbor_norm", norm(o.input_neighbor_norm))?;
     Ok(d)
 }

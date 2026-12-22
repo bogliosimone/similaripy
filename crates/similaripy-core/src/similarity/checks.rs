@@ -42,8 +42,8 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
         }
     }
     for (name, v) in [
-        ("input_row_exponent", o.input_row.exponent),
-        ("input_neighbor_exponent", o.input_neighbor.exponent),
+        ("input_row_exponent", o.input_row_exponent),
+        ("input_neighbor_exponent", o.input_neighbor_exponent),
     ] {
         if !(v.is_finite() && v > 0.0) {
             return bad(format!("{name} must be finite and > 0, got {v}"));
@@ -181,58 +181,55 @@ mod tests {
 
     #[test]
     fn options_rejects_bad_scalars_and_weights() {
-        let ok = Options::default();
+        let ok = Options::dot_product();
         assert!(options(&ok, 2, 3).is_ok());
         let cases: Vec<(Options, &str)> = vec![
             (
                 Options {
                     k: 0,
-                    ..Default::default()
+                    ..Options::dot_product()
                 },
                 "k must be",
             ),
             (
                 Options {
                     cosine_row_exponent: f32::NAN,
-                    ..Default::default()
+                    ..Options::dot_product()
                 },
                 "cosine_row_exponent must be finite and >= 0",
             ),
             (
                 Options {
                     cosine_weight: -1.0,
-                    ..Default::default()
+                    ..Options::dot_product()
                 },
                 "cosine_weight must be",
             ),
             (
                 Options {
-                    input_neighbor: super::super::Input {
-                        l1: true,
-                        exponent: 0.0,
-                    },
-                    ..Default::default()
+                    input_neighbor_exponent: 0.0,
+                    ..Options::dot_product()
                 },
                 "input_neighbor_exponent must be finite and > 0",
             ),
             (
                 Options {
                     popularity_row: Popularity::Weights(&[1.0]),
-                    ..Default::default()
+                    ..Options::dot_product()
                 },
                 "array of length 2, got shape (1,)",
             ),
             (
                 Options {
                     popularity_neighbor: Popularity::Weights(&[1.0, -1.0, 1.0]),
-                    ..Default::default()
+                    ..Options::dot_product()
                 },
                 "popularity_neighbor weights must be finite and >= 0",
             ),
             (
                 Options {
                     popularity_neighbor: Popularity::Weights(&[1.0, f32::INFINITY, 1.0]),
-                    ..Default::default()
+                    ..Options::dot_product()
                 },
                 "finite and >= 0",
             ),

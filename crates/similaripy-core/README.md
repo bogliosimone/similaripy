@@ -23,12 +23,13 @@ similarity and parameter; the Rust names follow the Python ones.
 
 Each Python similarity is an `Options` preset with the same weights (the
 Python functions take theirs from these; `s_plus` keeps its own defaults, equal
-to `Options::s_plus()`). The other options go on top by
-struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.0), ..Options::rp3beta(0.8, 0.6) }`.
+to `Options::s_plus()`). The other options go on top, by their Python names:
+`Options::rp3beta(0.8, 0.6).k(50).threshold(0.01).shrink(Shrink::Stabilized(10.0))`.
+There is no default similarity.
 
 | Python | Rust |
 |---|---|
-| `dot_product` | `Options::dot_product()` (= `Options::default()`) |
+| `dot_product` | `Options::dot_product()` |
 | `cosine` | `Options::cosine()` |
 | `asymmetric_cosine(alpha)` | `Options::asymmetric_cosine(alpha)` |
 | `jaccard` | `Options::jaccard()` |
@@ -36,7 +37,7 @@ struct update: `Options { k: 50, threshold: 0.01, shrink: Shrink::Stabilized(10.
 | `tversky(alpha, beta)` | `Options::tversky(alpha, beta)` |
 | `p3alpha(alpha)` | `Options::p3alpha(alpha)` |
 | `rp3beta(alpha, beta)` | `Options::rp3beta(alpha, beta)` |
-| `s_plus(...)` | `Options::s_plus()`, any field on top |
+| `s_plus(...)` | `Options::s_plus()`, any option on top |
 
 ## Example: from Python to Rust
 
@@ -74,13 +75,13 @@ fn main() -> Result<(), Error> {
     let users = [10, 10, 20, 20, 30, 30, 40, 40, 40, 50, 50, 60, 60, 70, 70];
     let items = [101, 102, 103, 105, 101, 103, 101, 102, 104, 102, 105, 104, 105, 103, 104];
 
-    let log = Interactions { users: &users, items: &items, ..Default::default() };
+    let log = Interactions::new(&users, &items);
     let (urm, _user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
-    let urm = bm25(urm.as_sparse(), Axis::Rows, &Bm25::default())?;
+    let urm = bm25(&urm, Axis::Rows, &Bm25::default())?;
     // matrix2 is always explicit: Python's default is matrix1.T
-    let s = similarity(urm.t(), urm.as_sparse(), Options { k: 50, ..Options::cosine() })?;
+    let s = similarity(urm.t(), &urm, Options::cosine().k(50))?;
 
-    let model = Model::new(s.t(), &Build { ids: Some(&item_ids), ..Default::default() })?;
+    let model = Model::new(s.t(), &Build::default().ids(&item_ids))?;
     let request = Request { history: &[101, 104], k: 3, ..Default::default() };
     let (ids, _scores) = model.recommend(&request)?;
     assert_eq!(ids, [102, 103, 105]);
@@ -99,12 +100,16 @@ fn main() -> Result<(), Error> {
 What differs from Python:
 
 - **Matrices:** a function takes a borrowed `Sparse` (your CSR / CSC / COO
-  arrays) and returns an owned `Csr`; `as_sparse()` and `t()` (the transpose)
-  borrow a result. The function it goes to makes its own canonical copy
-  (`Model::new` reads an `as_sparse()` in place).
-- **Optional arguments** are struct fields: set what differs, then
-  `..Default::default()`.
-- **`bm25plus`** is `bm25` with `Bm25 { delta: 1.0, ..Default::default() }`.
+  arrays) and returns an owned `Csr`; a result goes back in as `&m`, or `m.t()`
+  for its transpose. The function it goes to makes its own canonical copy
+  (`Model::new` reads a `&Csr` in place).
+- **Optional arguments** are chained on an options value, under their Python
+  names: `Options::cosine().k(50)`, `Bm25::default().k1(1.5)`. They are plain
+  struct fields too, for a value you hold as an `Option`:
+  `Options { rows, ..Options::cosine() }`.
+- **`shrink` and `shrink_type`** are one value: `Shrink::Stabilized(10.0)`.
+- **No `num_threads`:** the work runs on the current rayon pool.
+- **`bm25plus`** is `bm25` with `Bm25::default().delta(1.0)`.
 - **Scores and batches:** `model.score` is `Worker::score`; the batches are
   functions, `recommend_batch(&model, block_size, &request)` and `score_batch`.
 - **Serving many requests:** `model.recommend` allocates its answer. A server
