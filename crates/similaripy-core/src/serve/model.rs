@@ -297,7 +297,7 @@ pub struct Parts<'a> {
     pub ext: Option<&'a [i64]>,
 }
 
-/// How `Model::new` builds a model: `Build::default()` = S's column
+/// How `SparseKnn::new` builds a model: `Build::default()` = S's column
 /// indices as ids, every item a candidate, `Layout::Auto`;
 /// `Build::default().ids(&item_ids)`: your own ids.
 #[derive(Clone, Copy, Debug, Default)]

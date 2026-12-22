@@ -312,7 +312,7 @@ impl View {
     }
 }
 
-/// What `list` shows of a view: numbers, not the ids.
+/// What `SparseKnn::list_views` shows of a view: numbers, not the ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Record {
@@ -331,7 +331,7 @@ pub struct Record {
     pub allowed: usize,
 }
 
-/// The answer of `set` / `update`: the view's record and the counts of the
+/// The answer of `set_view` / `update_view`: the view's record and the counts of the
 /// ids of that call, as passed (duplicates counted).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

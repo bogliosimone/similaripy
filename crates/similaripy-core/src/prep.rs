@@ -541,7 +541,7 @@ enum Format {
 /// A caller's sparse matrix, borrowed and never trusted: CSR, CSC or COO
 /// arrays of int32 or int64 indices and float32 or float64 values, any order,
 /// duplicates and zeros allowed. Every function that reads one copies it into
-/// canonical form first (`canonical`), except `serving::Model::new`, which
+/// canonical form first (`canonical`), except `serving::SparseKnn::new`, which
 /// reads a CSR of int64 offsets, int32 indices and float32 values in place;
 /// a result goes back in as `&csr` (or `csr.t()`, its transpose).
 ///

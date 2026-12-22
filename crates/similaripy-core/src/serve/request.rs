@@ -26,8 +26,7 @@ const HEAD: usize = 8;
 /// With 10%: the masks below it neutral (0.06% +22% -> +0.4%), the ones above keep the head's win.
 const MASKED_HEAD_DIV: usize = 10;
 
-/// Extra views per request at most (`Request::views`, `ScoreRequest::views`,
-/// `BatchRequest::views`, `score_batch`'s).
+/// Views per call at most.
 pub const MAX_VIEWS: usize = 8;
 
 /// One history. Ids are the caller's (the model's external ids, or S's column

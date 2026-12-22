@@ -3,6 +3,7 @@
 /// setter takes the `T`; holding an `Option`, set the field itself.
 macro_rules! setters {
     ($name:ident $(<$lt:lifetime>)? { $($f:ident: $t:ty),* $(,)? } $(opt { $($of:ident: $ot:ty),* $(,)? })?) => {
+        #[allow(clippy::should_implement_trait)] // `ViewUpdate::add`: Python's name
         impl $(<$lt>)? $name $(<$lt>)? {
             $(
                 #[doc = concat!("Sets [`", stringify!($f), "`](field@Self::", stringify!($f), ").")]
