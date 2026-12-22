@@ -11,7 +11,9 @@ import pytest
 import scipy.sparse as sp
 from _helpers import raw_csr, same_answer, same_answer_set
 
+import similaripy as sim
 from similaripy import _core
+from similaripy.preprocessing import interactions_to_urm
 from similaripy.serving import SparseKNN
 
 
@@ -131,6 +133,23 @@ def test_defaults_match_the_core():
         p = inspect.signature(f).parameters
         got = (p["k"].default, p["exclude_history"].default, p["sorted"].default)
         assert got == _core.REQUEST_DEFAULTS, f.__name__
+
+
+def test_same_numbers_as_the_rust_crate():
+    """The core README's workflow: `crates/similaripy-core/tests/knn.rs::same_numbers_as_python` asserts these numbers."""
+    users = [10, 10, 20, 20, 30, 30, 40, 40, 40, 50, 50, 60, 60, 70, 70]
+    items = [101, 102, 103, 105, 101, 103, 101, 102, 104, 102, 105, 104, 105, 103, 104]
+    urm, _, item_ids = interactions_to_urm(users, items)
+    S = sim.cosine(sim.normalization.bm25(urm).T, k=50, show_progress=False)
+    model = SparseKNN(S.T, ids=item_ids)
+    history = [101, 104]
+    for weights, expected in [(None, [0.888391, 0.702886, 0.351443]), ([2.0, 0.5], [1.388391, 0.878607, 0.175721])]:
+        ids, scores = model.recommend(history, weights=weights, k=3)
+        assert ids.tolist() == [102, 103, 105]
+        np.testing.assert_allclose(scores, expected, atol=1e-5)
+    model.set_view("in-stock", [102, 103], kind="include")
+    assert model.recommend(history, k=3, views=["in-stock"])[0].tolist() == [102, 103]
+    np.testing.assert_allclose(model.score(history, [102, 103, 999]), [0.888391, 0.702886, 0.0], atol=1e-5)
 
 
 def test_ids_property():

@@ -125,7 +125,7 @@ pub struct ScoreBatchRequest<'a> {
 }
 
 /// `recommend_batch`'s results, one list per user, flat as `Lists`: user
-/// u's are `ids[offsets[u]..offsets[u + 1]]`, with their `scores`.
+/// u's (`get`) are `ids[offsets[u]..offsets[u + 1]]`, with their `scores`.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ScoredLists {
@@ -135,6 +135,14 @@ pub struct ScoredLists {
     pub ids: Vec<i64>,
     /// Their scores, aligned with `ids`.
     pub scores: Vec<f32>,
+}
+
+impl ScoredLists {
+    /// User u's ids and scores; None past the last user.
+    pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
+        let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
+        Some((self.ids.get(r.clone())?, self.scores.get(r)?))
+    }
 }
 
 /// Each history through the single-request path on the current rayon pool,

@@ -25,10 +25,13 @@
 //! Files: `model` (build, the one check, save/load, views), `ids` (id maps),
 //! `request` (the worker, one history), `batch` (many histories, shared
 //! options), `views` (named views: the table, lock-free reads,
-//! compare-and-swap writes, the name rule).
+//! compare-and-swap writes, the name rule), `knn` (`SparseKnn`: all of it as
+//! one type, the public API; the rest is hidden, the server's and the
+//! binding's).
 
 mod batch;
 mod ids;
+mod knn;
 mod model;
 mod request;
 pub mod views;
@@ -36,6 +39,7 @@ pub mod views;
 pub use batch::{
     BatchRequest, Lists, ScoreBatchRequest, ScoredLists, recommend_batch, score_batch,
 };
+pub use knn::{Histories, History, RecommendOptions, SparseKnn, ViewUpdate};
 pub use model::{Build, Entry, FORMAT, Layout, Model, Parts};
 pub use request::{MAX_VIEWS, Request, ScoreRequest, Stats, Worker, recommend, score};
 

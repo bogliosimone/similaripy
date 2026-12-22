@@ -14,7 +14,7 @@ names:
 | `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs into a user-item matrix; time and rank decay weights per event |
 | `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
 | `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
-| `serving` | `similaripy.serving` (`SparseKNN`) | a model built from S, named views, single and batch requests, saved models |
+| `serving` | `similaripy.serving` (`SparseKNN`) | `SparseKnn`: a model built from S, named views, single and batch requests, saved models |
 
 The [SimilariPy guide](https://bogliosimone.github.io/similaripy/) explains each
 similarity and parameter; the Rust names follow the Python ones.
@@ -68,7 +68,7 @@ The same in Rust:
 use similaripy_core::Error;
 use similaripy_core::normalization::{Axis, Bm25, bm25};
 use similaripy_core::preprocessing::{Duplicates, Interactions, interactions_to_urm};
-use similaripy_core::serving::{Build, Model, Request, ViewKind, ViewTable};
+use similaripy_core::serving::{Build, RecommendOptions, SparseKnn, ViewKind};
 use similaripy_core::similarity::{Options, similarity};
 
 fn main() -> Result<(), Error> {
@@ -81,17 +81,13 @@ fn main() -> Result<(), Error> {
     // matrix2 is always explicit: Python's default is matrix1.T
     let s = similarity(urm.t(), &urm, Options::cosine().k(50))?;
 
-    let model = Model::new(s.t(), &Build::default().ids(&item_ids))?;
-    let request = Request { history: &[101, 104], k: 3, ..Default::default() };
-    let (ids, _scores) = model.recommend(&request)?;
+    let model = SparseKnn::new(s.t(), &Build::default().ids(&item_ids))?;
+    let top3 = RecommendOptions::default().k(3);
+    let (ids, _scores) = model.recommend(&[101, 104], &top3)?;
     assert_eq!(ids, [102, 103, 105]);
 
-    // Views live in a table beside the model
-    let views = ViewTable::new(&model);
-    views.set("in-stock", ViewKind::Include, &[102, 103])?;
-    let now = views.load(); // the views as they are now
-    let in_stock = now.models(&["in-stock"])?;
-    let (ids, _scores) = model.recommend(&Request { views: &in_stock, ..request })?;
+    model.set_view("in-stock", &[102, 103], ViewKind::Include)?;
+    let (ids, _scores) = model.recommend(&[101, 104], &top3.views(&["in-stock"]))?;
     assert_eq!(ids, [102, 103]);
     Ok(())
 }
@@ -102,7 +98,7 @@ What differs from Python:
 - **Matrices:** a function takes a borrowed `Sparse` (your CSR / CSC / COO
   arrays) and returns an owned `Csr`; a result goes back in as `&m`, or `m.t()`
   for its transpose. The function it goes to makes its own canonical copy
-  (`Model::new` reads a `&Csr` in place).
+  (`SparseKnn::new` reads a `&Csr` in place).
 - **Optional arguments** are chained on an options value, under their Python
   names: `Options::cosine().k(50)`, `Bm25::default().k1(1.5)`. They are plain
   struct fields too, for a value you hold as an `Option`:
@@ -110,11 +106,14 @@ What differs from Python:
 - **`shrink` and `shrink_type`** are one value: `Shrink::Stabilized(10.0)`.
 - **No `num_threads`:** the work runs on the current rayon pool.
 - **`bm25plus`** is `bm25` with `Bm25::default().delta(1.0)`.
-- **Scores and batches:** `model.score` is `Worker::score`; the batches are
-  functions, `recommend_batch(&model, block_size, &request)` and `score_batch`.
-- **Serving many requests:** `model.recommend` allocates its answer. A server
-  gives each thread a `Worker`, which takes the same `Request`, reuses the
-  output buffers and counts its requests.
+- **`weights`** go with the history they weigh:
+  `History::from(&ids).weights(&weights)`.
+- **Batches are flat:** `recommend_batch` and `score_batch` take a `Lists` (all
+  the ids in one slice, plus offsets); `out.get(u)` is user `u`'s answer.
+- **`load_model` reads the files.** Python maps them by default; here that is
+  `unsafe load_model_mapped`, since a mapped file must not change.
+- **`ids()`** is None when the ids are S's column indices (`arange` in Python).
+- **`block_size`** is set on the model: `SparseKnn::new(..)?.block_size(..)`.
 
 ## Versions
 

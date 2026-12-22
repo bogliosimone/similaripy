@@ -68,8 +68,9 @@ pub mod normalization {
     };
 }
 
-/// Serving: top-K items for a history from an item-item model, named views,
-/// batches, saved models. Example: [the crate's front page](crate).
+/// Serving: `SparseKnn`, top-K items for a history from an item-item model,
+/// with named views, batches and saved models. Example:
+/// [the crate's front page](crate).
 pub mod serving {
     /// Views restored in a given state (pickles, the server's views store).
     #[doc(hidden)]
@@ -77,10 +78,19 @@ pub mod serving {
     /// The server's check of a view name before it reaches a `ViewTable`.
     #[doc(hidden)]
     pub use crate::serve::views::valid_name;
-    pub use crate::serve::views::{Change, Modified, Record, View, ViewKind, ViewTable, Views};
+    pub use crate::serve::views::{Change, Modified, Record, ViewKind};
+    #[doc(hidden)]
+    pub use crate::serve::views::{View, ViewTable, Views};
+    /// The engine under `SparseKnn`, for the server (a `Worker` per thread,
+    /// reused buffers, counters, its own view changes) and the binding.
+    #[doc(hidden)]
     pub use crate::serve::{
-        BatchRequest, Build, FORMAT, Layout, Lists, MAX_VIEWS, Model, Request, ScoreBatchRequest,
-        ScoreRequest, ScoredLists, Stats, Worker, recommend_batch, score_batch,
+        BatchRequest, FORMAT, Model, Request, ScoreBatchRequest, ScoreRequest, Stats, Worker,
+        recommend_batch, score_batch,
+    };
+    pub use crate::serve::{
+        Build, Histories, History, Layout, Lists, MAX_VIEWS, RecommendOptions, ScoredLists,
+        SparseKnn, ViewUpdate,
     };
     /// The binding's pickles (`Model::parts` / `from_parts`).
     #[doc(hidden)]
@@ -121,7 +131,7 @@ pub enum Reason {
     TooManyViews,
     /// No view by that name (a request, an update, a delete, a get).
     UnknownView,
-    /// A view name outside the one rule (`serving::ViewTable::set`).
+    /// A view name outside the one rule (`serving::SparseKnn::set_view`).
     ViewName,
     /// A view kind other than include / exclude.
     ViewKind,
