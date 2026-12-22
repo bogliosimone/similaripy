@@ -14,6 +14,7 @@ use rayon::prelude::*;
 
 use crate::Error;
 use crate::prep::{Csr, LEAF_NNZ, Sparse, canonical, codes, par_leaves_one};
+use crate::setters::setters;
 
 /// What a normalization treats as one vector (a document, for the term
 /// weightings): each row (Python's `axis=1`) or each column (`axis=0`).
@@ -79,7 +80,11 @@ pub enum IdfMode {
 /// keep their signs). Empty vectors and zero norms are left unchanged; a
 /// value that underflows to 0 is dropped. Errors: an input `canonical`
 /// rejects, a value not finite.
-pub fn normalize(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
+pub fn normalize<'a>(m: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
+    normalize_sparse(m.into(), axis, norm)
+}
+
+fn normalize_sparse(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
     let mut m = canonical(m)?;
     check_values("normalize", &m.data, false)?;
     normalize_checked(norm, axis, &mut m.data, &m.indices, &m.indptr, m.n_cols);
@@ -90,7 +95,11 @@ pub fn normalize(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
 /// negative value is an interaction too), as `Options::binary` in the
 /// similarities. Errors: an input `canonical` rejects, a value not finite
 /// (checked before the values become 1).
-pub fn binarize(m: Sparse) -> Result<Csr, Error> {
+pub fn binarize<'a>(m: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
+    binarize_sparse(m.into())
+}
+
+fn binarize_sparse(m: Sparse) -> Result<Csr, Error> {
     let mut m = canonical(m)?;
     check_values("binarize", &m.data, false)?;
     m.data.fill(1.0);
@@ -142,9 +151,9 @@ pub(crate) fn normalize_checked(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tfidf {
     /// The term frequency.
-    pub tf: TfMode,
+    pub tf_mode: TfMode,
     /// The inverse document frequency.
-    pub idf: IdfMode,
+    pub idf_mode: IdfMode,
     /// The logs' base (finite, > 1).
     pub logbase: f64,
 }
@@ -152,8 +161,8 @@ pub struct Tfidf {
 impl Default for Tfidf {
     fn default() -> Self {
         Self {
-            tf: TfMode::Sqrt,
-            idf: IdfMode::Smooth,
+            tf_mode: TfMode::Sqrt,
+            idf_mode: IdfMode::Smooth,
             logbase: std::f64::consts::E,
         }
     }
@@ -170,9 +179,9 @@ pub struct Bm25 {
     /// Added to every TF part (finite, >= 0).
     pub delta: f64,
     /// The term frequency.
-    pub tf: TfMode,
+    pub tf_mode: TfMode,
     /// The inverse document frequency.
-    pub idf: IdfMode,
+    pub idf_mode: IdfMode,
     /// The logs' base (finite, > 1).
     pub logbase: f64,
 }
@@ -183,12 +192,26 @@ impl Default for Bm25 {
             k1: 1.2,
             b: 0.75,
             delta: 0.0,
-            tf: TfMode::Raw,
-            idf: IdfMode::Bm25,
+            tf_mode: TfMode::Raw,
+            idf_mode: IdfMode::Bm25,
             logbase: std::f64::consts::E,
         }
     }
 }
+
+setters!(Tfidf {
+    tf_mode: TfMode,
+    idf_mode: IdfMode,
+    logbase: f64,
+});
+setters!(Bm25 {
+    k1: f64,
+    b: f64,
+    delta: f64,
+    tf_mode: TfMode,
+    idf_mode: IdfMode,
+    logbase: f64,
+});
 
 /// TF-IDF of a canonical copy of `m`; the documents are its rows
 /// (`Axis::Rows`) or its columns, the terms the other side. Weight
@@ -196,29 +219,37 @@ impl Default for Bm25 {
 /// term in every document with `IdfMode::Base`) is dropped. Errors:
 /// `logbase` not finite or <= 1, an input `canonical` rejects, a value not
 /// finite or < 0.
-pub fn tfidf(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
+pub fn tfidf<'a>(m: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
+    tfidf_sparse(m.into(), axis, w)
+}
+
+fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     check_weighting(w.logbase, 0.0, 0.0, 0.0)?;
     let mut m = canonical(m)?;
     check_values("tfidf", &m.data, true)?;
     let lb = w.logbase.ln();
     let (data, indices, indptr) = (&mut m.data, &m.indices, &m.indptr);
-    let s = Stats::new(axis, data, indices, indptr, m.n_cols, w.idf, lb);
+    let s = Stats::new(axis, data, indices, indptr, m.n_cols, w.idf_mode, lb);
     par_entries(data, indices, indptr, &|r, c, x| {
         let (doc, term) = s.doc_term(r, c);
-        *x = (tf(*x as f64, s.doc_len[doc], w.tf, lb) * s.idf[term]) as f32;
+        *x = (tf(*x as f64, s.doc_len[doc], w.tf_mode, lb) * s.idf[term]) as f32;
     });
     Ok(m.without_zeros())
 }
 
 /// BM25 of a canonical copy of `m`, or BM25+ (`w.delta > 0`; Python's
-/// `bm25plus` is `delta: 1.0`). The documents are its rows (`Axis::Rows`) or
+/// `bm25plus` is `Bm25::default().delta(1.0)`). The documents are its rows (`Axis::Rows`) or
 /// its columns, the terms the other side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
 /// the TF part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it
 /// is in [0, 1); 0.7.0's values are `(k1 + 1)` times these with
 /// `delta / (k1 + 1)`. A weight of 0 is dropped. Errors: `logbase` not finite
 /// or <= 1, `k1` or `delta` not finite or < 0, `b` outside [0, 1], an input
 /// `canonical` rejects, a value not finite or < 0.
-pub fn bm25(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
+pub fn bm25<'a>(m: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
+    bm25_sparse(m.into(), axis, w)
+}
+
+fn bm25_sparse(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
     let Bm25 { k1, b, delta, .. } = *w;
     check_weighting(w.logbase, k1, b, delta)?;
     let mut m = canonical(m)?;
@@ -228,13 +259,13 @@ pub fn bm25(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
     }
     let lb = w.logbase.ln();
     let (data, indices, indptr) = (&mut m.data, &m.indices, &m.indptr);
-    let s = Stats::new(axis, data, indices, indptr, m.n_cols, w.idf, lb);
+    let s = Stats::new(axis, data, indices, indptr, m.n_cols, w.idf_mode, lb);
     // Serial sum in document order: one fixed rounding, O(documents).
     let avg = s.doc_len.iter().sum::<f64>() / s.doc_len.len() as f64;
     par_entries(data, indices, indptr, &|r, c, x| {
         let (doc, term) = s.doc_term(r, c);
         let norm_len = (1.0 - b) + b * s.doc_len[doc] / avg;
-        let t = tf(*x as f64, s.doc_len[doc], w.tf, lb);
+        let t = tf(*x as f64, s.doc_len[doc], w.tf_mode, lb);
         *x = (s.idf[term] * (t / (t + k1 * norm_len) + delta)) as f32;
     });
     Ok(m.without_zeros())
@@ -752,7 +783,7 @@ mod tests {
         // Base IDF: a term in every document (column 1 of [[0, 1], [1, 1]]) weighs 0
         let m = (vec![0i64, 1, 3], vec![1, 0, 1], vec![1.0f32, 1.0, 1.0]);
         let w = Tfidf {
-            idf: IdfMode::Base,
+            idf_mode: IdfMode::Base,
             ..Tfidf::default()
         };
         let out = tfidf(sparse(&m, 2), Axis::Rows, &w).unwrap();
@@ -762,7 +793,7 @@ mod tests {
             sparse(&m, 2),
             Axis::Rows,
             &Bm25 {
-                idf: IdfMode::Base,
+                idf_mode: IdfMode::Base,
                 ..Bm25::default()
             },
         )
@@ -871,15 +902,15 @@ mod tests {
         for tf in tfs {
             for idf in idfs {
                 let t = Tfidf {
-                    tf,
-                    idf,
+                    tf_mode: tf,
+                    idf_mode: idf,
                     logbase: 2.0,
                 };
                 ops.push(Box::new(move |m, a| tfidf(m, a, &t).unwrap()));
                 let b = Bm25 {
                     delta: 0.5,
-                    tf,
-                    idf,
+                    tf_mode: tf,
+                    idf_mode: idf,
                     ..Bm25::default()
                 };
                 ops.push(Box::new(move |m, a| bm25(m, a, &b).unwrap()));

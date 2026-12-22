@@ -7,6 +7,7 @@ mod kernel;
 mod normalize;
 mod prep;
 mod serve;
+mod setters;
 pub mod similarity;
 mod store;
 mod topk;

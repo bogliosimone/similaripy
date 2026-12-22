@@ -9,6 +9,7 @@ use super::ids::{ExtIds, dense_in};
 use super::{EMPTY, invalid, words};
 use crate::csr::{CsrView, check_indptr};
 use crate::prep::{LEAF_NNZ, Sparse, canonical, canonical_copy, par_leaves_one};
+use crate::setters::setters;
 use crate::store::{self, Buf};
 use crate::{DEFAULT_BLOCK_SIZE, Error};
 use rayon::prelude::*;
@@ -297,7 +298,8 @@ pub struct Parts<'a> {
 }
 
 /// How `Model::new` builds a model: `Build::default()` = S's column
-/// indices as ids, every item a candidate, `Layout::Auto`.
+/// indices as ids, every item a candidate, `Layout::Auto`;
+/// `Build::default().ids(&item_ids)`: your own ids.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Build<'a> {
     /// The caller's id per column of S (unique, copied into the model);
@@ -312,6 +314,8 @@ pub struct Build<'a> {
     pub layout: Layout,
 }
 
+setters!(Build<'a> { layout: Layout } opt { ids: &'a [i64], candidate_ids: &'a [i64] });
+
 impl Model {
     /// From S (n × n over the original ids; read, never changed), as `build`
     /// says. The order is computed after the `candidate_ids` trim, so the
@@ -321,11 +325,11 @@ impl Model {
     ///
     /// Peak memory: the model's own arrays plus O(n) when S is a CSR with
     /// int64 offsets, int32 indices and float32 values (e.g.
-    /// `Csr::as_sparse()`; unsorted rows, duplicates and zeros are fine):
+    /// a result `&Csr`; unsorted rows, duplicates and zeros are fine):
     /// read in place. Any other S is first copied canonical
     /// (`preprocessing::canonical`), a copy freed before `new` returns.
-    pub fn new(s: Sparse, build: &Build) -> Result<Self, Error> {
-        Self::new_with_head(s, build, CLUSTER_HEAD)
+    pub fn new<'a>(s: impl Into<Sparse<'a>>, build: &Build) -> Result<Self, Error> {
+        Self::new_with_head(s.into(), build, CLUSTER_HEAD)
     }
 
     /// As `new`, with `head` in place of `CLUSTER_HEAD` (tests: catalogs

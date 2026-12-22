@@ -10,8 +10,8 @@ First release, beside SimilariPy 1.0.0.
 
 - `preprocessing`: `Sparse` (a caller's CSR / CSC / COO, f32 or f64 values, i32
   or i64 indices, never trusted), `canonical` (one checked copy into a
-  canonical float32 `Csr`, the result type; `Csr::as_sparse` feeds it back to
-  any function, `Model::new` included; `t()`: the transpose, no copy),
+  canonical float32 `Csr`, the result type; `&csr` goes back into any
+  function, `Model::new` included; `t()`: the transpose, no copy),
   `interactions_to_urm` on an `Interactions` log (the URM and its id maps;
   duplicates summed or the first / last kept; values and timestamps must be
   finite), `time_decay` and `rank_decay` (one weight per event, offline and
@@ -38,6 +38,9 @@ First release, beside SimilariPy 1.0.0.
   `recommend_batch` (a `ScoredLists`) / `score_batch`, named views
   (`ViewTable`, `Views::models` for a request, `ViewKind`, `Modified`:
   `FromStr`). Saved format 1.
+- Options (`Options`, `Bm25`, `Tfidf`, `Interactions`, `Build`): chained,
+  under the Python names (`Options::cosine().k(50)`), or as struct fields.
+  No default similarity: `Options` starts from a preset.
 - `BlockSize` (`Auto`, `Off`, `Size(NonZeroUsize)`): the column block of the
   similarity and serving computations (speed only, never the results).
 - MSRV 1.88.

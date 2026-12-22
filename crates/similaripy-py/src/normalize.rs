@@ -77,8 +77,8 @@ pub fn tfidf<'py>(
     logbase: f64,
 ) -> PyResult<Arrays<'py>> {
     let w = Tfidf {
-        tf: self::tf_mode(tf_mode)?,
-        idf: self::idf_mode(idf_mode)?,
+        tf_mode: self::tf_mode(tf_mode)?,
+        idf_mode: self::idf_mode(idf_mode)?,
         logbase,
     };
     let axis = self::axis(axis)?;
@@ -106,8 +106,8 @@ pub fn bm25plus<'py>(
         k1,
         b,
         delta,
-        tf: self::tf_mode(tf_mode)?,
-        idf: self::idf_mode(idf_mode)?,
+        tf_mode: self::tf_mode(tf_mode)?,
+        idf_mode: self::idf_mode(idf_mode)?,
         logbase,
     };
     let axis = self::axis(axis)?;
@@ -126,7 +126,7 @@ pub fn bm25plus<'py>(
 #[pyfunction]
 #[pyo3(signature = (*, m))]
 pub fn binarize<'py>(py: Python<'py>, m: SparseArg<'py>) -> PyResult<Arrays<'py>> {
-    run(py, &m, core::binarize)
+    run(py, &m, |s| core::binarize(s))
 }
 
 fn tf_mode(s: &str) -> PyResult<TfMode> {
