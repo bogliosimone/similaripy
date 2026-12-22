@@ -178,7 +178,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DEFAULT_BLOCK_SIZE", similaripy_core::DEFAULT_BLOCK_SIZE)?;
     // The serving defaults (k, exclude_history, sorted): the Python signatures'
     // literals are checked against them (tests/test_serve.py).
-    let d = similaripy_core::serving::Request::default();
+    let d = similaripy_core::serving::RecommendOptions::default();
     m.add("REQUEST_DEFAULTS", (d.k, d.exclude_history, d.sorted))?;
     m.add_function(wrap_pyfunction!(similarity::similarity, m)?)?;
     m.add_function(wrap_pyfunction!(similarity::preset, m)?)?;

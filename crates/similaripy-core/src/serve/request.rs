@@ -338,8 +338,8 @@ impl Model {
 }
 
 thread_local! {
-    /// The calling thread's implicit worker (`Model::recommend`, Python,
-    /// batches); its block is set per call by the caller's resolved one.
+    /// The calling thread's implicit worker (`Model::recommend`,
+    /// `SparseKnn`, batches); its block is set per call by the caller's resolved one.
     static WORKER: Cell<Option<Worker>> = const { Cell::new(None) };
 }
 
@@ -387,8 +387,8 @@ pub(super) fn check_views(model: &Model, views: &[&Model]) -> Result<(), Error> 
 }
 
 /// `Worker::score` on the calling thread's implicit worker, with a resolved
-/// `block` (`BlockSize::resolve`): the binding's single calls. Rust callers
-/// use a `Worker`.
+/// `block` (`BlockSize::resolve`): `SparseKnn`'s single calls. A server's
+/// thread has its own `Worker`.
 pub fn score(model: &Model, block: usize, req: &ScoreRequest) -> Result<Vec<f32>, Error> {
     let mut out = Vec::new();
     with_worker(block, |w| w.score(model, req, &mut out))?;
@@ -403,8 +403,8 @@ pub(super) fn caller_id(model: &Model) -> impl Fn(u32) -> i64 + '_ {
 }
 
 /// `Worker::recommend` on the calling thread's implicit worker, with a
-/// resolved `block` (`BlockSize::resolve`): the binding's single calls. Rust
-/// callers use a `Worker`.
+/// resolved `block` (`BlockSize::resolve`): `SparseKnn`'s single calls. A
+/// server's thread has its own `Worker`.
 pub fn recommend(
     model: &Model,
     block: usize,

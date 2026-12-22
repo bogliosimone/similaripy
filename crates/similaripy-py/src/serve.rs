@@ -1,11 +1,8 @@
-//! Serving bindings: `ServeModel` owns the core `Model` (Rust buffers, one
-//! copy at build, no numpy inside, D63), its named views (`ViewTable`: reads
-//! take no lock, changes are compare-and-swap) and its block size, a runtime
-//! setting (never saved, W1): resolved once for single calls, once per batch
-//! call. The build reads the caller's S arrays in place (the core makes them
-//! canonical during its one copy). Each call copies the ids in, runs pure
-//! Rust without the GIL and moves the results out. `similaripy/serving.py`
-//! wraps it as `SparseKNN`.
+//! Serving bindings: `ServeModel` is the core's `SparseKnn` (model, named
+//! views, block size), its numpy conversions and its pickles. The build reads
+//! the caller's S arrays in place (the core makes them canonical during its
+//! one copy). Each call copies the ids in, runs pure Rust without the GIL and
+//! moves the results out. `similaripy/serving.py` wraps it as `SparseKNN`.
 
 use std::path::PathBuf;
 
@@ -16,10 +13,9 @@ use pyo3::types::PyDict;
 use similaripy_core::BlockSize;
 use similaripy_core::preprocessing::Sparse;
 use similaripy_core::serving::{
-    BatchRequest, Build, Entry, Layout, Lists, Model, Request, ScoreBatchRequest, ScoreRequest,
-    recommend, recommend_batch, score, score_batch,
+    BatchRequest, Build, Change, Entry, History, Layout, Lists, Model, Modified, RecommendOptions,
+    Record, ScoreBatchRequest, SparseKnn, View, ViewKind, ViewUpdate, recommend_batch, score_batch,
 };
-use similaripy_core::serving::{Change, Modified, Record, View, ViewKind, ViewTable, Views};
 
 use crate::{to_py, with_pool};
 
@@ -72,13 +68,9 @@ type Ids<'py> = Option<PyReadonlyArray1<'py, i64>>;
 /// View names of a request.
 type Names = Option<Vec<String>>;
 
-/// The models of `names` in the picture `views` (both given: a request with
-/// views), borrowed for one call; else none (no allocation).
-fn models<'a>(views: Option<&'a Views>, names: &Names) -> PyResult<Vec<&'a Model>> {
-    match (views, names) {
-        (Some(views), Some(names)) => views.models(names).map_err(to_py),
-        _ => Ok(Vec::new()),
-    }
+/// The names as the core takes them; None = no views.
+fn names(views: &Names) -> Vec<&str> {
+    views.iter().flatten().map(String::as_str).collect()
 }
 
 /// A view record as a dict: name, kind, version, modified (text), known,
@@ -112,36 +104,14 @@ fn slice<'a, T: numpy::Element>(
 }
 
 #[pyclass(frozen, name = "ServeModel", module = "similaripy._core")]
-pub struct PyModel {
-    /// No mask: the views are masks over it.
-    model: Model,
-    views: ViewTable,
-    /// As given (pickled).
-    block_size: BlockSize,
-    /// For single calls: they can't see the server's other callers, so
-    /// 'auto' assumes every core on the L2 busy (usize::MAX clamps to its
-    /// cores; D65).
-    block: usize,
-}
-
-impl PyModel {
-    fn wrap(model: Model, block_size: BlockSize) -> Self {
-        let block = block_size.resolve(model.n_recommendable(), usize::MAX);
-        Self {
-            views: ViewTable::new(&model),
-            model,
-            block_size,
-            block,
-        }
-    }
-}
+pub struct PyModel(SparseKnn);
 
 #[pymethods]
 impl PyModel {
     /// S (n × n CSR over the original ids, any rows: read in place, never
     /// changed), `ids` (external id per original id, None = column
     /// indices) and `candidate_ids` (None = all: S trimmed to them first,
-    /// then ordered; unknown ids ignored), in `layout`: `Model::new`.
+    /// then ordered; unknown ids ignored), in `layout`: `SparseKnn::new`.
     #[new]
     #[pyo3(signature = (*, indptr, indices, data, n, ids, candidate_ids, layout, block_size, num_threads))]
     #[allow(clippy::too_many_arguments)]
@@ -167,7 +137,7 @@ impl PyModel {
         };
         py.detach(|| {
             let s = Sparse::csr((n, n), indptr, indices, data);
-            with_pool(num_threads, || Model::new(s, &build)).map(|m| Self::wrap(m, block))
+            with_pool(num_threads, || SparseKnn::new(s, &build)).map(|m| Self(m.block_size(block)))
         })
         .map_err(to_py)
     }
@@ -212,29 +182,31 @@ impl PyModel {
             let m = with_pool(0, || {
                 Model::from_parts(indptr, pairs, new_to_old, n_cols, ext)
             })
-            .map(|m| Self::wrap(m, block))?;
+            .map(|m| SparseKnn::from_model(m).block_size(block))?;
+            let table = m.engine().1;
             let views = views
                 .into_iter()
                 .map(|(name, kind, version, modified, bits)| {
-                    let mask = m.views.mask_of_bits(kind.parse::<ViewKind>()?, bits)?;
+                    let mask = table.mask_of_bits(kind.parse::<ViewKind>()?, bits)?;
                     Ok((
                         name,
                         View::new(mask, version, Modified::from_micros(modified)?),
                     ))
                 })
                 .collect::<Result<Vec<_>, similaripy_core::Error>>()?;
-            m.views.install(views).map(|()| m)
+            table.install(views)?;
+            Ok(Self(m))
         })
-        .map_err(to_py)
+        .map_err(|e: similaripy_core::Error| to_py(e))
     }
 
-    /// See `Model::save`.
+    /// `SparseKnn::save_model`, `written_by` this package.
     fn save(&self, py: Python<'_>, path: PathBuf, written_by: &str) -> PyResult<()> {
-        py.detach(|| self.model.save(&path, written_by))
+        py.detach(|| self.0.engine().0.save(&path, written_by))
             .map_err(to_py)
     }
 
-    /// See `Model::load` / `Model::load_mapped`; `block_size` as `new`'s.
+    /// `SparseKnn::load_model` / `load_model_mapped`; `block_size` as `new`'s.
     #[staticmethod]
     fn load(
         py: Python<'_>,
@@ -246,44 +218,44 @@ impl PyModel {
         let load = || match mmap {
             // SAFETY: `load_model(mmap=True)`'s documented contract: the
             // files must not change while the model is alive.
-            true => unsafe { Model::load_mapped(&path) },
-            false => Model::load(&path),
+            true => unsafe { SparseKnn::load_model_mapped(&path) },
+            false => SparseKnn::load_model(&path),
         };
-        py.detach(|| with_pool(0, load).map(|m| Self::wrap(m, block)))
+        py.detach(|| with_pool(0, load).map(|m| Self(m.block_size(block))))
             .map_err(to_py)
     }
 
-    /// The model's ids (`Model::n_ids`).
+    /// The model's ids (`SparseKnn::n_ids`).
     #[getter]
     fn n_cols(&self) -> usize {
-        self.model.n_ids()
+        self.0.n_ids()
     }
 
     /// Items with similarities: those that can be recommended (the
     /// benchmark harness and the repr report it).
     #[getter]
     fn n_active(&self) -> usize {
-        self.model.n_recommendable()
+        self.0.n_recommendable()
     }
 
     /// Entries of S kept in the model.
     #[getter]
     fn nnz(&self) -> usize {
-        self.model.parts().pairs.len()
+        self.0.engine().0.parts().pairs.len()
     }
 
     /// As given: 'auto', None or an int.
     #[getter]
     fn block_size(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        block_size_py(py, self.block_size)
+        block_size_py(py, self.0.engine().2)
     }
 
     /// A copy of the external id per item; None: the ids are column indices.
     fn item_ids<'py>(&self, py: Python<'py>) -> Option<Arr<'py, i64>> {
-        self.model.ids().map(|e| PyArray1::from_slice(py, e))
+        self.0.ids().map(|e| PyArray1::from_slice(py, e))
     }
 
-    /// Creates or replaces view `name` (`ViewTable::set`): the record plus
+    /// Creates or replaces view `name` (`SparseKnn::set_view`): the record plus
     /// `given` / `unknown`.
     #[pyo3(signature = (name, ids, *, kind))]
     fn set_view<'py>(
@@ -295,12 +267,12 @@ impl PyModel {
     ) -> PyResult<Bound<'py, PyDict>> {
         let ids = ids.as_slice()?;
         let c = py
-            .detach(|| self.views.set(name, kind.parse::<ViewKind>()?, ids))
+            .detach(|| self.0.set_view(name, ids, kind.parse::<ViewKind>()?))
             .map_err(to_py)?;
         change(py, &c)
     }
 
-    /// Adds and removes ids of view `name` in one change (`ViewTable::update`).
+    /// Adds and removes ids of view `name` in one change (`SparseKnn::update_view`).
     #[pyo3(signature = (name, *, add, remove))]
     fn update_view<'py>(
         &self,
@@ -309,15 +281,18 @@ impl PyModel {
         add: Ids<'_>,
         remove: Ids<'_>,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let (add, remove) = (slice(&add)?.unwrap_or(&[]), slice(&remove)?.unwrap_or(&[]));
+        let update = ViewUpdate {
+            add: slice(&add)?.unwrap_or(&[]),
+            remove: slice(&remove)?.unwrap_or(&[]),
+        };
         let c = py
-            .detach(|| self.views.update(name, add, remove))
+            .detach(|| self.0.update_view(name, &update))
             .map_err(to_py)?;
         change(py, &c)
     }
 
     fn delete_view(&self, py: Python<'_>, name: &str) -> PyResult<()> {
-        py.detach(|| self.views.delete(name)).map_err(to_py)
+        py.detach(|| self.0.delete_view(name)).map_err(to_py)
     }
 
     /// View `name`'s (kind, ids the model knows, ascending).
@@ -326,13 +301,13 @@ impl PyModel {
         py: Python<'py>,
         name: &str,
     ) -> PyResult<(&'static str, Arr<'py, i64>)> {
-        let (kind, ids) = py.detach(|| self.views.ids(name)).map_err(to_py)?;
+        let (ids, kind) = py.detach(|| self.0.get_view(name)).map_err(to_py)?;
         Ok((kind.as_str(), ids.into_pyarray(py)))
     }
 
     /// Every view's record, by name.
     fn list_views<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        self.views.list().iter().map(|r| record(py, r)).collect()
+        self.0.list_views().iter().map(|r| record(py, r)).collect()
     }
 
     #[pyo3(signature = (ids, weights, *, k, exclude_history, include_ids, exclude_ids, views=None, sorted))]
@@ -349,27 +324,19 @@ impl PyModel {
         views: Names,
         sorted: bool,
     ) -> PyResult<(Arr<'py, i64>, Arr<'py, f32>)> {
-        // One picture for this request (a pointer load, no lock; none
-        // without views), held while the core runs.
-        let pic = views.is_some().then(|| self.views.load());
-        let views = models(pic.as_deref().map(|p| &**p), &views)?;
-        let req = Request {
-            history: ids.as_slice()?,
+        let history = History {
+            ids: ids.as_slice()?,
             weights: slice(&weights)?,
+        };
+        let o = RecommendOptions {
             k,
             exclude_history,
             include_ids: slice(&include_ids)?,
             exclude_ids: slice(&exclude_ids)?,
+            views: &names(&views),
             sorted,
-            views: &views,
         };
-        let (model, block) = (&self.model, self.block);
-        let (out_ids, out_scores) = py
-            .detach(|| {
-                let mut out = (Vec::new(), Vec::new());
-                recommend(model, block, &req, &mut out.0, &mut out.1).map(|()| out)
-            })
-            .map_err(to_py)?;
+        let (out_ids, out_scores) = py.detach(|| self.0.recommend(history, &o)).map_err(to_py)?;
         Ok((out_ids.into_pyarray(py), out_scores.into_pyarray(py)))
     }
 
@@ -394,10 +361,12 @@ impl PyModel {
         sorted: bool,
         num_threads: usize,
     ) -> PyResult<(Arr<'py, i64>, Arr<'py, i64>, Arr<'py, f32>)> {
-        // The views as they are when the batch starts, for every user.
-        let pic = views.is_some().then(|| self.views.load_full());
-        let views = models(pic.as_deref(), &views)?;
+        // Read before the wait for a pool: the views as they are when the
+        // call starts (`SparseKnn`'s own batches would read them inside it).
+        let (model, table, block_size) = self.0.engine();
+        let now = table.load_full();
         let b = BatchRequest {
+            views: &now.models(&names(&views)).map_err(to_py)?,
             histories: Lists {
                 offsets: offsets.as_slice()?,
                 ids: ids.as_slice()?,
@@ -408,9 +377,7 @@ impl PyModel {
             include_ids: slice(&include_ids)?,
             exclude_ids: slice(&exclude_ids)?,
             sorted,
-            views: &views,
         };
-        let (model, block_size) = (&self.model, self.block_size);
         let r = py
             .detach(|| with_pool(num_threads, || recommend_batch(model, block_size, &b)))
             .map_err(to_py)?;
@@ -431,16 +398,14 @@ impl PyModel {
         items: PyReadonlyArray1<'_, i64>,
         views: Names,
     ) -> PyResult<Arr<'py, f32>> {
-        let pic = views.is_some().then(|| self.views.load());
-        let views = models(pic.as_deref().map(|p| &**p), &views)?;
-        let req = ScoreRequest {
-            history: ids.as_slice()?,
+        let history = History {
+            ids: ids.as_slice()?,
             weights: slice(&weights)?,
-            ids: items.as_slice()?,
-            views: &views,
         };
-        let (model, block) = (&self.model, self.block);
-        let out = py.detach(|| score(model, block, &req)).map_err(to_py)?;
+        let (items, views) = (items.as_slice()?, names(&views));
+        let out = py
+            .detach(|| self.0.score(history, items, &views))
+            .map_err(to_py)?;
         Ok(out.into_pyarray(py))
     }
 
@@ -459,33 +424,22 @@ impl PyModel {
         views: Names,
         num_threads: usize,
     ) -> PyResult<Arr<'py, f32>> {
-        let pic = views.is_some().then(|| self.views.load_full());
-        let views = models(pic.as_deref(), &views)?;
-        let histories = Lists {
-            offsets: offsets.as_slice()?,
-            ids: ids.as_slice()?,
+        let (model, table, block_size) = self.0.engine();
+        let now = table.load_full(); // before the pool, as `batch`
+        let b = ScoreBatchRequest {
+            views: &now.models(&names(&views)).map_err(to_py)?,
+            histories: Lists {
+                offsets: offsets.as_slice()?,
+                ids: ids.as_slice()?,
+            },
+            weights: slice(&weights)?,
+            ids: Lists {
+                offsets: item_offsets.as_slice()?,
+                ids: item_ids.as_slice()?,
+            },
         };
-        let items = Lists {
-            offsets: item_offsets.as_slice()?,
-            ids: item_ids.as_slice()?,
-        };
-        let weights = slice(&weights)?;
-        let (model, block_size) = (&self.model, self.block_size);
         let out = py
-            .detach(|| {
-                with_pool(num_threads, || {
-                    score_batch(
-                        model,
-                        block_size,
-                        &ScoreBatchRequest {
-                            histories,
-                            weights,
-                            ids: items,
-                            views: &views,
-                        },
-                    )
-                })
-            })
+            .detach(|| with_pool(num_threads, || score_batch(model, block_size, &b)))
             .map_err(to_py)?;
         Ok(out.into_pyarray(py))
     }
@@ -508,9 +462,9 @@ impl PyModel {
         Py<PyAny>,
         Vec<(String, &'static str, u64, u64, Arr<'py, u64>)>,
     )> {
-        let p = self.model.parts();
-        let views = self
-            .views
+        let (model, table, block_size) = self.0.engine();
+        let p = model.parts();
+        let views = table
             .load_full()
             .iter()
             .map(|(name, v)| {
@@ -532,7 +486,7 @@ impl PyModel {
             PyArray1::from_slice(py, p.new_to_old),
             p.n_cols,
             p.ext.map(|e| PyArray1::from_slice(py, e)),
-            block_size_py(py, self.block_size)?,
+            block_size_py(py, block_size)?,
             views,
         ))
     }

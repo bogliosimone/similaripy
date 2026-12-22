@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import threading
+import time
 import warnings
 
 import numpy as np
@@ -161,3 +162,34 @@ def test_fork_while_another_thread_sets_views():
         stop.set()
         t.join()
     assert codes == [0] * 5
+
+
+def test_batch_keeps_the_views_of_its_start():
+    # a child's calls share one pool: a batch that waits for it still answers
+    # with the views as they were when it was called
+    n = 2000
+    model = SparseKNN(sp.random_array((n, n), density=0.1, format="csr", dtype=np.float32, rng=0))
+    model.set_view("v", range(0, n, 2), kind="include")
+    want = model.recommend_batch(HIST, views=["v"])
+    want_scores = model.score_batch(HIST, HIST, views=["v"])
+    busy = [np.arange(n)] * 6000
+
+    def child():
+        os.environ["RAYON_NUM_THREADS"] = "1"  # the child's pool: one batch keeps it busy
+        got = {}
+
+        def call(name, f, *args, **kw):
+            got[name] = f(*args, **kw)
+
+        calls = [("recs", model.recommend_batch, HIST), ("scores", model.score_batch, HIST, HIST)]
+        threads = [threading.Thread(target=call, args=("busy", model.recommend_batch, busy))]
+        threads += [threading.Thread(target=call, args=c, kwargs={"views": ["v"]}) for c in calls]
+        for t in threads:
+            t.start()
+            time.sleep(0.2)
+        model.delete_view("v")
+        for t in threads:
+            t.join()
+        return _same(got["recs"], want) and all(map(np.array_equal, got["scores"], want_scores))
+
+    assert _forked(child) == 0

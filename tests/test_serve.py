@@ -128,7 +128,8 @@ def test_keyword_only_options():
 
 def test_defaults_match_the_core():
     # k, exclude_history, sorted: the signatures' literals == the Rust core's
-    # Request::default() (the server reads the same: config.rs test, D-A2-3).
+    # RecommendOptions::default(), its Request::default() (the server reads
+    # that one: config.rs test, D-A2-3).
     for f in (SparseKNN.recommend, SparseKNN.recommend_batch):
         p = inspect.signature(f).parameters
         got = (p["k"].default, p["exclude_history"].default, p["sorted"].default)
@@ -833,6 +834,7 @@ def test_save_load_round_trip(tmp_path, mmap, block_size):
     # plain .npy + JSON: inspectable without similaripy
     meta = json.loads((tmp_path / "m" / "meta.json").read_text())
     assert meta["format"] == 1 and meta["n_cols"] == 80
+    assert meta["written_by"] == f"similaripy {sim.__version__}"
     # what save writes = the committed format-1 files: same keys, same files, same dtypes
     fixture = Path(__file__).parent / "data" / "sparseknn-format1"
     assert meta.keys() == json.loads((fixture / "meta.json").read_text()).keys()

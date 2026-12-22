@@ -28,8 +28,7 @@ impl BlockSize {
     /// (`Model::n_recommendable`) served by `threads` threads at once
     /// (`usize::MAX`: every core on the L2 busy, clamped to its cores); 0 =
     /// one block. `Worker::new` and the batch functions resolve their own;
-    /// the similarity driver, the binding's thread-local worker and the
-    /// server call it.
+    /// the similarity driver, `SparseKnn` and the server call it.
     #[doc(hidden)]
     pub fn resolve(self, n_recommendable: usize, threads: usize) -> usize {
         match self {
