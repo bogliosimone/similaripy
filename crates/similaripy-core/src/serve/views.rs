@@ -300,8 +300,8 @@ impl View {
     }
 
     /// What `list` shows of this view under `name`.
-    pub fn record(&self, name: &str) -> Record {
-        Record {
+    pub fn record(&self, name: &str) -> ViewRecord {
+        ViewRecord {
             name: name.to_string(),
             kind: self.mask.kind,
             version: self.version,
@@ -315,7 +315,7 @@ impl View {
 /// What `SparseKnn::list_views` shows of a view: numbers, not the ids.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Record {
+pub struct ViewRecord {
     /// The view's name.
     pub name: String,
     /// Include or exclude.
@@ -335,9 +335,9 @@ pub struct Record {
 /// ids of that call, as passed (duplicates counted).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct Change {
+pub struct ViewChange {
     /// The view after the call.
-    pub record: Record,
+    pub record: ViewRecord,
     /// Ids passed.
     pub given: usize,
     /// Ids passed that the model doesn't have.
@@ -487,7 +487,7 @@ impl ViewTable {
     /// Creates or replaces view `name`: 1-64 of `a-z 0-9 _ -` (safe in URLs
     /// and metric labels), else `Reason::ViewName`. The same kind and mask as
     /// now: no change (version and modified kept).
-    pub fn set(&self, name: &str, kind: ViewKind, ids: &[i64]) -> Result<Change, Error> {
+    pub fn set(&self, name: &str, kind: ViewKind, ids: &[i64]) -> Result<ViewChange, Error> {
         check_name(name)?;
         let (mask, given, unknown) = self.mask_of_ids(kind, ids);
         let mask = Arc::new(mask);
@@ -495,7 +495,7 @@ impl ViewTable {
             Some(v) if v.mask.kind == kind && v.bits() == mask.bits() => Ok(None),
             _ => Ok(Some(Arc::clone(&mask))),
         })?;
-        Ok(Change {
+        Ok(ViewChange {
             record,
             given,
             unknown,
@@ -505,7 +505,7 @@ impl ViewTable {
     /// Adds `add` to and removes `remove` from view `name`'s list, in one
     /// change. Errors: no such view; an id in both. Nothing changed (empty
     /// lists, ids already in or out): no change.
-    pub fn update(&self, name: &str, add: &[i64], remove: &[i64]) -> Result<Change, Error> {
+    pub fn update(&self, name: &str, add: &[i64], remove: &[i64]) -> Result<ViewChange, Error> {
         check_name(name)?;
         let (mut a, mut r) = (add.to_vec(), remove.to_vec());
         a.sort_unstable();
@@ -536,7 +536,7 @@ impl ViewTable {
             let next = self.mask_of_list(v.mask.kind, list);
             Ok((next.bits() != v.bits()).then(|| Arc::new(next)))
         })?;
-        Ok(Change {
+        Ok(ViewChange {
             record,
             given: add.len() + remove.len(),
             unknown,
@@ -551,7 +551,7 @@ impl ViewTable {
         &self,
         name: &str,
         f: impl Fn(Option<&View>) -> Result<Option<Arc<Mask>>, Error>,
-    ) -> Result<Record, Error> {
+    ) -> Result<ViewRecord, Error> {
         self.step(|cur| {
             let old = cur.views.get(name);
             let Some(mask) = f(old.map(|v| &**v))? else {
@@ -628,7 +628,7 @@ impl ViewTable {
     }
 
     /// Every view's record, by name.
-    pub fn list(&self) -> Vec<Record> {
+    pub fn list(&self) -> Vec<ViewRecord> {
         self.load().iter().map(|(n, v)| v.record(n)).collect()
     }
 
@@ -656,7 +656,7 @@ impl ViewTable {
     /// Creates or replaces view `name` in the state given (a server's writer:
     /// the state it wrote to the view file, `next_modified` + version).
     #[doc(hidden)] // the server's views store
-    pub fn put(&self, name: &str, view: View) -> Result<Record, Error> {
+    pub fn put(&self, name: &str, view: View) -> Result<ViewRecord, Error> {
         self.check_view(name, &view)?;
         let record = view.record(name);
         let view = Arc::new(view);

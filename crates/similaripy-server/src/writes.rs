@@ -19,7 +19,7 @@ use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use similaripy_core::serving::valid_name;
-use similaripy_core::serving::{Record, ViewKind};
+use similaripy_core::serving::{ViewKind, ViewRecord};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::config::secs;
@@ -237,13 +237,17 @@ impl App {
         r
     }
 
-    async fn put_view(&self, name: &str, q: SetView) -> Result<(Record, usize, usize), Fail> {
+    async fn put_view(&self, name: &str, q: SetView) -> Result<(ViewRecord, usize, usize), Fail> {
         let kind = q.kind.parse::<ViewKind>()?;
         self.write_views(async |w| w.put_view(name, kind, &q.ids).await)
             .await
     }
 
-    async fn patch_view(&self, name: &str, q: UpdateView) -> Result<(Record, usize, usize), Fail> {
+    async fn patch_view(
+        &self,
+        name: &str,
+        q: UpdateView,
+    ) -> Result<(ViewRecord, usize, usize), Fail> {
         let (add, remove) = (q.add.unwrap_or_default(), q.remove.unwrap_or_default());
         self.write_views(async |w| w.patch_view(name, &add, &remove).await)
             .await
@@ -271,7 +275,7 @@ async fn put_view(
 }
 
 /// `PUT` / `PATCH`'s answer (`ViewChange`) and its log line, or the error.
-fn changed(app: &App, op: &str, r: Result<(Record, usize, usize), Fail>, id: &str) -> Response {
+fn changed(app: &App, op: &str, r: Result<(ViewRecord, usize, usize), Fail>, id: &str) -> Response {
     match r {
         Ok((rec, given, unknown)) => {
             log::info(format_args!(

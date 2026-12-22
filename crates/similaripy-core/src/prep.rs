@@ -230,8 +230,8 @@ pub struct Interactions<'a> {
     pub users: Indices<'a>,
     /// Each event's item id.
     pub items: Indices<'a>,
-    /// Each event's value; None = 1 per event.
-    pub values: Option<&'a [f64]>,
+    /// Each event's value (a rating, `time_decay`'s weights); None = 1 per event.
+    pub values: Option<Values<'a>>,
     /// Each event's timestamp.
     pub timestamps: Option<&'a [f64]>,
 }
@@ -247,9 +247,16 @@ impl<'a> Interactions<'a> {
             timestamps: None,
         }
     }
+
+    /// Sets [`values`](field@Self::values): `&[f64]` or `&[f32]`.
+    #[must_use]
+    pub fn values(mut self, values: impl Into<Values<'a>>) -> Self {
+        self.values = Some(values.into());
+        self
+    }
 }
 
-setters!(Interactions<'a> {} opt { values: &'a [f64], timestamps: &'a [f64] });
+setters!(Interactions<'a> {} opt { timestamps: &'a [f64] });
 
 /// The user-item matrix (URM) of a log in your own ids, with the id maps:
 /// `(urm, user_ids, item_ids)`, where row `u` is `user_ids[u]` and column `j`
@@ -265,8 +272,22 @@ setters!(Interactions<'a> {} opt { values: &'a [f64], timestamps: &'a [f64] });
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
-/// Values are summed in input order; a pair whose value is 0 in f32 isn't
-/// stored. Errors: lengths that differ, a value or timestamp not finite, more
+/// With `time_decay` or `rank_decay`, the weights are the values:
+///
+/// ```
+/// use similaripy_core::preprocessing::{
+///     Decay, Duplicates, Interactions, Reference, interactions_to_urm, time_decay,
+/// };
+/// let (users, items, days) = ([10, 10, 20], [7, 5, 7], [0.0, 30.0, 30.0]);
+/// let weights = time_decay(&days, Reference::At(30.0), &Decay::linear(60.0)?)?;
+/// let log = Interactions::new(&users, &items).values(&weights);
+/// let (urm, _, _) = interactions_to_urm(&log, Duplicates::Sum)?;
+/// assert_eq!(urm.data, [1.0, 0.5, 1.0]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
+///
+/// Values are summed in f64, in input order; a pair whose value is 0 in f32
+/// isn't stored. Errors: lengths that differ, a value or timestamp not finite, more
 /// than 2^31 - 1 distinct users or items.
 pub fn interactions_to_urm(
     log: &Interactions,
@@ -443,7 +464,7 @@ fn urm_histories(urm: Sparse, item_ids: Option<&[i64]>) -> Result<HistoryLists, 
 fn check_events(
     n: usize,
     n_items: usize,
-    values: Option<&[f64]>,
+    values: Option<Values>,
     t: Option<&[f64]>,
 ) -> Result<(), Error> {
     let bad = |m: String| Err(Error::InvalidInput(m));
@@ -452,7 +473,7 @@ fn check_events(
             "users and items must have the same length, got {n} and {n_items}"
         ));
     }
-    for (name, x) in [("values", values), ("timestamps", t)] {
+    for (name, x) in [("values", values), ("timestamps", t.map(Values::F64))] {
         let Some(x) = x else { continue };
         if x.len() != n {
             return bad(format!(
@@ -460,7 +481,7 @@ fn check_events(
                 x.len()
             ));
         }
-        if !x.iter().all(|v| v.is_finite()) {
+        if !(0..n).all(|e| x.get(e).is_finite()) {
             return bad(format!("{name} must be finite"));
         }
     }
@@ -531,7 +552,7 @@ where
 fn group(
     rows: &[i32],
     cols: &[i32],
-    values: Option<&[f64]>,
+    values: Option<Values>,
     t: Option<&[f64]>,
     (n_rows, n_cols): (usize, usize),
     duplicates: Duplicates,
@@ -555,7 +576,7 @@ fn group(
         next[rows[e] as usize] += 1;
         b_col[p] = cols[e];
         if let (Some(b), Some(v)) = (b_val.as_mut(), values) {
-            b[p] = v[e];
+            b[p] = v.get(e);
         }
         if let (Some(b), Some(t)) = (b_t.as_mut(), t) {
             b[p] = t[e];
@@ -682,6 +703,13 @@ impl Values<'_> {
         match self {
             Self::F32(s) => s.len(),
             Self::F64(s) => s.len(),
+        }
+    }
+
+    fn get(&self, i: usize) -> f64 {
+        match self {
+            Self::F32(s) => s[i].into(),
+            Self::F64(s) => s[i],
         }
     }
 }
@@ -1236,6 +1264,10 @@ mod tests {
         assert_eq!(urm.shape(), (2, 3));
         assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 4], vec![0, 1, 1, 2]));
         assert_eq!(urm.data, [2.0, 8.0, 16.0, 1.0]);
+        // float32 values: the same matrix.
+        let v32 = values.map(|v| v as f32);
+        let (urm32, ..) = interactions_to_urm(&log.values(&v32), Duplicates::Last).unwrap();
+        assert_eq!(urm32.data, [2.0, 8.0, 16.0, 1.0]);
         // No events: an empty matrix.
         let (urm, u, i) =
             interactions_to_urm(&Interactions::new(&[0i64; 0], &[0i32; 0]), Duplicates::Sum)
@@ -1252,6 +1284,7 @@ mod tests {
         };
         assert!(e(log.values(&[1.0])).contains("values must have one value per interaction (5)"));
         assert!(e(log.values(&[f64::NAN; 5])).contains("values must be finite"));
+        assert!(e(log.values(&[f32::NAN; 5])).contains("values must be finite"));
         assert!(e(log.timestamps(&[f64::NAN; 5])).contains("timestamps must be finite"));
     }
 
@@ -1373,7 +1406,7 @@ mod tests {
         let cols = [2, 0, 2, 1, 1, 2];
         let vals = [1.0, 5.0, 2.0, 1.0, -1.0, 3.0];
         let t = [7.0, 1.0, 9.0, 0.0, 0.0, 7.0];
-        let g = |d| group(&rows, &cols, Some(&vals), Some(&t), (2, 3), d);
+        let g = |d| group(&rows, &cols, Some((&vals).into()), Some(&t), (2, 3), d);
         let sum = g(Duplicates::Sum);
         assert_eq!(
             (sum.indptr, sum.indices, sum.data),
@@ -1389,7 +1422,7 @@ mod tests {
         );
         let bad = |v: f64, t: f64| {
             let (v, t) = ([v], [t]);
-            check_events(1, 1, Some(&v), Some(&t))
+            check_events(1, 1, Some((&v).into()), Some(&t))
                 .unwrap_err()
                 .to_string()
         };

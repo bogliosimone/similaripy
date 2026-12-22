@@ -444,15 +444,13 @@ impl Decay {
         if ages.iter().any(|a| !a.is_finite()) {
             return Err(Error::InvalidInput("ages must be finite".into()));
         }
-        Ok(ages
-            .iter()
-            .map(|&a| self.weight(a.max(0.0)) as f32)
-            .collect())
+        Ok(ages.iter().map(|&a| self.weight(a) as f32).collect())
     }
 
-    /// The weight of `age` (>= 0).
+    /// The weight of one age, a negative one as 0 (as `weights`). Unlike
+    /// `weights` it doesn't check: `age` must be finite.
     pub fn weight(&self, age: f64) -> f64 {
-        let x = age / self.scale;
+        let x = age.max(0.0) / self.scale;
         match self.shape {
             Shape::Exponential => (-x).exp2(),
             Shape::Power(p) => (1.0 + self.c * x).powf(-p),
@@ -710,6 +708,7 @@ mod tests {
         ] {
             let d = Decay::new(shape, 10.0).unwrap();
             assert_eq!(d.weight(0.0), 1.0);
+            assert_eq!(d.weight(-30.0), 1.0); // clock skew
             assert_eq!(Decay::new(shape, f64::INFINITY).unwrap().weight(1e9), 1.0);
             if let Shape::Exponential | Shape::Power(_) = shape {
                 assert!((d.weight(10.0) - 0.5).abs() < 1e-12);

@@ -134,7 +134,7 @@ pub enum Shrink {
 /// What `similarity` computes: a preset (`Options::cosine()`, ...: no
 /// default similarity, as in Python), then what differs, chained or by
 /// struct update. Every preset starts at k = 100, every row, no shrink.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Options<'a> {
     /// Neighbors per row: the top-k scores kept in each output row. Reserves
     /// rows x min(k, columns) x 8 bytes up front (an error when refused);
@@ -369,7 +369,7 @@ setters!(Options<'a> {
 });
 
 /// Top-`k` scores of `m1 · m2` rows (m1's columns index m2's rows; the
-/// output has m2's columns), normalized as `o` says, on the current rayon
+/// output has m2's columns), normalized as `options` says, on the current rayon
 /// pool. Both inputs are copied into canonical form first
 /// (`preprocessing::canonical`): any order, duplicates and zeros are fine.
 /// Returns an m1 rows x m2 columns canonical CSR: at most k entries per row,
@@ -381,12 +381,12 @@ setters!(Options<'a> {
 pub fn similarity<'a, 'b>(
     m1: impl Into<Sparse<'a>>,
     m2: impl Into<Sparse<'b>>,
-    o: Options,
+    options: &Options,
 ) -> Result<Csr, Error> {
-    similarity_sparse(m1.into(), m2.into(), o)
+    similarity_sparse(m1.into(), m2.into(), options)
 }
 
-fn similarity_sparse(m1: Sparse, m2: Sparse, o: Options) -> Result<Csr, Error> {
+fn similarity_sparse(m1: Sparse, m2: Sparse, o: &Options) -> Result<Csr, Error> {
     similarity_timed(m1, m2, o, None).map(|r| r.0)
 }
 
@@ -394,10 +394,10 @@ fn similarity_sparse(m1: Sparse, m2: Sparse, o: Options) -> Result<Csr, Error> {
 pub fn similarity_with_progress<'a, 'b>(
     m1: impl Into<Sparse<'a>>,
     m2: impl Into<Sparse<'b>>,
-    o: Options,
+    options: &Options,
     progress: &dyn Progress,
 ) -> Result<Csr, Error> {
-    similarity_timed(m1.into(), m2.into(), o, Some(progress)).map(|r| r.0)
+    similarity_timed(m1.into(), m2.into(), options, Some(progress)).map(|r| r.0)
 }
 
 /// Either of the two, with the kernel's wall time in seconds: the binding's
@@ -407,7 +407,7 @@ pub fn similarity_with_progress<'a, 'b>(
 pub fn similarity_timed(
     m1: Sparse,
     m2: Sparse,
-    o: Options,
+    o: &Options,
     progress: Option<&dyn Progress>,
 ) -> Result<(Csr, f64), Error> {
     // Separate instantiations: without a display the kernel has no per-row branch.
@@ -423,7 +423,7 @@ pub fn similarity_timed(
 fn run<F: Fn() + Sync>(
     m1: Sparse,
     m2: Sparse,
-    o: Options,
+    o: &Options,
     on_row: &F,
     on_phase: impl Fn(Phase),
 ) -> Result<(Csr, f64), Error> {
@@ -436,7 +436,7 @@ fn run<F: Fn() + Sync>(
         )));
     }
     // Everything that doesn't need the values: before the copies (fail fast).
-    checks::options(&o, n_rows, n_cols)?;
+    checks::options(o, n_rows, n_cols)?;
     select::ids_in_range("rows", o.rows.unwrap_or(&[]), n_rows)?;
     let (filter, target) = (
         select::Sel::new("exclude_neighbors", o.exclude_neighbors, n_rows, n_cols)?,

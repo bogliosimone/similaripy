@@ -79,7 +79,7 @@ fn main() -> Result<(), Error> {
     let (urm, _user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
     let urm = bm25(&urm, Axis::Rows, &Bm25::default())?;
     // matrix2 is always explicit: Python's default is matrix1.T
-    let s = similarity(urm.t(), &urm, Options::cosine().k(50))?;
+    let s = similarity(urm.t(), &urm, &Options::cosine().k(50))?;
 
     let model = SparseKnn::new(s.t(), &Build::default().ids(&item_ids))?;
     let top3 = RecommendOptions::default().k(3);

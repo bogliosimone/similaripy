@@ -25,7 +25,7 @@ fn readme() -> (Csr, Vec<i64>) {
     let log = Interactions::new(&users, &items);
     let (urm, _, item_ids) = interactions_to_urm(&log, Duplicates::Sum).unwrap();
     let urm = bm25(&urm, Axis::Rows, &Bm25::default()).unwrap();
-    let s = similarity(urm.t(), &urm, Options::cosine().k(50)).unwrap();
+    let s = similarity(urm.t(), &urm, &Options::cosine().k(50)).unwrap();
     (s, item_ids)
 }
 
@@ -262,5 +262,17 @@ fn save_and_load() {
         assert_eq!(loaded.ids(), Some(&item_ids[..]));
         assert_eq!((loaded.n_ids(), loaded.n_recommendable()), (5, 5));
     }
+    // A broken array, then a broken meta.json: the model's fault, not the
+    // caller's input; a missing file is `Io`.
+    for file in ["pairs.npy", "meta.json"] {
+        std::fs::write(dir.join(file), "{").unwrap();
+        let e = SparseKnn::load_model(&dir).unwrap_err();
+        assert!(matches!(e, Error::InvalidModel(_)), "{file}: {e:?}");
+    }
     std::fs::remove_dir_all(&dir).unwrap();
+    let e = SparseKnn::load_model(&dir).unwrap_err();
+    assert!(
+        matches!(e, Error::Io(std::io::ErrorKind::NotFound, _)),
+        "{e:?}"
+    );
 }

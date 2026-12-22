@@ -13,7 +13,7 @@ use super::batch::{
 };
 use super::model::{Build, Model};
 use super::request::{Request, ScoreRequest, recommend, score};
-use super::views::{Change, Record, ViewKind, ViewTable};
+use super::views::{ViewChange, ViewKind, ViewRecord, ViewTable};
 use crate::prep::{HistoryLists, Sparse};
 use crate::setters::setters;
 use crate::{BlockSize, Error};
@@ -346,13 +346,13 @@ impl SparseKnn {
     /// Creates view `name` (1-64 of `a-z 0-9 _ -`), or replaces it whole: a
     /// named list of item ids for later calls. The same kind and ids as now:
     /// no change, the same `version`.
-    pub fn set_view(&self, name: &str, ids: &[i64], kind: ViewKind) -> Result<Change, Error> {
+    pub fn set_view(&self, name: &str, ids: &[i64], kind: ViewKind) -> Result<ViewChange, Error> {
         self.views.set(name, kind, ids)
     }
 
     /// Adds ids to and removes ids from view `name`'s list, in one change.
     /// Errors: no such view, an id in both `add` and `remove`.
-    pub fn update_view(&self, name: &str, update: &ViewUpdate) -> Result<Change, Error> {
+    pub fn update_view(&self, name: &str, update: &ViewUpdate) -> Result<ViewChange, Error> {
         self.views.update(name, update.add, update.remove)
     }
 
@@ -369,7 +369,7 @@ impl SparseKnn {
     }
 
     /// Every view's record, by name.
-    pub fn list_views(&self) -> Vec<Record> {
+    pub fn list_views(&self) -> Vec<ViewRecord> {
         self.views.list()
     }
 
@@ -382,8 +382,11 @@ impl SparseKnn {
     }
 
     /// A model saved by `save_model` or by Python, read into memory and
-    /// checked. A corrupted file is an error; resource exhaustion is not
-    /// guarded (a file asking for billions of items): load files you trust.
+    /// checked. Resource exhaustion is not guarded (a file asking for billions
+    /// of items): load files you trust.
+    ///
+    /// Errors: `Error::InvalidModel` on a corrupted file, a directory that
+    /// holds no model or a newer format; `Error::Io` on a missing file.
     pub fn load_model(dir: impl AsRef<Path>) -> Result<Self, Error> {
         Model::load(dir.as_ref()).map(Self::from_model)
     }

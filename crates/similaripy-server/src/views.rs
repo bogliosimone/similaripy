@@ -23,7 +23,7 @@ use object_store::local::LocalFileSystem;
 use object_store::prefix::PrefixStore;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt, PutPayload};
 use similaripy_core::serving::valid_name;
-use similaripy_core::serving::{Record, View, ViewKind, ViewTable};
+use similaripy_core::serving::{View, ViewKind, ViewRecord, ViewTable};
 
 use crate::log::{self, Level};
 use crate::metrics::Counter;
@@ -538,7 +538,7 @@ impl Write<'_> {
     /// `f` written as view `name`'s file, then served here, held as written. A
     /// put that errors is read back: written after all = done (e.g. a failed
     /// folder sync after the rename), else `store_error`, nothing changed.
-    async fn write_file(&mut self, name: &str, f: &ViewFile) -> Result<Record, Fail> {
+    async fn write_file(&mut self, name: &str, f: &ViewFile) -> Result<ViewRecord, Fail> {
         let store = self.store;
         let bytes = Bytes::from(f.encode());
         let at = file(name);
@@ -565,7 +565,7 @@ impl Write<'_> {
         name: &str,
         f: &ViewFile,
         held: Option<(u64, Bytes)>,
-    ) -> Result<Record, Fail> {
+    ) -> Result<ViewRecord, Fail> {
         let (mask, _, _) = self.table.mask_of_ids(f.kind, &f.ids);
         let record = self
             .table
@@ -586,7 +586,7 @@ impl Write<'_> {
     /// The record of `name` as stored in `f`, a write with no change: the
     /// served view if it is `f`'s state, else served from `f` now (a check may
     /// not have read it yet).
-    fn as_stored(&mut self, name: &str, f: &ViewFile) -> Result<Record, Fail> {
+    fn as_stored(&mut self, name: &str, f: &ViewFile) -> Result<ViewRecord, Fail> {
         let same = self
             .table
             .load()
@@ -609,7 +609,7 @@ impl Write<'_> {
         name: &str,
         kind: ViewKind,
         ids: &[i64],
-    ) -> Result<(Record, usize, usize), Fail> {
+    ) -> Result<(ViewRecord, usize, usize), Fail> {
         let (store, cfg, table) = (self.store, self.cfg, self.table);
         if self.r.skipped.contains(name) {
             return Err(past_max(name, cfg.max_views));
@@ -655,7 +655,7 @@ impl Write<'_> {
         name: &str,
         add: &[i64],
         remove: &[i64],
-    ) -> Result<(Record, usize, usize), Fail> {
+    ) -> Result<(ViewRecord, usize, usize), Fail> {
         let (store, cfg, table) = (self.store, self.cfg, self.table);
         if self.r.skipped.contains(name) {
             return Err(past_max(name, cfg.max_views));
