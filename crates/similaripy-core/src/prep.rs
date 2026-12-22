@@ -299,7 +299,30 @@ pub fn interactions_to_urm(
 
 /// One history per user, owned: the items and weights of user u (`get`) are
 /// `ids[offsets[u]..offsets[u + 1]]` with their `weights`. `&histories` goes
-/// into `SparseKnn::recommend_batch` and `score_batch`.
+/// into `SparseKnn::recommend_batch` and `score_batch` (there also as the
+/// items to score).
+///
+/// Collect one from any users' lists, in the order you want: a part of
+/// another one, or your own `Vec<Vec<i64>>` (weights 1).
+///
+/// ```
+/// use similaripy_core::preprocessing::{HistoryLists, interactions_to_histories};
+/// let (user_ids, h) = interactions_to_histories(&[10, 10, 20, 30], &[5, 6, 7, 5], None)?;
+///
+/// // Users in chunks
+/// let last_two: HistoryLists = h.iter().skip(1).take(2).collect();
+/// assert_eq!(last_two.ids, [7, 5]);
+///
+/// // Chosen users, in this order; one not in the log has an empty history
+/// let of = |user| user_ids.binary_search(user).ok().and_then(|u| h.get(u));
+/// let chosen: HistoryLists = [30, 99, 10].iter().map(|user| of(user).unwrap_or_default()).collect();
+/// assert_eq!((chosen.len(), &chosen.ids[..]), (3, &[5, 5, 6][..]));
+///
+/// // Your own lists
+/// let candidates: HistoryLists = vec![vec![5, 6], vec![7]].iter().collect();
+/// assert_eq!(candidates.offsets, [0, 2, 3]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct HistoryLists {
@@ -331,6 +354,49 @@ impl HistoryLists {
     pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
         Some((self.ids.get(r.clone())?, self.weights.get(r)?))
+    }
+}
+
+/// Each item: a user's ids and weights, as `iter` and `get` give them.
+/// Panics if a user hasn't one weight per id.
+impl<'a> FromIterator<(&'a [i64], &'a [f32])> for HistoryLists {
+    fn from_iter<I: IntoIterator<Item = (&'a [i64], &'a [f32])>>(users: I) -> Self {
+        let (mut offsets, mut ids, mut weights) = (vec![0], vec![], vec![]);
+        for (i, w) in users {
+            assert_eq!(i.len(), w.len(), "weights: one weight per history id");
+            ids.extend_from_slice(i);
+            weights.extend_from_slice(w);
+            offsets.push(ids.len() as i64);
+        }
+        Self {
+            offsets,
+            ids,
+            weights,
+        }
+    }
+}
+
+/// Each item: a user's ids, with weights 1.
+impl<'a> FromIterator<&'a [i64]> for HistoryLists {
+    fn from_iter<I: IntoIterator<Item = &'a [i64]>>(users: I) -> Self {
+        let (mut offsets, mut ids) = (vec![0], vec![]);
+        for i in users {
+            ids.extend_from_slice(i);
+            offsets.push(ids.len() as i64);
+        }
+        let weights = vec![1.0; ids.len()];
+        Self {
+            offsets,
+            ids,
+            weights,
+        }
+    }
+}
+
+/// Each item: a user's ids, with weights 1.
+impl<'a> FromIterator<&'a Vec<i64>> for HistoryLists {
+    fn from_iter<I: IntoIterator<Item = &'a Vec<i64>>>(users: I) -> Self {
+        users.into_iter().map(Vec::as_slice).collect()
     }
 }
 

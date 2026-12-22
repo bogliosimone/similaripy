@@ -4,7 +4,7 @@
 
 use similaripy_core::normalization::{Axis, Bm25, bm25};
 use similaripy_core::preprocessing::{
-    Csr, Duplicates, Interactions, interactions_to_histories, interactions_to_urm,
+    Csr, Duplicates, HistoryLists, Interactions, interactions_to_histories, interactions_to_urm,
 };
 use similaripy_core::serving::{
     BatchRequest, Build, Histories, History, Lists, Model, RecommendOptions, Request,
@@ -178,12 +178,11 @@ fn same_as_the_engine() {
                 ids: to_score,
                 views: &views,
             };
-            assert_eq!(
-                model
-                    .score_batch(Histories::from(lists).weights(&w), to_score, o.views)
-                    .unwrap(),
-                score_batch(&engine, block, &batch).unwrap()
-            );
+            let out = model
+                .score_batch(Histories::from(lists).weights(&w), to_score, o.views)
+                .unwrap();
+            assert_eq!(out.scores, score_batch(&engine, block, &batch).unwrap());
+            assert_eq!(out.offsets, to_score.offsets);
         }
     }
 }
@@ -334,4 +333,53 @@ fn list_results_iterate_by_user() {
     (out.offsets, h.offsets) = (vec![], vec![]);
     assert!(out.is_empty() && h.is_empty());
     assert_eq!((out.iter().count(), h.iter().count()), (0, 0));
+}
+
+/// Users chosen, reordered or cut from a batch, and lists of one's own: each
+/// user's answer is the single call's.
+#[test]
+fn collected_histories() {
+    let (s, item_ids) = readme();
+    let model = SparseKnn::new(s.t(), &Build::default().ids(&item_ids)).unwrap();
+    let (users, items) = ([9, 4, 9, 7], [101, 105, 104, 102]);
+    let w = [1.0, 2.0, 0.5, 3.0];
+    let (_, h) = interactions_to_histories(&users, &items, Some(&w)).unwrap();
+    assert_eq!(h.iter().collect::<HistoryLists>(), h);
+
+    let o = RecommendOptions::default();
+    let order = [2, 9, 0]; // 9: no such user, an empty history
+    let some: HistoryLists = order
+        .iter()
+        .map(|&u| h.get(u).unwrap_or_default())
+        .collect();
+    let candidates = [vec![102, 103], vec![], vec![105, 101, 999]];
+    let to_score: HistoryLists = candidates.iter().collect();
+    assert_eq!(to_score.weights, [1.0; 5]);
+    let recs = model.recommend_batch(&some, &o).unwrap();
+    let scores = model.score_batch(&some, &to_score, &[]).unwrap();
+    assert_eq!((recs.len(), scores.len(), scores.is_empty()), (3, 3, false));
+    assert_eq!(scores.iter().count(), 3);
+    for (u, &from) in order.iter().enumerate() {
+        let one = h.get(from).unwrap_or_default();
+        let (ids, s) = model.recommend(one, &o).unwrap();
+        assert_eq!(recs.get(u).unwrap(), (&ids[..], &s[..]));
+        let s = model.score(one, &candidates[u], &[]).unwrap();
+        assert_eq!(scores.get(u).unwrap(), s);
+    }
+    assert!(scores.get(3).is_none());
+
+    // Slices are lists too; nothing collected = no users.
+    let halves: HistoryLists = [1, 2, 3, 4].chunks(2).collect();
+    assert_eq!(halves, [vec![1, 2], vec![3, 4]].iter().collect());
+    let none: HistoryLists = h.iter().take(0).collect();
+    assert_eq!((none.len(), &none.offsets[..]), (0, &[0][..]));
+    assert!(model.score_batch(&none, &none, &[]).unwrap().is_empty());
+}
+
+#[test]
+#[should_panic(expected = "one weight per history id")]
+fn collected_weights_must_match() {
+    // The totals agree: only the per-user check sees it.
+    let users = [(&[1i64, 2][..], &[1.0f32][..]), (&[3], &[1.0, 1.0])];
+    let _ = users.into_iter().collect::<HistoryLists>();
 }

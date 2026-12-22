@@ -37,7 +37,7 @@ mod request;
 pub mod views;
 
 pub use batch::{
-    BatchRequest, Lists, ScoreBatchRequest, ScoredLists, recommend_batch, score_batch,
+    BatchRequest, Lists, ScoreBatchRequest, ScoredLists, Scores, recommend_batch, score_batch,
 };
 pub use knn::{Histories, History, RecommendOptions, SparseKnn, ViewUpdate};
 pub use model::{Build, Entry, FORMAT, Layout, Model, Parts};

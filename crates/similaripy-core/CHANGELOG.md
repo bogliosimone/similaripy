@@ -17,7 +17,8 @@ First release, beside SimilariPy 1.0.0.
   f64 values, int64 or f64 timestamps; the URM and its id maps; duplicates
   summed or the first / last kept; values and timestamps must be finite), `interactions_to_histories` and
   `urm_to_histories` (each user's events, or each row of a URM, as a history:
-  a `HistoryLists`, which goes into `SparseKnn::recommend_batch`),
+  a `HistoryLists`, which goes into `SparseKnn::recommend_batch` and
+  `score_batch`; `.collect()` one from chosen users or your own lists),
   `time_decay` and `rank_decay` (one weight per event, offline and online;
   `rank_decay` ranks `Events`: users, timestamps or both) with a `Decay` curve
   (`exponential`, `power`, `linear`, `step`).
@@ -36,7 +37,8 @@ First release, beside SimilariPy 1.0.0.
 - `serving`: `SparseKnn`, Python's `SparseKNN` with the same methods:
   `SparseKnn::new(s, &build)` (`Build`: ids, candidate ids, layout; a `&Csr` is
   read in place, another CSR converts only the arrays of another type),
-  `recommend`, `recommend_batch` (a `ScoredLists`), `score`, `score_batch`, named views (`set_view`, `update_view`, `delete_view`,
+  `recommend`, `recommend_batch` (a `ScoredLists`), `score`, `score_batch` (a
+  `Scores`: each user's scores), named views (`set_view`, `update_view`, `delete_view`,
   `get_view`, `list_views`), `save_model`, `load_model` / `unsafe
   load_model_mapped`. `RecommendOptions` for a call, `ViewUpdate` for
   `update_view`, `History` / `Histories` for a call's input (weights optional).
