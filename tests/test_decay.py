@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import similaripy as sim
+from similaripy import _core
 from similaripy.preprocessing import interactions_to_urm, rank_decay, time_decay
 
 SHAPES = ["exponential", "power", "linear", "step"]
@@ -162,3 +163,13 @@ def test_event_level_offline_equals_online():
 def test_rejects(call, error, match):
     with pytest.raises(error, match=match):
         call()
+
+
+@pytest.mark.parametrize("shape", ["exponential", "linear", "step"])
+def test_the_binding_refuses_an_exponent_the_shape_ignores(shape):
+    kwargs = {"timestamps": np.ones(2), "users": None, "shape": shape, "scale": 1.0, "exponent": 2.0}
+    match = f"^exponent applies to shape='power' only, got shape='{shape}'$"
+    with pytest.raises(ValueError, match=match):
+        _core.rank_decay(**kwargs)
+    with pytest.raises(ValueError, match=match):
+        _core.time_decay(reference=1.0, **kwargs)

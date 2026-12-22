@@ -2,11 +2,12 @@
 //! Python similarity calls (example: [the crate's front page](crate)). The driver only
 //! fixes the step order; each step is a file in `similarity/`:
 //!
-//! shapes -> canonical copies (`preprocessing::canonical`, inside) -> checks (options, finite)
-//! -> binary -> popularity (raw values) -> input step (l1, exponent) -> score
-//! rules -> norms -> popularity-only as cosine
-//! -> product form + prescale -> list selectors dropped from m2 -> popularity
-//! layout -> block size -> the kernel -> CSR indptr from the counts.
+//! checks (shapes, options, ids, selectors) -> canonical copies
+//! (`preprocessing::canonical`, inside) -> finite values -> binary
+//! -> popularity (raw values) -> input step (l1, exponent) -> score rules
+//! -> norms -> popularity-only as cosine -> product form + prescale
+//! -> list selectors dropped from m2 -> popularity layout -> block size
+//! -> the kernel -> CSR indptr from the counts.
 //!
 //! Sums (norms, popularity) accumulate in f64 in data order, cast once to f32.
 //! Results: same version + machine = same bits, whatever the threads.
@@ -63,7 +64,8 @@ pub enum InputNorm {
 pub enum Selector<'a> {
     /// The same column ids for every row.
     Ids(&'a [i64]),
-    /// The stored columns of each row (shape n_rows x n_cols); a result:
+    /// The stored columns of each row (shape n_rows x n_cols; without
+    /// entries any shape: an exclude of nothing, an include error); a result:
     /// `Selector::Matrix(csr.as_sparse())`.
     Matrix(Sparse<'a>),
 }
@@ -381,27 +383,28 @@ pub fn similarity<'a, 'b>(
 }
 
 fn similarity_sparse(m1: Sparse, m2: Sparse, o: Options) -> Result<Csr, Error> {
-    similarity_timed(m1, m2, o, None::<&()>).map(|r| r.0)
+    similarity_timed(m1, m2, o, None).map(|r| r.0)
 }
 
 /// `similarity` reporting to `progress`: each phase, then each finished row.
-pub fn similarity_with_progress<'a, 'b, P: Progress + ?Sized>(
+pub fn similarity_with_progress<'a, 'b>(
     m1: impl Into<Sparse<'a>>,
     m2: impl Into<Sparse<'b>>,
     o: Options,
-    progress: &P,
+    progress: &dyn Progress,
 ) -> Result<Csr, Error> {
     similarity_timed(m1.into(), m2.into(), o, Some(progress)).map(|r| r.0)
 }
 
 /// Either of the two, with the kernel's wall time in seconds: the binding's
-/// call (the benchmarks' kernel phase).
+/// call (the benchmarks' kernel phase). `dyn`, not generic: the kernel is
+/// compiled here, as optimized as this crate is, not in the caller's.
 #[doc(hidden)]
-pub fn similarity_timed<P: Progress + ?Sized>(
+pub fn similarity_timed(
     m1: Sparse,
     m2: Sparse,
     o: Options,
-    progress: Option<&P>,
+    progress: Option<&dyn Progress>,
 ) -> Result<(Csr, f64), Error> {
     // Separate instantiations: without a display the kernel has no per-row branch.
     match progress {
@@ -424,16 +427,20 @@ fn run<F: Fn() + Sync>(
     let ((n_rows, inner), (inner2, n_cols)) = (m1.shape(), m2.shape());
     if inner != inner2 {
         return Err(Error::InvalidInput(format!(
-            "matrix1 has {inner} columns and matrix2 {inner2} rows: they must be equal"
+            "Incompatible matrix shapes: matrix1.shape[1]={inner} must equal \
+             matrix2.shape[0]={inner2}"
         )));
     }
-    let (mut m1, mut m2) = (canonical(m1)?, canonical(m2)?);
+    // Everything that doesn't need the values: before the copies (fail fast).
     checks::options(&o, n_rows, n_cols)?;
-    let targets = select::targets(o.rows, n_rows)?;
+    select::ids_in_range("rows", o.rows.unwrap_or(&[]), n_rows)?;
     let (filter, target) = (
         select::Sel::new("exclude_neighbors", o.exclude_neighbors, n_rows, n_cols)?,
         select::Sel::new("include_neighbors", o.include_neighbors, n_rows, n_cols)?,
     );
+    let (mut m1, mut m2) = (canonical(m1)?, canonical(m2)?);
+    // After the copy: n_rows is then checked against m1's arrays.
+    let targets = select::targets(o.rows, n_rows)?;
     checks::finite("matrix1", &m1.data)?;
     checks::finite("matrix2", &m2.data)?;
     if o.binary {

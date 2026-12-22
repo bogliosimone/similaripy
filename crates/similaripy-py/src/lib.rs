@@ -20,8 +20,11 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use progress::ProgressBar;
 use similaripy_core::Error;
 
+/// A core error as Python raises it: the message alone, without `Display`'s
+/// "invalid input: " (ValueError says that).
 pub(crate) fn to_py(e: Error) -> PyErr {
     match e {
+        Error::InvalidInput(m) => PyValueError::new_err(m),
         // FileNotFoundError, FileExistsError, ... as Python's own
         Error::Io(kind, msg) => std::io::Error::new(kind, msg).into(),
         e => PyValueError::new_err(e.to_string()),

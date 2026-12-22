@@ -65,7 +65,9 @@ fn candidates(cand: &[i64], ids: Option<&[i64]>, n: usize) -> Vec<bool> {
 fn with_view<T>(s: Sparse, f: impl FnOnce(CsrView) -> Result<T, Error>) -> Result<T, Error> {
     let (n_rows, n_cols) = s.shape();
     if n_rows != n_cols {
-        return invalid("S must be square (item x item)");
+        return invalid(format!(
+            "S must be square (item x item), got shape ({n_rows}, {n_cols})"
+        ));
     }
     if n_cols > i32::MAX as usize {
         return invalid("more than 2^31 - 1 items");
@@ -783,7 +785,7 @@ mod tests {
         let e = Model::new(not_square, &b).unwrap_err();
         assert_eq!(
             e.to_string(),
-            "invalid input: S must be square (item x item)"
+            "invalid input: S must be square (item x item), got shape (3, 2)"
         );
         // int64 columns that would wrap into range as int32.
         let wraps = cols.map(|c| i64::from(c) + (1 << 32));

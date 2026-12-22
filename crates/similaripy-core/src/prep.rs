@@ -272,18 +272,50 @@ pub fn interactions_to_urm(
     log: &Interactions,
     duplicates: Duplicates,
 ) -> Result<(Csr, Vec<i64>, Vec<i64>), Error> {
+    // Before the ids are numbered (fail fast).
+    check_events(log.users.len(), log.items.len(), log.values, log.timestamps)?;
     let (user_ids, users) = codes("users", log.users)?;
     let (item_ids, items) = codes("items", log.items)?;
     let shape = (user_ids.len(), item_ids.len());
-    let urm = group_interactions(
+    let urm = group(
         &users,
         &items,
         log.values,
         log.timestamps,
         shape,
         duplicates,
-    )?;
+    );
     Ok((urm, user_ids, item_ids))
+}
+
+/// One user, one item and (optional) one finite value and timestamp per
+/// event. A NaN would be summed into the matrix, a NaN timestamp would order
+/// first / last arbitrarily.
+fn check_events(
+    n: usize,
+    n_items: usize,
+    values: Option<&[f64]>,
+    t: Option<&[f64]>,
+) -> Result<(), Error> {
+    let bad = |m: String| Err(Error::InvalidInput(m));
+    if n_items != n {
+        return bad(format!(
+            "users and items must have the same length, got {n} and {n_items}"
+        ));
+    }
+    for (name, x) in [("values", values), ("timestamps", t)] {
+        let Some(x) = x else { continue };
+        if x.len() != n {
+            return bad(format!(
+                "{name} must have one value per interaction ({n}), got {}",
+                x.len()
+            ));
+        }
+        if !x.iter().all(|v| v.is_finite()) {
+            return bad(format!("{name} must be finite"));
+        }
+    }
+    Ok(())
 }
 
 /// (sorted distinct ids, each id's position among them), as Python's `_codes`:
@@ -357,27 +389,29 @@ pub fn group_interactions(
     duplicates: Duplicates,
 ) -> Result<Csr, Error> {
     let (n_rows, n_cols) = shape;
-    let bad = |m: &str| Err(Error::InvalidInput(format!("interactions: {m}")));
-    let n = rows.len();
-    if cols.len() != n || values.is_some_and(|v| v.len() != n) || t.is_some_and(|t| t.len() != n) {
-        return bad("users, items, values and timestamps must have the same length");
-    }
+    check_events(rows.len(), cols.len(), values, t)?;
     if rows
         .iter()
         .zip(cols)
         .any(|(&r, &c)| r < 0 || c < 0 || r as usize >= n_rows || c as usize >= n_cols)
     {
-        return bad("code out of range");
+        return Err(Error::InvalidInput(
+            "interactions: code out of range".into(),
+        ));
     }
-    // A NaN would be summed into the matrix, a NaN timestamp would order
-    // first / last arbitrarily.
-    let finite = |x: Option<&[f64]>| x.is_none_or(|x| x.iter().all(|v| v.is_finite()));
-    if !finite(values) {
-        return bad("values must be finite");
-    }
-    if !finite(t) {
-        return bad("timestamps must be finite");
-    }
+    Ok(group(rows, cols, values, t, shape, duplicates))
+}
+
+/// `group_interactions` on checked events.
+fn group(
+    rows: &[i32],
+    cols: &[i32],
+    values: Option<&[f64]>,
+    t: Option<&[f64]>,
+    (n_rows, n_cols): (usize, usize),
+    duplicates: Duplicates,
+) -> Csr {
+    let n = rows.len();
     let t = t.filter(|_| duplicates != Duplicates::Sum); // a sum needs no order
     // Counting sort by row: bucket offsets, then a stable scatter.
     let mut start = vec![0usize; n_rows + 1];
@@ -455,7 +489,7 @@ pub fn group_interactions(
         out.data.extend_from_slice(&ov);
         out.indptr.push(out.indices.len() as i64);
     }
-    Ok(out)
+    out
 }
 
 /// A caller's indices or ids: int32 or int64 (scipy's two widths).
@@ -638,6 +672,11 @@ impl<'a> Sparse<'a> {
     /// `(n_rows, n_cols)`.
     pub fn shape(&self) -> (usize, usize) {
         self.shape
+    }
+
+    /// Any entry stored, in either array (they are not checked yet).
+    pub(crate) fn has_entries(&self) -> bool {
+        self.minor.len() > 0 || self.data.len() > 0
     }
 
     /// The transpose, on the same arrays (no copy): a CSR reads as a CSC and
@@ -1072,7 +1111,16 @@ mod tests {
         assert_eq!((urm.shape(), u.len(), i.len()), ((0, 0), 0, 0));
         let short = Interactions::new(&users, &[1]);
         let e = interactions_to_urm(&short, Duplicates::Sum).unwrap_err();
-        assert!(e.to_string().contains("same length"), "{e}");
+        assert!(e.to_string().contains("same length, got 5 and 1"), "{e}");
+        let log = Interactions::new(&users, &items);
+        let e = |log| {
+            interactions_to_urm(&log, Duplicates::Sum)
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(e(log.values(&[1.0])).contains("values must have one value per interaction (5)"));
+        assert!(e(log.values(&[f64::NAN; 5])).contains("values must be finite"));
+        assert!(e(log.timestamps(&[f64::NAN; 5])).contains("timestamps must be finite"));
     }
 
     // The table (dense ids) and the sort agree with a plain reference.

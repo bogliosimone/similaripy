@@ -265,9 +265,9 @@ def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
 
 
 def _selector(name: str, cols) -> np.ndarray | Sparse | None:
-    """A column selector for the core: int64 ids, a matrix's arrays, or None
-    (no selector, or an empty matrix: an empty filter excludes nothing)."""
-    if cols is None or (sp.issparse(cols) and cols.nnz == 0):
+    """A column selector for the core: int64 ids, a matrix's arrays, or None (no
+    selector, or an empty exclude; an empty include is an error, the core's)."""
+    if cols is None or (name == "exclude_neighbors" and sp.issparse(cols) and cols.nnz == 0):
         return None
     return _sparse(cols) if sp.issparse(cols) else _ids(name, cols)
 
@@ -427,8 +427,10 @@ def s_plus(
             popularity_row=_pop(popularity_row),
             popularity_neighbor=_pop(popularity_neighbor),
             binary=binary,
-            input_row=(input_row_norm == "l1", input_row_exponent),
-            input_neighbor=(input_neighbor_norm == "l1", input_neighbor_exponent),
+            input_row_norm=input_row_norm,
+            input_neighbor_norm=input_neighbor_norm,
+            input_row_exponent=input_row_exponent,
+            input_neighbor_exponent=input_neighbor_exponent,
             rows=rows,
             exclude_neighbors=_selector("exclude_neighbors", exclude_neighbors),
             include_neighbors=_selector("include_neighbors", include_neighbors),
