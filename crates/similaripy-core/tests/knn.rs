@@ -3,7 +3,9 @@
 //! Python, and each method against the engine under it.
 
 use similaripy_core::normalization::{Axis, Bm25, bm25};
-use similaripy_core::preprocessing::{Csr, Duplicates, Interactions, interactions_to_urm};
+use similaripy_core::preprocessing::{
+    Csr, Duplicates, Interactions, interactions_to_histories, interactions_to_urm,
+};
 use similaripy_core::serving::{
     BatchRequest, Build, Histories, History, Lists, Model, RecommendOptions, Request,
     ScoreBatchRequest, ScoreRequest, SparseKnn, ViewKind, ViewTable, ViewUpdate, Worker,
@@ -184,6 +186,25 @@ fn same_as_the_engine() {
             );
         }
     }
+}
+
+/// A log's histories go into the batch calls as they are, weights included.
+#[test]
+fn histories_of_a_log() {
+    let (s, ids) = readme();
+    let model = SparseKnn::new(&s, &Build::default().ids(&ids)).unwrap();
+    let (users, items) = ([9, 4, 9], [101, 105, 104]);
+    let (user_ids, h) = interactions_to_histories(&users, &items, Some(&[1.0, 2.0, 0.5])).unwrap();
+    assert_eq!(user_ids, [4, 9]);
+    let lists = Lists {
+        offsets: &[0, 1, 3],
+        ids: &[105, 101, 104],
+    };
+    let by_hand = Histories::from(lists).weights(&[2.0, 1.0, 0.5]);
+    let o = RecommendOptions::default();
+    let out = model.recommend_batch(&h, &o).unwrap();
+    assert_eq!(out, model.recommend_batch(by_hand, &o).unwrap());
+    assert!(!out.ids.is_empty());
 }
 
 #[test]

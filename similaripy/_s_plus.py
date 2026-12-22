@@ -14,10 +14,9 @@ import scipy.sparse as sp
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
 
-# A caller's sparse input before `_canonical_csr`: any scipy sparse array or
+# A caller's sparse input before `_sparse`: any scipy sparse array or
 # matrix, checked at runtime (`sp.issparse`). `Any` for type checkers:
-# scipy-stubs gives sparray/spmatrix no attributes (.shape, .nnz, ...); after
-# the canonical copy the prep works on `Csr` arrays.
+# scipy-stubs gives sparray/spmatrix no attributes (.shape, .nnz, ...).
 SparseInput = Any
 
 # Accumulator block in float32 entries (~1 MB), defined in the Rust core.
@@ -69,20 +68,6 @@ class Sparse(NamedTuple):
     data: np.ndarray
 
 
-class Csr(NamedTuple):
-    """A canonical CSR matrix's arrays (float32 data, int32 indices, int64
-    indptr: the core's offsets; outputs follow `_indptr_dtype`)."""
-
-    data: np.ndarray
-    indices: np.ndarray
-    indptr: np.ndarray
-    n_cols: int
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        return len(self.indptr) - 1, self.n_cols
-
-
 def _is_int(x) -> bool:
     return isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_))
 
@@ -117,28 +102,6 @@ def _sparse(matrix: SparseInput) -> Sparse:
     # Read in place by the binding: contiguous (COO coords may be strided views), aligned
     major, minor, data = (np.require(a, requirements=["C", "A"]) for a in (major, minor, data))
     return Sparse(matrix.format, matrix.shape, major, minor, data)
-
-
-def _canonical_csr(matrix: SparseInput, num_threads: int) -> Csr:
-    """
-    The call's own canonical copy of `matrix`: CSR arrays, float32 values, int32
-    indices, rows sorted, duplicates summed, no explicit zeros.
-    Arrays, not a scipy matrix: the indptr is int64 (as the core reads it), and
-    scipy would copy the indices to int64 too.
-    Always a copy: the caller's matrix never changes, and every later step may
-    change the arrays in place. Used by `urm_to_histories`; the similarities,
-    normalizations and `SparseKNN` pass `_sparse` to their `_core` call.
-
-    Explicit zeros are wrong in binary mode (they would become 1.0), and
-    unsummed duplicates give wrong norms and binary counts. The Rust core
-    (`_core.canonical`) reads CSR / CSC / COO arrays as they are and copies them
-    once: values cast before duplicates are summed (zeros are dropped after the
-    cast, so a float64 value below float32's range goes too), CSC and COO through one counting sort by row (no scipy `tocsr`
-    temp). The copy is checked (rows sorted, no duplicates, no zeros) and made
-    canonical only when it is not: scipy's `has_canonical_format` is never trusted.
-    """
-    indptr, indices, data = _core.canonical(m=_sparse(matrix), num_threads=num_threads)
-    return Csr(data, indices, indptr, matrix.shape[1])
 
 
 def _selector(name: str, cols) -> np.ndarray | Sparse | None:

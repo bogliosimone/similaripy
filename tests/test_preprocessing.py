@@ -238,3 +238,5 @@ def test_interactions_to_histories_rejects():
         interactions_to_histories([1], ["a"])
     with pytest.raises(TypeError, match="weights must be numbers"):
         interactions_to_histories([1], [1], ["1.0"])
+    with pytest.raises(TypeError, match="users must be integer ids"):  # the arguments in order
+        interactions_to_histories([1.5], [1], ["1.0"])

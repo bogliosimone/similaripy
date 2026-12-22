@@ -288,6 +288,155 @@ pub fn interactions_to_urm(
     Ok((urm, user_ids, item_ids))
 }
 
+/// One history per user, owned: the items and weights of user u (`get`) are
+/// `ids[offsets[u]..offsets[u + 1]]` with their `weights`. `&histories` goes
+/// into `SparseKnn::recommend_batch` and `score_batch`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct HistoryLists {
+    /// n_users + 1 offsets into `ids` and `weights`, from 0 to `ids.len()`.
+    pub offsets: Vec<i64>,
+    /// Every user's items (your ids), one history after another.
+    pub ids: Vec<i64>,
+    /// Their weights, aligned with `ids`.
+    pub weights: Vec<f32>,
+}
+
+impl HistoryLists {
+    /// User u's items and weights; None past the last user.
+    pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
+        let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
+        Some((self.ids.get(r.clone())?, self.weights.get(r)?))
+    }
+}
+
+/// Each user's events as a history, straight from a log in your own ids
+/// (a holdout set, say): `(user_ids, histories)`, user u's id is
+/// `user_ids[u]` (sorted). Repeated items stay, in input order; an event of
+/// weight 0 is dropped, and a user left without events with it. `weights`:
+/// one per event (`time_decay`, `rank_decay`); None = 1 each.
+///
+/// ```
+/// use similaripy_core::preprocessing::interactions_to_histories;
+/// let (user_ids, h) = interactions_to_histories(&[20, 10, 20], &[7, 5, 7], None)?;
+/// assert_eq!(user_ids, [10, 20]);
+/// assert_eq!(h.get(1), Some((&[7, 7][..], &[1.0, 1.0][..])));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
+///
+/// Errors: lengths that differ, a weight not finite, more than 2^31 - 1
+/// distinct users.
+pub fn interactions_to_histories<'a>(
+    users: impl Into<Indices<'a>>,
+    items: impl Into<Indices<'a>>,
+    weights: Option<&[f32]>,
+) -> Result<(Vec<i64>, HistoryLists), Error> {
+    log_histories(users.into(), items.into(), weights)
+}
+
+/// One counting sort by user (stable).
+fn log_histories(
+    users: Indices,
+    items: Indices,
+    weights: Option<&[f32]>,
+) -> Result<(Vec<i64>, HistoryLists), Error> {
+    let bad = |m: String| Err(Error::InvalidInput(m));
+    let n = users.len();
+    check_events(n, items.len(), None, None)?;
+    if let Some(w) = weights {
+        if w.len() != n {
+            return bad(format!(
+                "weights must have one value per event ({n}), got {}",
+                w.len()
+            ));
+        }
+        if !w.iter().all(|w| w.is_finite()) {
+            return bad("weights must be finite".into());
+        }
+    }
+    let (mut user_ids, mut codes) = codes("users", users)?;
+    // Weight 0: code -1, decided once. Both passes below must agree, also when
+    // a Python thread changes the weights meanwhile (the binding reads them in place).
+    if let Some(w) = weights {
+        for (u, _) in codes.iter_mut().zip(w).filter(|(_, w)| **w == 0.0) {
+            *u = -1;
+        }
+    }
+    // (event, user code) of every event kept
+    let events = || {
+        let events = codes.iter().enumerate().filter(|&(_, &u)| u >= 0);
+        events.map(|(e, &u)| (e, u as usize))
+    };
+    let mut next = vec![0i64; user_ids.len()]; // counts, then where each user's next event goes
+    events().for_each(|(_, u)| next[u] += 1);
+    let mut counts = next.iter();
+    user_ids.retain(|_| counts.next() != Some(&0));
+    let (mut offsets, mut end) = (vec![0], 0);
+    for n in &mut next {
+        let count = std::mem::replace(n, end);
+        if count > 0 {
+            end += count;
+            offsets.push(end);
+        }
+    }
+    let (mut ids, mut out) = (vec![0i64; end as usize], vec![0f32; end as usize]);
+    for (e, u) in events() {
+        let p = next[u] as usize;
+        next[u] += 1;
+        ids[p] = items.get(e);
+        out[p] = weights.map_or(1.0, |w| w[e]);
+    }
+    Ok((
+        user_ids,
+        HistoryLists {
+            offsets,
+            ids,
+            weights: out,
+        },
+    ))
+}
+
+/// Each row of a user-item matrix as a history, its values the weights (every
+/// training user, or a dataset given as a matrix). `item_ids`: your id of each
+/// column (`interactions_to_urm`'s); None = the column indices.
+///
+/// ```
+/// use similaripy_core::preprocessing::{
+///     Duplicates, Interactions, interactions_to_urm, urm_to_histories,
+/// };
+/// let log = Interactions::new(&[10, 20, 10], &[7, 7, 5]);
+/// let (urm, _, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
+/// let h = urm_to_histories(&urm, Some(&item_ids))?;
+/// assert_eq!(h.get(0), Some((&[5, 7][..], &[1.0, 1.0][..])));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
+///
+/// The matrix is copied canonical first (`canonical`: duplicates summed, no
+/// zeros). Errors: `canonical`'s, `item_ids` without one id per column.
+pub fn urm_to_histories<'a>(
+    urm: impl Into<Sparse<'a>>,
+    item_ids: Option<&[i64]>,
+) -> Result<HistoryLists, Error> {
+    urm_histories(urm.into(), item_ids)
+}
+
+fn urm_histories(urm: Sparse, item_ids: Option<&[i64]>) -> Result<HistoryLists, Error> {
+    let n_cols = urm.shape().1;
+    if let Some(ids) = item_ids.filter(|ids| ids.len() != n_cols) {
+        return Err(Error::InvalidInput(format!(
+            "item_ids must have one id per column ({n_cols}), got {}",
+            ids.len()
+        )));
+    }
+    let urm = canonical_sparse(urm)?;
+    let id = |&c: &i32| item_ids.map_or(c.into(), |ids| ids[c as usize]);
+    Ok(HistoryLists {
+        ids: urm.indices.par_iter().map(id).collect(),
+        offsets: urm.indptr,
+        weights: urm.data,
+    })
+}
+
 /// One user, one item and (optional) one finite value and timestamp per
 /// event. A NaN would be summed into the matrix, a NaN timestamp would order
 /// first / last arbitrarily.
@@ -318,9 +467,9 @@ fn check_events(
     Ok(())
 }
 
-/// (sorted distinct ids, each id's position among them), as Python's `_codes`:
-/// a lookup table for dense ids (range <= 2x the events), O(n); else a sort
-/// and a binary search per id.
+/// (sorted distinct ids, each id's position among them): a lookup table for
+/// dense ids (range <= 2x the events), O(n); else a sort and a binary search
+/// per id.
 pub(crate) fn codes(name: &str, ids: Indices) -> Result<(Vec<i64>, Vec<i32>), Error> {
     match ids {
         Indices::I32(ids) => codes_of(name, ids),
@@ -517,6 +666,13 @@ impl Indices<'_> {
         match self {
             Self::I32(s) => s.len(),
             Self::I64(s) => s.len(),
+        }
+    }
+
+    fn get(&self, i: usize) -> i64 {
+        match self {
+            Self::I32(s) => s[i].into(),
+            Self::I64(s) => s[i],
         }
     }
 }
@@ -1097,6 +1253,64 @@ mod tests {
         assert!(e(log.values(&[1.0])).contains("values must have one value per interaction (5)"));
         assert!(e(log.values(&[f64::NAN; 5])).contains("values must be finite"));
         assert!(e(log.timestamps(&[f64::NAN; 5])).contains("timestamps must be finite"));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 256 }))]
+        // One list per user in input order, weight-0 events (and users left
+        // without any) dropped: the same as a map of vectors.
+        #[test]
+        fn histories_of_a_log(
+            events in prop::collection::vec(
+                (-4i64..4, -9i32..9, 0u8..3),
+                0..if cfg!(miri) { 12 } else { 60 },
+            ),
+            weighted: bool,
+        ) {
+            let users: Vec<i64> = events.iter().map(|e| e.0).collect();
+            let items: Vec<i32> = events.iter().map(|e| e.1).collect();
+            let weights: Vec<f32> = events.iter().map(|e| e.2.into()).collect();
+            let mut want = std::collections::BTreeMap::<i64, (Vec<i64>, Vec<f32>)>::new();
+            for &(u, i, w) in &events {
+                let w = if weighted { w.into() } else { 1.0 };
+                if w != 0.0 {
+                    let of_u = want.entry(u).or_default();
+                    of_u.0.push(i.into());
+                    of_u.1.push(w);
+                }
+            }
+            let (user_ids, h) =
+                interactions_to_histories(&users, &items, weighted.then_some(&weights[..])).unwrap();
+            prop_assert_eq!(&user_ids, &want.keys().copied().collect::<Vec<_>>());
+            for (u, (ids, weights)) in want.values().enumerate() {
+                prop_assert_eq!(h.get(u), Some((&ids[..], &weights[..])));
+            }
+            prop_assert!(h.get(want.len()).is_none());
+            prop_assert_eq!(h.offsets.len(), want.len() + 1);
+            prop_assert_eq!(h.offsets.last().copied(), Some(h.ids.len() as i64));
+        }
+    }
+
+    #[test]
+    fn histories_errors_and_urm_rows() {
+        let log = |items: &[i64], w: &[f32]| {
+            interactions_to_histories(&[1, 2], items, Some(w))
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(log(&[1], &[1.0; 2]).contains("same length, got 2 and 1"));
+        assert!(log(&[1, 2], &[1.0]).contains("one value per event (2), got 1"));
+        assert!(log(&[1, 2], &[1.0, f32::INFINITY]).contains("weights must be finite"));
+
+        // Duplicates summed, a stored zero dropped, a row left empty.
+        let (indptr, indices) = ([0i64, 3, 4], [2i32, 0, 2, 1]);
+        let urm = Sparse::csr((2, 3), &indptr, &indices, &[1.0f32, 4.0, 2.0, 0.0]);
+        let h = urm_to_histories(urm, Some(&[30, 20, 10])).unwrap();
+        assert_eq!(h.get(0), Some((&[30, 10][..], &[4.0, 3.0][..])));
+        assert_eq!(h.get(1), Some((&[][..], &[][..])));
+        assert_eq!(urm_to_histories(urm, None).unwrap().ids, [0, 2]);
+        let e = urm_to_histories(urm, Some(&[1])).unwrap_err().to_string();
+        assert!(e.contains("one id per column (3), got 1"), "{e}");
     }
 
     // The table (dense ids) and the sort agree with a plain reference.

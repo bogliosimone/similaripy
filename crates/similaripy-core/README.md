@@ -11,7 +11,7 @@ names:
 
 | Rust module | Python module | What |
 |---|---|---|
-| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs into a user-item matrix; time and rank decay weights per event |
+| `preprocessing` | `similaripy.preprocessing` | a caller's CSR / CSC / COO arrays into one canonical float32 CSR; interaction logs into a user-item matrix or one history per user; time and rank decay weights per event |
 | `similarity` | `similaripy` (`cosine`, `rp3beta`, `s_plus`, ...) | top-K rows of `m1 · m2`, normalized: every Python similarity is one `Options` here |
 | `normalization` | `similaripy.normalization` | row or column norms, TF-IDF, BM25+, on a canonical copy |
 | `serving` | `similaripy.serving` (`SparseKNN`) | `SparseKnn`: a model built from S, named views, single and batch requests, saved models |
@@ -105,14 +105,17 @@ What differs from Python:
 - **Optional arguments** are chained on an options value, under their Python
   names: `Options::cosine().k(50)`, `Bm25::default().k1(1.5)`. They are plain
   struct fields too, for a value you hold as an `Option`:
-  `Options { rows, ..Options::cosine() }`.
+  `Options { rows, ..Options::cosine() }`. A function with a single one takes
+  the `Option` itself: `urm_to_histories(&urm, Some(&item_ids))`.
 - **`shrink` and `shrink_type`** are one value: `Shrink::Stabilized(10.0)`.
 - **No `num_threads`:** the work runs on the current rayon pool.
 - **`bm25plus`** is `bm25` with `Bm25::default().delta(1.0)`.
 - **`weights`** go with the history they weigh:
   `History::from(&ids).weights(&weights)`.
 - **Batches are flat:** `recommend_batch` and `score_batch` take a `Lists` (all
-  the ids in one slice, plus offsets); `out.get(u)` is user `u`'s answer.
+  the ids in one slice, plus offsets), or the `&HistoryLists` that
+  `interactions_to_histories` and `urm_to_histories` return; `out.get(u)` is
+  user `u`'s answer.
 - **`load_model` reads the files.** Python maps them by default; here that is
   `unsafe load_model_mapped`, since a mapped file must not change.
 - **`ids()`** is None when the ids are S's column indices (`arange` in Python).

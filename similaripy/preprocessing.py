@@ -19,32 +19,10 @@ import scipy.sparse as sp
 from numpy.typing import ArrayLike
 
 from . import _core  # ty: ignore[missing-module-member]  (compiled, no stub)
-from ._s_plus import _canonical_csr, _csr_output
-from .serving import _check_1d, _check_ids, _ids
+from ._s_plus import _csr_output, _sparse
+from .serving import _check_1d, _check_ids, _opt_ids
 
 __all__ = ["interactions_to_histories", "interactions_to_urm", "rank_decay", "time_decay", "urm_to_histories"]
-
-_INT32_MAX = np.iinfo(np.int32).max
-
-
-def _codes(name: str, ids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(sorted distinct ids as int64, int32 code of each id).
-    Dense-ish ids (range <= 2x the events): a lookup table, O(n); else a sort."""
-    if ids.size == 0:
-        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int32)
-    lo, hi = int(ids.min()), int(ids.max())
-    if hi - lo < 2 * ids.size + 1024:
-        # in the ids' dtype when the span fits it (int32 ids: 4 B/event), else int64
-        dtype = ids.dtype if hi - lo <= np.iinfo(ids.dtype).max else np.dtype(np.int64)
-        offset = ids.astype(dtype, copy=False) - dtype.type(lo)
-        present = np.zeros(hi - lo + 1, dtype=bool)
-        present[offset] = True
-        table = np.cumsum(present, dtype=np.int32) - 1
-        return np.flatnonzero(present) + lo, table[offset]
-    vocab, codes = np.unique(ids, return_inverse=True)
-    if vocab.size > _INT32_MAX:
-        raise ValueError(f"at most {_INT32_MAX} distinct {name} (int32 indices), got {vocab.size}")
-    return vocab.astype(np.int64), codes.ravel().astype(np.int32)  # ravel: numpy 2.0.x returned the input's shape
 
 
 def _numbers(name: str, x, dtype) -> np.ndarray:
@@ -135,6 +113,13 @@ def interactions_to_urm(
     return _csr_output(data, indices, indptr, (user_ids.size, item_ids.size)), user_ids, item_ids
 
 
+def _lists(offsets, ids, weights) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """The core's flat histories as one array of ids and one of weights per user (views, no copy)."""
+    if len(offsets) == 1:
+        return [], []
+    return np.split(ids, offsets[1:-1]), np.split(weights, offsets[1:-1])
+
+
 def interactions_to_histories(
     users: ArrayLike,
     items: ArrayLike,
@@ -170,26 +155,12 @@ def interactions_to_histories(
         TypeError: on non-integer ids or non-numeric weights.
         ValueError: on lengths that don't match or non-finite weights.
     """
-    users, items = _check_ids("users", users), _ids("items", items)
-    if users.shape != items.shape:
-        raise ValueError(f"users and items must have the same length, got {users.size} and {items.size}")
-    if weights is None:
-        w = np.ones(users.size, dtype=np.float32)
-    else:
-        w = _numbers("weights", weights, np.float32)
-        if w.shape != users.shape:
-            raise ValueError(f"weights must have one value per event, got shape {w.shape}")
-        if not np.isfinite(w).all():
-            raise ValueError("weights must be finite")
-        keep = w != 0
-        if not keep.all():
-            users, items, w = users[keep], items[keep], w[keep]
-    user_ids, codes = _codes("users", users)
-    if user_ids.size == 0:
-        return user_ids, [], []
-    order = np.argsort(codes, kind="stable")  # by user, input order within
-    cuts = np.cumsum(np.bincount(codes, minlength=user_ids.size))[:-1]
-    return user_ids, np.split(items[order], cuts), np.split(w[order], cuts)
+    user_ids, histories = _core.interactions_to_histories(
+        users=_log_ids("users", users),
+        items=_log_ids("items", items),
+        weights=None if weights is None else _numbers("weights", weights, np.float32),
+    )
+    return user_ids, *_lists(*histories)
 
 
 def urm_to_histories(URM, *, item_ids: ArrayLike | None = None) -> tuple[list[np.ndarray], list[np.ndarray]]:
@@ -220,19 +191,7 @@ def urm_to_histories(URM, *, item_ids: ArrayLike | None = None) -> tuple[list[np
     """
     if not sp.issparse(URM):
         raise TypeError("URM must be a sparse matrix")
-    URM = _canonical_csr(URM, 0)  # summed, no stored 0 (no event: exclude_history would hide it)
-    if item_ids is None:
-        ids = URM.indices.astype(np.int64)
-    else:
-        item_ids = _ids("item_ids", item_ids)
-        n_cols = URM.shape[1]
-        if item_ids.shape != (n_cols,):
-            raise ValueError(f"item_ids must have one id per column ({n_cols}), got shape {item_ids.shape}")
-        ids = item_ids[URM.indices]
-    if URM.shape[0] == 0:
-        return [], []
-    cuts = URM.indptr[1:-1]
-    return np.split(ids, cuts), np.split(URM.data, cuts)
+    return _lists(*_core.urm_to_histories(urm=_sparse(URM), item_ids=_opt_ids("item_ids", item_ids)))
 
 
 # ---- Time and rank decay: one weight per event ----

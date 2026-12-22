@@ -114,7 +114,7 @@ impl<'py> Input<'py> {
 
 /// `prep::canonical`: a caller's matrix (`m`, see `SparseArg`) copied once
 /// into an owned canonical CSR. Returns (indptr int64, indices int32, data
-/// float32).
+/// float32). For the tests: the package's calls make their copy in the core.
 #[pyfunction]
 #[pyo3(signature = (*, m, num_threads))]
 #[allow(clippy::type_complexity)]

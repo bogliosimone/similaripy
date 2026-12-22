@@ -23,6 +23,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import scipy.sparse as sp
 
 import similaripy as sim
 
@@ -166,8 +167,10 @@ def serving_n_active(rec):
 
 def serving_batch_inputs(URM):
     """URM's rows as the core batch call takes them: (int64 offsets, int64 item ids, float32 weights),
-    canonicalized as the kernel's prep does (ids = column indices: models built without item_ids)."""
-    H = _s_plus._canonical_csr(URM, 0)
+    canonical (ids = column indices: models built without item_ids). By scipy: the same for every build."""
+    H = sp.csr_array(URM, dtype=np.float32, copy=True)
+    H.sum_duplicates()
+    H.eliminate_zeros()
     return H.indptr.astype(np.int64), H.indices.astype(np.int64), H.data
 
 
