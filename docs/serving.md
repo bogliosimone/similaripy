@@ -403,7 +403,9 @@ A server that answers many users, one `recommend` per request:
   `multiprocessing` with `fork`): load or compute in the parent, then fork.
   A forked child gets new threads for parallel calls (thread pools don't
   survive `fork()`). Fork while no similaripy call is running in another
-  thread: a call in flight at the fork can't finish in the child.
+  thread, view changes (`set_view`, ...) included: a call in flight at the
+  fork can't finish in the child, and after a view change in flight the child
+  can miss a view, or crash.
 - **Keep `block_size='auto'`** for a server with concurrent requests: a single
   request sizes its work for every core being busy. A process that runs one
   request at a time on an idle machine can use `block_size=None`.

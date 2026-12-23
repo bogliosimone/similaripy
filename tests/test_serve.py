@@ -951,6 +951,7 @@ def _swap_first_row(a):
         (lambda d: _corrupt(d, "item_ids", lambda a: np.r_[a[1], a[1:]]), "unique"),
         (lambda d: _corrupt(d, "item_ids", lambda a: a[:-1]), "one id per item"),
         (lambda d: (d / "meta.json").write_text("{not json"), "meta.json"),
+        (lambda d: (d / "meta.json").write_bytes(b'{"a": "\xff"}'), "meta.json"),  # not UTF-8
         (lambda d: _meta(d, format=2), "newer"),
         (lambda d: _meta(d, format="1"), "integer"),
         (lambda d: _meta(d, kind="UserKNN"), "not a saved"),

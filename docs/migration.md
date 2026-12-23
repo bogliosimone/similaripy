@@ -62,9 +62,10 @@ can break your code come first; the full lists are at the end.
 - Install: numpy `>= 1.23.5`, scipy `>= 1.15`; building from source needs
   Rust instead of a C compiler with OpenMP ([Build from source](installation.md#build-from-source));
   the `dev`, `bench` and `notebook` extras are gone.
-- Threads: `RAYON_NUM_THREADS` replaces `OMP_NUM_THREADS`. As with OpenMP, the
-  thread pool does not survive `fork()`: with `multiprocessing`, use the
-  `spawn` or `forkserver` start method if the parent process called SimilariPy.
+- Threads: `RAYON_NUM_THREADS` replaces `OMP_NUM_THREADS`. A process forked
+  after SimilariPy calls works (`multiprocessing` with `fork` too), if no call
+  was running in another thread at the fork
+  ([Serving in production](serving.md#in-production)).
 
 ## What may change in results
 

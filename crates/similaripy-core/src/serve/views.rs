@@ -11,10 +11,11 @@
 //! Reads take no lock: `ViewTable::load` is one pointer load (`arc-swap`), and
 //! a request or a batch keeps the picture it loaded. Writes build the next
 //! table off the current one and install it by compare-and-swap, redoing the
-//! step when another write won: no change is lost and nothing is held across
-//! a `fork` (lane A, LA2 / LA3). Each change of a view bumps its `version`
-//! and stamps `modified` (strictly increasing per table); the pair names a
-//! view's state.
+//! step when another write won: no change is lost (lane A, LA2 / LA3). A
+//! `fork` is safe only while no other thread is in a call, a view change
+//! included (docs/serving.md): else the child can miss a view, or crash.
+//! Each change of a view bumps its `version` and stamps `modified` (strictly
+//! increasing per table); the pair names a view's state.
 
 use std::collections::BTreeMap;
 use std::fmt;
