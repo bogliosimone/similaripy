@@ -160,7 +160,7 @@ impl Model {
 /// exactly tied items comes first (the lower internal id) and float noise in
 /// the last bits (the history sums in internal order). A pure function of S
 /// and the kept columns.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Layout {
     /// The library's pick for typical recommender catalogs: `Clustered`
@@ -349,6 +349,10 @@ impl Model {
             ));
         }
         let keep = build.candidate_ids.map(|c| candidates(c, build.ids, n));
+        // `from_arrays` checks only the values the trim keeps
+        if keep.is_some() && !s.arrays().2.iter().all(|v| v.is_finite()) {
+            return invalid("S must be finite (in float32)");
+        }
         let (ext, order) = (build.ids.map(<[i64]>::to_vec), build.layout);
         let src = (s.arrays(), keep.as_deref());
         let (lens, counts) = row_col_counts(src, s.n_cols());
@@ -736,6 +740,20 @@ mod tests {
         let flags = candidates(&[2, -1, 4, i64::MAX, 0, 2], None, 4);
         assert_eq!(flags, [true, false, true, false]);
         assert_eq!(candidates(&[], None, 2), [false, false]);
+    }
+
+    #[test]
+    fn non_finite_s_rejected_outside_the_candidates_too() {
+        use super::{Build, Model, Sparse};
+        let s = Sparse::coo((2, 2), &[0, 1], &[1, 0], &[f32::NAN, 1.0]);
+        for candidate_ids in [None, Some(&[0i64][..]), Some(&[1])] {
+            let build = Build {
+                candidate_ids,
+                ..Build::default()
+            };
+            let e = Model::new(s, &build).unwrap_err().to_string();
+            assert!(e.contains("S must be finite"), "{e}");
+        }
     }
 
     #[test]

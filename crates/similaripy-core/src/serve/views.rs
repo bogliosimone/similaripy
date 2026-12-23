@@ -31,7 +31,7 @@ use super::{invalid, refused, words};
 use crate::{Error, Reason};
 
 /// What a view's list means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewKind {
     /// Only these items can be recommended.
     Include,
@@ -341,7 +341,7 @@ pub struct ViewChange {
     pub record: ViewRecord,
     /// Ids passed.
     pub given: usize,
-    /// Ids passed that the model doesn't have.
+    /// Ids passed that the model doesn't have, or that have no entries in S.
     pub unknown: usize,
 }
 

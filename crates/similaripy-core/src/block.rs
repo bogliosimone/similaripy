@@ -11,7 +11,7 @@ use crate::DEFAULT_BLOCK_SIZE;
 /// Column block size of a similarity (`Options::block_size`) or a model
 /// (`SparseKnn::block_size`; never saved with it). Never changes the results
 /// (an unsorted top-K may come in another order), only the speed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum BlockSize {
     /// Picked from the machine's L2 cache for the threads that serve the model at once

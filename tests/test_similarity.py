@@ -185,6 +185,14 @@ def test_column_selector_array(selector):
     _check_scores(out, np.where(keep[None, :], scores, 0.0), 10)
 
 
+@pytest.mark.parametrize("name", ["exclude_neighbors", "include_neighbors", "rows"])
+def test_dense_mask_is_not_a_list_of_ids(name):
+    # Flattened, a mask's 0s and 1s would select columns 0 and 1 for every row
+    m, _, _ = _selector_case()
+    with pytest.raises(ValueError, match=rf"{name} must be 1-d, got shape \(2, 3\)"):
+        sim.cosine(m, show_progress=False, **{name: np.eye(2, 3, dtype=int)})
+
+
 def test_exclude_neighbors_matrix():
     # Real-world case: recommendations (URM @ item similarity) without the items each user has seen
     rng = np.random.default_rng(42)

@@ -117,8 +117,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "matrix: {} users x {} items, {} entries",
         urm.n_rows(),
-        urm.n_cols,
-        urm.data.len()
+        urm.n_cols(),
+        urm.data().len()
     );
 
     // 4. Search: recommend to every test user from their training history, keep the best NDCG@10

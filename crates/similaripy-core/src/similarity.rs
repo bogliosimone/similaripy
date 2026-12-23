@@ -13,7 +13,7 @@
 //!
 //! // Other options go on top of a preset, by their Python names.
 //! let options = Options::cosine().k(2).shrink(Shrink::Stabilized(10.0));
-//! assert!(similarity(urm.t(), &urm, &options)?.data[0] < s.data[0]);
+//! assert!(similarity(urm.t(), &urm, &options)?.data()[0] < s.data()[0]);
 //! # Ok::<(), similaripy_core::Error>(())
 //! ```
 //!
@@ -66,7 +66,7 @@ pub enum Popularity<'a> {
 
 /// The norm of one side's input step (`Options::input_row_norm`,
 /// `Options::input_neighbor_norm`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum InputNorm {
     /// The values as they are (the default).
@@ -92,7 +92,7 @@ pub enum Selector<'a> {
 
 /// The order the kernel numbers matrix2's columns in: speed only. The scores are the
 /// same; of exactly tied ones, the first in this order is kept at the k-th place.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ColumnOrder {
     /// The library's choice: `Popularity` today; may change between versions.
@@ -108,7 +108,7 @@ pub enum ColumnOrder {
 }
 
 /// What the driver is doing, for a progress display.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Phase {
     /// Checks and the steps before the kernel.
@@ -120,7 +120,7 @@ pub enum Phase {
     },
 }
 
-/// A progress display for `similarity_with_progress`: both methods default
+/// A progress display for [`similarity_with_progress`]: both methods default
 /// to doing nothing (`()` is the no-op display). `row` runs on the worker
 /// threads after each finished row.
 pub trait Progress: Sync {
@@ -151,7 +151,7 @@ pub enum Shrink {
     Additive(f32),
 }
 
-/// What `similarity` computes: a preset (`Options::cosine()`, ...: no
+/// What [`similarity`] computes: a preset (`Options::cosine()`, ...: no
 /// default similarity, as in Python), then what differs, chained or by
 /// struct update. Every preset starts at k = 100, every row, no shrink.
 /// A new version may add fields: start from a preset, never list them all.
@@ -396,9 +396,24 @@ setters!(Options<'a> {
 /// Returns a matrix1 rows x matrix2 columns canonical CSR: at most k entries per row,
 /// rows not in `Options::rows` empty.
 ///
-/// Errors: shapes that don't match, an input `canonical` rejects, invalid
-/// options, values not finite, the score rules on signed / weighted input,
-/// values out of float32 range for a pre-scaled score.
+/// # Errors
+///
+/// Shapes that don't match, an input
+/// [`canonical`](crate::preprocessing::canonical) rejects, invalid options,
+/// values not finite, the score rules on signed / weighted input, values out of
+/// float32 range for a pre-scaled score.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::preprocessing::{Sparse, canonical};
+/// use similaripy_core::similarity::{Options, similarity};
+/// // 2 users x 3 items: both users have item 0.
+/// let urm = canonical(Sparse::coo((2, 3), &[0, 0, 1, 1], &[0, 1, 0, 2], &[1.0; 4]))?;
+/// let s = similarity(urm.t(), &urm, &Options::jaccard().k(2))?; // item x item
+/// assert_eq!(s.row(1), Some((&[0, 1][..], &[0.5, 1.0][..])));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn similarity<'a, 'b>(
     matrix1: impl Into<Sparse<'a>>,
     matrix2: impl Into<Sparse<'b>>,
@@ -411,8 +426,31 @@ fn similarity_sparse(m1: Sparse, m2: Sparse, o: &Options) -> Result<Csr, Error> 
     similarity_timed(m1, m2, o, None).map(|r| r.0)
 }
 
-/// `similarity` reporting to `progress`: each phase, then each finished row.
-/// Errors: `similarity`'s.
+/// [`similarity`] reporting to `progress`: each phase, then each finished row.
+///
+/// # Errors
+///
+/// [`similarity`]'s.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::atomic::{AtomicUsize, Ordering};
+/// use similaripy_core::preprocessing::Sparse;
+/// use similaripy_core::similarity::{Options, Progress, similarity_with_progress};
+/// #[derive(Default)]
+/// struct Done(AtomicUsize);
+/// impl Progress for Done {
+///     fn row(&self) {
+///         self.0.fetch_add(1, Ordering::Relaxed); // from the worker threads
+///     }
+/// }
+/// let done = Done::default();
+/// let urm = Sparse::coo((2, 3), &[0, 0, 1, 1], &[0, 1, 0, 2], &[1.0; 4]);
+/// similarity_with_progress(urm.t(), urm, &Options::cosine().k(2), &done)?;
+/// assert_eq!(done.0.into_inner(), 3); // one per item
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn similarity_with_progress<'a, 'b>(
     matrix1: impl Into<Sparse<'a>>,
     matrix2: impl Into<Sparse<'b>>,

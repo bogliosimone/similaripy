@@ -34,9 +34,9 @@ pub use block::perf_cores;
 /// // A 2 x 3 COO with the pair (0, 1) twice: summed, rows sorted by column.
 /// let (rows, cols, data) = ([0i32, 0, 1, 0], [2i32, 1, 0, 1], [1.0f64, 2.0, 3.0, 4.0]);
 /// let m = canonical(Sparse::coo((2, 3), &rows, &cols, &data))?;
-/// assert_eq!(m.indptr, [0, 2, 3]);
-/// assert_eq!(m.indices, [1, 2, 0]);
-/// assert_eq!(m.data, [6.0, 1.0, 3.0]);
+/// assert_eq!(m.indptr(), [0, 2, 3]);
+/// assert_eq!(m.indices(), [1, 2, 0]);
+/// assert_eq!(m.data(), [6.0, 1.0, 3.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod preprocessing {
@@ -57,7 +57,7 @@ pub mod preprocessing {
 /// // The rows of a 2 x 2 CSR scaled to sum 1.
 /// let (indptr, indices, data) = ([0i64, 2, 3], [0i32, 1, 1], [1.0f32, 3.0, 5.0]);
 /// let m = normalize(Sparse::csr((2, 2), &indptr, &indices, &data), Axis::Rows, Norm::L1)?;
-/// assert_eq!(m.data, [0.25, 0.75, 1.0]);
+/// assert_eq!(m.data(), [0.25, 0.75, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod normalization {
@@ -126,7 +126,7 @@ pub enum Error {
 }
 
 /// Why a serving request or a view change was refused (`Error::Request`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reason {
     /// Weights without one per history id, or not finite.

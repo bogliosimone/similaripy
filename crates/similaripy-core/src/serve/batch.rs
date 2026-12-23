@@ -45,7 +45,7 @@ impl<'a> Lists<'a> {
         }
         if self.offsets.first() != Some(&0)
             || self.offsets.windows(2).any(|w| w[0] > w[1])
-            || self.offsets.last().map(|&e| e as usize) != Some(self.ids.len())
+            || self.offsets.last() != Some(&(self.ids.len() as i64))
         {
             return invalid(format!(
                 "{name}: offsets must start at 0, never decrease and end at the number of ids"

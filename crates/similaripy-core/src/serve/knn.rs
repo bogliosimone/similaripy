@@ -99,7 +99,7 @@ impl<'a> From<&'a HistoryLists> for Lists<'a> {
     }
 }
 
-/// The options of `SparseKnn::recommend` and `recommend_batch` (there, for
+/// The options of [`SparseKnn::recommend`] and [`SparseKnn::recommend_batch`] (there, for
 /// every user); the defaults are Python's.
 #[derive(Clone, Copy, Debug)]
 pub struct RecommendOptions<'a> {
@@ -213,8 +213,10 @@ impl SparseKnn {
     /// or values of another type are converted, those arrays only; a CSC or
     /// COO is first copied canonical. Freed before `new` returns.
     ///
-    /// Errors: S not square, an S `preprocessing::canonical` rejects, a value
-    /// not finite, `Build::ids` without one unique id per item.
+    /// # Errors
+    ///
+    /// S not square, an S `preprocessing::canonical` rejects, a value not
+    /// finite, `Build::ids` without one unique id per item.
     pub fn new<'a>(s: impl Into<Sparse<'a>>, build: &Build) -> Result<Self, Error> {
         Model::new(s.into(), build).map(Self::from_model)
     }
@@ -241,10 +243,13 @@ impl SparseKnn {
     }
 
     /// The top `o.k` items of one history and their scores, best first; fewer
-    /// when fewer items score > 0.
+    /// when fewer items score > 0. Each calling thread keeps its score buffer
+    /// (up to one f32 per item) for its next call.
     ///
-    /// Errors: weights not finite or not one per history id, more than
-    /// `MAX_VIEWS` views, no view by that name.
+    /// # Errors
+    ///
+    /// Weights not finite or not one per history id, more than `MAX_VIEWS`
+    /// views, no view by that name.
     pub fn recommend<'a>(
         &self,
         history: impl Into<History<'a>>,
@@ -275,11 +280,13 @@ impl SparseKnn {
         Ok((ids, scores))
     }
 
-    /// `recommend` for many users, in parallel on the current rayon pool:
+    /// [`recommend`](Self::recommend) for many users, in parallel on the current rayon pool:
     /// user u's answer (`ScoredLists::get`) is the single call's, bit for bit
     /// (unsorted: maybe in another order). One bad history fails the call.
     ///
-    /// Errors: as `recommend`, and `Lists` offsets that don't fit its ids.
+    /// # Errors
+    ///
+    /// As [`recommend`](Self::recommend), and `Lists` offsets that don't fit its ids.
     pub fn recommend_batch<'a>(
         &self,
         histories: impl Into<Histories<'a>>,
@@ -312,7 +319,11 @@ impl SparseKnn {
     /// score of each, bit for bit, with no top-k and no threshold (history
     /// items, zero and negative scores included). 0.0 for an item the model
     /// doesn't have, one outside `Build::candidate_ids`, and one a view in
-    /// `views` excludes. Errors: as `recommend`.
+    /// `views` excludes.
+    ///
+    /// # Errors
+    ///
+    /// As [`recommend`](Self::recommend).
     pub fn score<'a>(
         &self,
         history: impl Into<History<'a>>,
@@ -334,10 +345,13 @@ impl SparseKnn {
         score(&self.model, self.block, &req)
     }
 
-    /// `score` for many users, in parallel on the current rayon pool: `ids`
+    /// [`score`](Self::score) for many users, in parallel on the current rayon pool: `ids`
     /// has one list per user (a `Lists`, or a `&HistoryLists`: its weights are
     /// not read), and user u's scores (`Scores::get`) are aligned with it.
-    /// Errors: as `recommend_batch`.
+    ///
+    /// # Errors
+    ///
+    /// As [`recommend_batch`](Self::recommend_batch).
     pub fn score_batch<'a>(
         &self,
         histories: impl Into<Histories<'a>>,
@@ -366,27 +380,41 @@ impl SparseKnn {
     /// Creates view `name` (1-64 of `a-z 0-9 _ -`), or replaces it whole: a
     /// named list of item ids for later calls. The same kind and ids as now:
     /// no change, the same `version`. Ids the model doesn't have are counted
-    /// (`ViewChange::unknown`), not an error. Errors: a name outside that rule.
+    /// (`ViewChange::unknown`), not an error.
+    ///
+    /// # Errors
+    ///
+    /// A name outside that rule.
     pub fn set_view(&self, name: &str, ids: &[i64], kind: ViewKind) -> Result<ViewChange, Error> {
         self.views.set(name, kind, ids)
     }
 
     /// Adds ids to and removes ids from view `name`'s list, in one change.
-    /// Errors: no such view, an id in both `add` and `remove`.
+    ///
+    /// # Errors
+    ///
+    /// No such view, an id in both `add` and `remove`.
     pub fn update_view(&self, name: &str, update: &ViewUpdate) -> Result<ViewChange, Error> {
         self.views.update(name, update.add, update.remove)
     }
 
-    /// Removes view `name`; no such view is an error. Calls that already
-    /// started keep it.
+    /// Removes view `name`. Calls that already started keep it.
+    ///
+    /// # Errors
+    ///
+    /// No such view.
     pub fn delete_view(&self, name: &str) -> Result<(), Error> {
         self.views.delete(name)
     }
 
     /// View `name`'s list, the ids the model has, ascending, and its kind:
-    /// what `set_view` takes. For another model, set a view from your own list
+    /// what [`set_view`](Self::set_view) takes. For another model, set a view from your own list
     /// instead: an id only the other model has is missing here, so an excluded
-    /// item new to it could be recommended. Errors: no such view.
+    /// item new to it could be recommended.
+    ///
+    /// # Errors
+    ///
+    /// No such view.
     pub fn get_view(&self, name: &str) -> Result<(Vec<i64>, ViewKind), Error> {
         self.views.ids(name).map(|(kind, ids)| (ids, kind))
     }
@@ -397,33 +425,42 @@ impl SparseKnn {
     }
 
     /// Saves the model in `dir`, missing or empty (a saved model is never
-    /// replaced), for `load_model` here or `SparseKNN.load_model` in Python.
+    /// replaced), for [`load_model`](Self::load_model) here or `SparseKNN.load_model` in Python.
     /// The views are not saved: set them after the load, from your own lists
-    /// (`get_view` says why). Errors: `dir` not empty, a file system error
-    /// (`Error::Io`).
+    /// (`get_view` says why).
+    ///
+    /// # Errors
+    ///
+    /// `dir` not empty, a file system error (`Error::Io`).
     pub fn save_model(&self, dir: impl AsRef<Path>) -> Result<(), Error> {
         let written_by = concat!("similaripy-core ", env!("CARGO_PKG_VERSION"));
         self.model.save(dir.as_ref(), written_by)
     }
 
-    /// A model saved by `save_model` or by Python, read into memory and
+    /// A model saved by [`save_model`](Self::save_model) or by Python, read into memory and
     /// checked. Resource exhaustion is not guarded (a file asking for billions
     /// of items): load files you trust.
     ///
-    /// Errors: `Error::InvalidModel` on a corrupted file or a newer format;
-    /// `Error::Io` on a missing file (a directory that holds no model: its
-    /// `meta.json`).
+    /// # Errors
+    ///
+    /// `Error::InvalidModel` on a corrupted file or a newer format; `Error::Io`
+    /// on a missing file (a directory that holds no model: its `meta.json`).
     pub fn load_model(dir: impl AsRef<Path>) -> Result<Self, Error> {
         Model::load(dir.as_ref()).map(Self::from_model)
     }
 
-    /// As `load_model`, with the files mapped (Python's `mmap=True`): one copy
+    /// As [`load_model`](Self::load_model), with the files mapped (Python's `mmap=True`): one copy
     /// in the page cache, shared by every process that maps them.
     ///
+    /// # Errors
+    ///
+    /// As [`load_model`](Self::load_model).
+    ///
     /// # Safety
+    ///
     /// The saved files must not change during this call or while the model is
-    /// alive: that is undefined behaviour, the check ran on the old bytes. Save a new version
-    /// to a new directory instead.
+    /// alive: that is undefined behaviour, the check ran on the old bytes. Save
+    /// a new version to a new directory instead.
     pub unsafe fn load_model_mapped(dir: impl AsRef<Path>) -> Result<Self, Error> {
         // SAFETY: the caller's promise, the same.
         unsafe { Model::load_mapped(dir.as_ref()) }.map(Self::from_model)

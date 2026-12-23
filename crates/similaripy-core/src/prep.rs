@@ -208,8 +208,8 @@ fn par_leaves_from<I: Send, V: Send, F>(
     }
 }
 
-/// What a repeated (user, item) pair keeps in `interactions_to_urm`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What a repeated (user, item) pair keeps in [`interactions_to_urm`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[non_exhaustive]
 pub enum Duplicates {
     /// The values summed, in input order.
@@ -230,7 +230,7 @@ pub struct Interactions<'a> {
     pub users: Indices<'a>,
     /// Each event's item id.
     pub items: Indices<'a>,
-    /// Each event's value (a rating, `time_decay`'s weights); None = 1 per event.
+    /// Each event's value (a rating, [`time_decay`](crate::preprocessing::time_decay)'s weights); None = 1 per event.
     pub values: Option<Values<'a>>,
     /// Each event's timestamp.
     pub timestamps: Option<Timestamps<'a>>,
@@ -261,11 +261,12 @@ setters!(Interactions<'a> {} into { values: Values<'a>, timestamps: Timestamps<'
 /// let log = Interactions::new(&[10, 20, 10], &[7, 7, 5]);
 /// let (urm, user_ids, item_ids) = interactions_to_urm(&log, Duplicates::Sum)?;
 /// assert_eq!((user_ids, item_ids), (vec![10, 20], vec![5, 7]));
-/// assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 3], vec![0, 1, 1]));
+/// assert_eq!((urm.indptr(), urm.indices()), (&[0, 2, 3][..], &[0, 1, 1][..]));
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
-/// With `time_decay` or `rank_decay`, the weights are the values:
+/// With [`time_decay`](crate::preprocessing::time_decay) or
+/// [`rank_decay`](crate::preprocessing::rank_decay), the weights are the values:
 ///
 /// ```
 /// use similaripy_core::preprocessing::{
@@ -275,13 +276,17 @@ setters!(Interactions<'a> {} into { values: Values<'a>, timestamps: Timestamps<'
 /// let weights = time_decay(&days, Reference::At(30.0), &Decay::linear(60.0)?)?;
 /// let log = Interactions::new(&users, &items).values(&weights);
 /// let (urm, _, _) = interactions_to_urm(&log, Duplicates::Sum)?;
-/// assert_eq!(urm.data, [1.0, 0.5, 1.0]);
+/// assert_eq!(urm.data(), [1.0, 0.5, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
 /// Values are summed in f64, in input order; a pair whose value is 0 in f32
-/// isn't stored. Errors: lengths that differ, a value or timestamp not finite, more
-/// than 2^31 - 1 distinct users or items.
+/// isn't stored.
+///
+/// # Errors
+///
+/// Lengths that differ, a value or timestamp not finite, more than 2^31 - 1
+/// distinct users or items.
 pub fn interactions_to_urm(
     log: &Interactions,
     duplicates: Duplicates,
@@ -299,7 +304,7 @@ pub fn interactions_to_urm(
 
 /// One history per user, owned: the items and weights of user u (`get`) are
 /// `ids[offsets[u]..offsets[u + 1]]` with their `weights`. `&histories` goes
-/// into `SparseKnn::recommend_batch` and `score_batch` (there also as the
+/// into [`SparseKnn::recommend_batch`](crate::serving::SparseKnn::recommend_batch) and `score_batch` (there also as the
 /// items to score).
 ///
 /// Collect one from any users' lists, in the order you want: a part of
@@ -358,6 +363,9 @@ impl HistoryLists {
 }
 
 /// Each item: a user's ids and weights, as `iter` and `get` give them.
+///
+/// # Panics
+///
 /// Panics if a user hasn't one weight per id.
 impl<'a> FromIterator<(&'a [i64], &'a [f32])> for HistoryLists {
     fn from_iter<I: IntoIterator<Item = (&'a [i64], &'a [f32])>>(users: I) -> Self {
@@ -414,8 +422,9 @@ impl<'a> FromIterator<&'a Vec<i64>> for HistoryLists {
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
-/// Errors: lengths that differ, a weight not finite, more than 2^31 - 1
-/// distinct users.
+/// # Errors
+///
+/// Lengths that differ, a weight not finite, more than 2^31 - 1 distinct users.
 pub fn interactions_to_histories<'a>(
     users: impl Into<Indices<'a>>,
     items: impl Into<Indices<'a>>,
@@ -501,8 +510,12 @@ fn log_histories(
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
-/// The matrix is copied canonical first (`canonical`: duplicates summed, no
-/// zeros). Errors: `canonical`'s, `item_ids` without one id per column.
+/// The matrix is copied canonical first ([`canonical`]: duplicates summed, no
+/// zeros).
+///
+/// # Errors
+///
+/// [`canonical`]'s, `item_ids` without one id per column.
 pub fn urm_to_histories<'a>(
     urm: impl Into<Sparse<'a>>,
     item_ids: Option<&[i64]>,
@@ -663,8 +676,10 @@ fn group(
             let ts = b_t.as_deref().map(|b| &b[a..z]);
             let mut order: Vec<usize> = (0..z - a).collect();
             order.sort_by(|&x, &y| {
+                // + 0.0: -0.0 ties with 0.0
+                let time = |t: &[f64]| (t[x] + 0.0).total_cmp(&(t[y] + 0.0));
                 c[x].cmp(&c[y])
-                    .then_with(|| ts.map_or(std::cmp::Ordering::Equal, |t| t[x].total_cmp(&t[y])))
+                    .then_with(|| ts.map_or(std::cmp::Ordering::Equal, time))
             });
             let (mut oc, mut ov) = (Vec::new(), Vec::new());
             let mut g = 0;
@@ -851,7 +866,7 @@ enum Format {
 /// A caller's sparse matrix, borrowed and never trusted: CSR, CSC or COO
 /// arrays of int32 or int64 indices and float32 or float64 values, any order,
 /// duplicates and zeros allowed. Every function that reads one copies it into
-/// canonical form first (`canonical`), except `serving::SparseKnn::new`, which
+/// canonical form first ([`canonical`]), except `serving::SparseKnn::new`, which
 /// reads a CSR in place, converting only the arrays that aren't int64 offsets,
 /// int32 indices or float32 values; a result goes back in as `&csr` (or
 /// `csr.t()`, its transpose).
@@ -1008,24 +1023,61 @@ impl std::fmt::Debug for Sparse<'_> {
 
 /// A canonical CSR, as the core returns it: rows sorted by column, no
 /// duplicate columns, no stored zeros, float32 values. A result only: every
-/// function takes `&csr` as an input like any other and checks it again.
+/// function takes `&csr` as an input like any other and checks it again. Your
+/// own arrays, or changed ones, go in as a [`Sparse::csr`].
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::preprocessing::{Sparse, canonical};
+/// let m = canonical(Sparse::coo((2, 3), &[0, 0, 1], &[2, 0, 1], &[1.0, 2.0, 3.0]))?;
+/// assert_eq!(m.shape(), (2, 3));
+/// assert_eq!(m.row(0), Some((&[0, 2][..], &[2.0, 1.0][..])));
+/// // The arrays, borrowed or taken (no copy)
+/// assert_eq!(m.indptr(), [0, 2, 3]);
+/// let (indptr, indices, mut data) = m.into_parts();
+/// data[0] = 4.0;
+/// let changed = canonical(Sparse::csr((2, 3), &indptr, &indices, &data))?;
+/// # assert_eq!(changed.data(), [4.0, 1.0, 3.0]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 #[derive(Clone, PartialEq)]
-#[non_exhaustive]
 pub struct Csr {
-    /// Row offsets, length n_rows + 1, from 0 to nnz.
-    pub indptr: Vec<i64>,
-    /// The column of each entry, sorted within each row.
-    pub indices: Vec<i32>,
-    /// The value of each entry.
-    pub data: Vec<f32>,
-    /// The number of columns.
-    pub n_cols: usize,
+    pub(crate) indptr: Vec<i64>,
+    pub(crate) indices: Vec<i32>,
+    pub(crate) data: Vec<f32>,
+    pub(crate) n_cols: usize,
 }
 
 impl Csr {
     /// The number of rows.
     pub fn n_rows(&self) -> usize {
-        self.indptr.len().saturating_sub(1) // 0 once the public field is taken
+        self.indptr.len() - 1
+    }
+
+    /// The number of columns.
+    pub fn n_cols(&self) -> usize {
+        self.n_cols
+    }
+
+    /// Row offsets, length n_rows + 1, from 0 to nnz.
+    pub fn indptr(&self) -> &[i64] {
+        &self.indptr
+    }
+
+    /// The column of each entry, sorted within each row.
+    pub fn indices(&self) -> &[i32] {
+        &self.indices
+    }
+
+    /// The value of each entry.
+    pub fn data(&self) -> &[f32] {
+        &self.data
+    }
+
+    /// `(indptr, indices, data)`, no copy.
+    pub fn into_parts(self) -> (Vec<i64>, Vec<i32>, Vec<f32>) {
+        (self.indptr, self.indices, self.data)
     }
 
     /// Row r's columns and values; None past the last row.
@@ -1049,8 +1101,8 @@ impl Csr {
         self.as_sparse().t()
     }
 
-    /// This matrix as a `CsrView`. Errors: the arrays no longer fit together
-    /// (`CsrView::new`; the fields are public).
+    /// This matrix as a `CsrView`, checked (`CsrView::new`): the crate edits
+    /// the arrays in place.
     pub(crate) fn view(&self) -> Result<CsrView<'_>, Error> {
         CsrView::new(&self.indptr, &self.indices, &self.data, self.n_cols)
     }
@@ -1109,8 +1161,20 @@ impl std::fmt::Debug for Csr {
 /// (on the current rayon pool) when it is not. Peak: the output +
 /// O(rows + cols).
 ///
-/// Errors: lengths or offsets that don't match the shape, an index out of
-/// range, more than 2^31 rows or columns.
+/// # Errors
+///
+/// Lengths or offsets that don't match the shape, an index out of range, more
+/// than 2^31 rows or columns.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::preprocessing::{Sparse, canonical};
+/// // (0, 1) twice: summed. (1, 0) is 0: dropped.
+/// let m = canonical(Sparse::coo((2, 2), &[0, 0, 1], &[1, 1, 0], &[1.0, 2.0, 0.0]))?;
+/// assert_eq!((m.row(0), m.row(1)), (Some((&[1][..], &[3.0][..])), Some((&[][..], &[][..]))));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn canonical<'a>(matrix: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
     canonical_named("matrix", matrix.into())
 }
@@ -1393,6 +1457,12 @@ mod tests {
         let v32 = values.map(|v| v as f32);
         let (urm32, ..) = interactions_to_urm(&log.values(&v32), Duplicates::Last).unwrap();
         assert_eq!(urm32.data, [2.0, 8.0, 16.0, 1.0]);
+        // -0.0 and 0.0 are the same time: input order.
+        let tie = Interactions::new(&[1, 1], &[7, 7])
+            .values(&[10.0, 20.0])
+            .timestamps(&[0.0, -0.0]);
+        let last = interactions_to_urm(&tie, Duplicates::Last).unwrap().0;
+        assert_eq!(last.data, [20.0]);
         // No events: an empty matrix.
         let (urm, u, i) =
             interactions_to_urm(&Interactions::new(&[0i64; 0], &[0i32; 0]), Duplicates::Sum)
@@ -1798,14 +1868,10 @@ mod tests {
 
     #[test]
     fn csr_rows() {
-        let mut m =
-            canonical(Sparse::csr((2, 3), &[0i64, 2, 2], &[0i32, 2], &[1f32, 2.0])).unwrap();
+        let m = canonical(Sparse::csr((2, 3), &[0i64, 2, 2], &[0i32, 2], &[1f32, 2.0])).unwrap();
         assert_eq!(m.row(0), Some((&[0, 2][..], &[1.0, 2.0][..])));
         assert_eq!(m.row(1), Some((&[][..], &[][..])));
         assert_eq!((m.row(2), m.row(usize::MAX)), (None, None));
         assert!(m.clone() == m);
-        std::mem::take(&mut m.indptr); // public: a caller may take it
-        assert_eq!((m.shape(), m.row(0)), ((0, 3), None));
-        assert!(canonical(&m).is_err());
     }
 }
