@@ -11,7 +11,8 @@ First release, beside SimilariPy 1.0.0.
 - `preprocessing`: `Sparse` (a caller's CSR / CSC / COO, f32 or f64 values, i32
   or i64 indices, never trusted), `canonical` (one checked copy into a
   canonical float32 `Csr`, the result type; `&csr` goes back into any
-  function, `SparseKnn::new` included; `row(r)` reads a row, `t()` is the
+  function, `SparseKnn::new` included; `row(r)` reads a row, `indptr()` /
+  `indices()` / `data()` the arrays, `into_parts()` takes them, `t()` is the
   transpose, no copy),
   `interactions_to_urm` on an `Interactions` log (int32 or int64 ids, f32 or
   f64 values, int64 or f64 timestamps; the URM and its id maps; duplicates

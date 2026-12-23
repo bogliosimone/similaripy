@@ -31,7 +31,7 @@ use super::{invalid, refused, words};
 use crate::{Error, Reason};
 
 /// What a view's list means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewKind {
     /// Only these items can be recommended.
     Include,

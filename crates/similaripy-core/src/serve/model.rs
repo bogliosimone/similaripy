@@ -160,7 +160,7 @@ impl Model {
 /// exactly tied items comes first (the lower internal id) and float noise in
 /// the last bits (the history sums in internal order). A pure function of S
 /// and the kept columns.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Layout {
     /// The library's pick for typical recommender catalogs: `Clustered`

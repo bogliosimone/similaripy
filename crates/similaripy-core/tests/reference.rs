@@ -534,13 +534,13 @@ mod driver {
         }
         let out = res.map_err(|e| TestCaseError::fail(format!("{}: {e}", c.cfg.name)))?;
         let csr = &out;
-        prop_assert_eq!(csr.indptr.len(), r + 1);
+        prop_assert_eq!(csr.indptr().len(), r + 1);
         let (a, b, x, y) = prepare(c);
         let m = b.len();
         let thr = f64::from(p.threshold);
         for t in 0..r {
-            let got: Vec<(usize, f64)> = (csr.indptr[t] as usize..csr.indptr[t + 1] as usize)
-                .map(|j| (csr.indices[j] as usize, f64::from(csr.data[j])))
+            let got: Vec<(usize, f64)> = (csr.indptr()[t] as usize..csr.indptr()[t + 1] as usize)
+                .map(|j| (csr.indices()[j] as usize, f64::from(csr.data()[j])))
                 .collect();
             let targeted = c.targets.as_ref().is_none_or(|ts| ts.contains(&(t as i64)));
             if !targeted {
@@ -693,8 +693,8 @@ mod driver {
             1,
             "duplicate target rows computed once"
         );
-        assert_eq!(out.indptr, [0, 0, 1]);
-        assert_eq!((out.indices, out.data), (vec![0], vec![6.0]));
+        assert_eq!(out.indptr(), [0, 0, 1]);
+        assert_eq!((out.indices(), out.data()), (&[0][..], &[6.0][..]));
     }
 
     // binary + an l1 step (here the neighbor side only): the values after it
@@ -760,9 +760,9 @@ mod driver {
         let m2 = csr(&[&[1.0, 0.0], &[1.0, 1.0], &[0.0, 1.0]]);
         let run = |m1| similarity(m1, m2.sparse(), &Options::cosine()).unwrap();
         let (a, b) = (run(messy), run(clean.sparse()));
-        assert_eq!((&a.indptr, &a.indices), (&b.indptr, &b.indices));
+        assert_eq!((a.indptr(), a.indices()), (b.indptr(), b.indices()));
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&a.data), bits(&b.data));
+        assert_eq!(bits(a.data()), bits(b.data()));
         assert_eq!(a.shape(), (2, 2));
     }
 
@@ -778,8 +778,8 @@ mod driver {
         let bits = |o: Options| {
             let out = similarity(x.sparse(), y.sparse(), &o).unwrap();
             (
-                out.indices,
-                out.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                out.indices().to_vec(),
+                out.data().iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             )
         };
         let with = |shrink, base: fn() -> Options<'static>| Options { shrink, ..base() };
@@ -828,7 +828,7 @@ mod driver {
             let x = csr(&[&[1.0, 1.0, 1.0, 0.0]]);
             let y = csr(&[&[1.0], &[0.0], &[0.0], &[1.0]]);
             let out = similarity(x.sparse(), y.sparse(), &o).unwrap();
-            let got = out.data[0] as f64;
+            let got = out.data()[0] as f64;
             assert!((got - want).abs() <= 1e-6, "{name}: {got} != {want}");
         }
     }

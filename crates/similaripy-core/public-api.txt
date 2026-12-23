@@ -6,10 +6,13 @@ pub similaripy_core::normalization::Axis::Rows
 impl core::clone::Clone for similaripy_core::normalization::Axis
 pub fn similaripy_core::normalization::Axis::clone(&self) -> Self
 impl core::clone::TrivialClone for similaripy_core::normalization::Axis
+impl core::cmp::Eq for similaripy_core::normalization::Axis
 impl core::cmp::PartialEq for similaripy_core::normalization::Axis
 pub fn similaripy_core::normalization::Axis::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::normalization::Axis
 pub fn similaripy_core::normalization::Axis::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::normalization::Axis
+pub fn similaripy_core::normalization::Axis::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::normalization::Axis
 impl core::marker::StructuralPartialEq for similaripy_core::normalization::Axis
 impl core::marker::Freeze for similaripy_core::normalization::Axis
@@ -29,10 +32,13 @@ pub similaripy_core::normalization::IdfMode::Unary
 impl core::clone::Clone for similaripy_core::normalization::IdfMode
 pub fn similaripy_core::normalization::IdfMode::clone(&self) -> Self
 impl core::clone::TrivialClone for similaripy_core::normalization::IdfMode
+impl core::cmp::Eq for similaripy_core::normalization::IdfMode
 impl core::cmp::PartialEq for similaripy_core::normalization::IdfMode
 pub fn similaripy_core::normalization::IdfMode::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::normalization::IdfMode
 pub fn similaripy_core::normalization::IdfMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::normalization::IdfMode
+pub fn similaripy_core::normalization::IdfMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::normalization::IdfMode
 impl core::marker::StructuralPartialEq for similaripy_core::normalization::IdfMode
 impl core::marker::Freeze for similaripy_core::normalization::IdfMode
@@ -49,10 +55,13 @@ pub similaripy_core::normalization::Norm::Max
 impl core::clone::Clone for similaripy_core::normalization::Norm
 pub fn similaripy_core::normalization::Norm::clone(&self) -> Self
 impl core::clone::TrivialClone for similaripy_core::normalization::Norm
+impl core::cmp::Eq for similaripy_core::normalization::Norm
 impl core::cmp::PartialEq for similaripy_core::normalization::Norm
 pub fn similaripy_core::normalization::Norm::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::normalization::Norm
 pub fn similaripy_core::normalization::Norm::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::normalization::Norm
+pub fn similaripy_core::normalization::Norm::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::normalization::Norm
 impl core::marker::StructuralPartialEq for similaripy_core::normalization::Norm
 impl core::marker::Freeze for similaripy_core::normalization::Norm
@@ -71,10 +80,13 @@ pub similaripy_core::normalization::TfMode::Sqrt
 impl core::clone::Clone for similaripy_core::normalization::TfMode
 pub fn similaripy_core::normalization::TfMode::clone(&self) -> Self
 impl core::clone::TrivialClone for similaripy_core::normalization::TfMode
+impl core::cmp::Eq for similaripy_core::normalization::TfMode
 impl core::cmp::PartialEq for similaripy_core::normalization::TfMode
 pub fn similaripy_core::normalization::TfMode::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::normalization::TfMode
 pub fn similaripy_core::normalization::TfMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::normalization::TfMode
+pub fn similaripy_core::normalization::TfMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::normalization::TfMode
 impl core::marker::StructuralPartialEq for similaripy_core::normalization::TfMode
 impl core::marker::Freeze for similaripy_core::normalization::TfMode
@@ -159,6 +171,8 @@ impl core::cmp::PartialEq for similaripy_core::preprocessing::Duplicates
 pub fn similaripy_core::preprocessing::Duplicates::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::preprocessing::Duplicates
 pub fn similaripy_core::preprocessing::Duplicates::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::preprocessing::Duplicates
+pub fn similaripy_core::preprocessing::Duplicates::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::preprocessing::Duplicates
 impl core::marker::StructuralPartialEq for similaripy_core::preprocessing::Duplicates
 impl core::marker::Freeze for similaripy_core::preprocessing::Duplicates
@@ -270,13 +284,14 @@ impl<'a> core::marker::Unpin for similaripy_core::preprocessing::Values<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Values<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Values<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Values<'a>
-#[non_exhaustive] pub struct similaripy_core::preprocessing::Csr
-pub similaripy_core::preprocessing::Csr::data: alloc::vec::Vec<f32>
-pub similaripy_core::preprocessing::Csr::indices: alloc::vec::Vec<i32>
-pub similaripy_core::preprocessing::Csr::indptr: alloc::vec::Vec<i64>
-pub similaripy_core::preprocessing::Csr::n_cols: usize
+pub struct similaripy_core::preprocessing::Csr
 impl similaripy_core::preprocessing::Csr
 pub fn similaripy_core::preprocessing::Csr::as_sparse(&self) -> similaripy_core::preprocessing::Sparse<'_>
+pub fn similaripy_core::preprocessing::Csr::data(&self) -> &[f32]
+pub fn similaripy_core::preprocessing::Csr::indices(&self) -> &[i32]
+pub fn similaripy_core::preprocessing::Csr::indptr(&self) -> &[i64]
+pub fn similaripy_core::preprocessing::Csr::into_parts(self) -> (alloc::vec::Vec<i64>, alloc::vec::Vec<i32>, alloc::vec::Vec<f32>)
+pub fn similaripy_core::preprocessing::Csr::n_cols(&self) -> usize
 pub fn similaripy_core::preprocessing::Csr::n_rows(&self) -> usize
 pub fn similaripy_core::preprocessing::Csr::row(&self, usize) -> core::option::Option<(&[i32], &[f32])>
 pub fn similaripy_core::preprocessing::Csr::shape(&self) -> (usize, usize)
@@ -439,6 +454,8 @@ impl core::default::Default for similaripy_core::serving::Layout
 pub fn similaripy_core::serving::Layout::default() -> Self
 impl core::fmt::Debug for similaripy_core::serving::Layout
 pub fn similaripy_core::serving::Layout::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::serving::Layout
+pub fn similaripy_core::serving::Layout::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::serving::Layout
 impl core::marker::StructuralPartialEq for similaripy_core::serving::Layout
 impl core::marker::Freeze for similaripy_core::serving::Layout
@@ -461,6 +478,8 @@ impl core::cmp::PartialEq for similaripy_core::serving::ViewKind
 pub fn similaripy_core::serving::ViewKind::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::serving::ViewKind
 pub fn similaripy_core::serving::ViewKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::serving::ViewKind
+pub fn similaripy_core::serving::ViewKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::serving::ViewKind
 impl core::marker::StructuralPartialEq for similaripy_core::serving::ViewKind
 impl core::str::traits::FromStr for similaripy_core::serving::ViewKind
@@ -1047,6 +1066,8 @@ impl core::default::Default for similaripy_core::similarity::ColumnOrder
 pub fn similaripy_core::similarity::ColumnOrder::default() -> Self
 impl core::fmt::Debug for similaripy_core::similarity::ColumnOrder
 pub fn similaripy_core::similarity::ColumnOrder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::similarity::ColumnOrder
+pub fn similaripy_core::similarity::ColumnOrder::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::similarity::ColumnOrder
 impl core::marker::StructuralPartialEq for similaripy_core::similarity::ColumnOrder
 impl core::marker::Freeze for similaripy_core::similarity::ColumnOrder
@@ -1069,6 +1090,8 @@ impl core::default::Default for similaripy_core::similarity::InputNorm
 pub fn similaripy_core::similarity::InputNorm::default() -> Self
 impl core::fmt::Debug for similaripy_core::similarity::InputNorm
 pub fn similaripy_core::similarity::InputNorm::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::similarity::InputNorm
+pub fn similaripy_core::similarity::InputNorm::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::similarity::InputNorm
 impl core::marker::StructuralPartialEq for similaripy_core::similarity::InputNorm
 impl core::marker::Freeze for similaripy_core::similarity::InputNorm
@@ -1091,6 +1114,8 @@ impl core::cmp::PartialEq for similaripy_core::similarity::Phase
 pub fn similaripy_core::similarity::Phase::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::similarity::Phase
 pub fn similaripy_core::similarity::Phase::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::similarity::Phase
+pub fn similaripy_core::similarity::Phase::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::similarity::Phase
 impl core::marker::StructuralPartialEq for similaripy_core::similarity::Phase
 impl core::marker::Freeze for similaripy_core::similarity::Phase
@@ -1255,6 +1280,8 @@ impl core::default::Default for similaripy_core::BlockSize
 pub fn similaripy_core::BlockSize::default() -> Self
 impl core::fmt::Debug for similaripy_core::BlockSize
 pub fn similaripy_core::BlockSize::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::BlockSize
+pub fn similaripy_core::BlockSize::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::BlockSize
 impl core::marker::StructuralPartialEq for similaripy_core::BlockSize
 impl core::marker::Freeze for similaripy_core::BlockSize
@@ -1301,6 +1328,8 @@ impl core::cmp::PartialEq for similaripy_core::Reason
 pub fn similaripy_core::Reason::eq(&self, &Self) -> bool
 impl core::fmt::Debug for similaripy_core::Reason
 pub fn similaripy_core::Reason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for similaripy_core::Reason
+pub fn similaripy_core::Reason::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for similaripy_core::Reason
 impl core::marker::StructuralPartialEq for similaripy_core::Reason
 impl core::marker::Freeze for similaripy_core::Reason

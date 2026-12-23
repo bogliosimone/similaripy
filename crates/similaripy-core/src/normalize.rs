@@ -20,7 +20,7 @@ use crate::setters::setters;
 
 /// What a normalization treats as one vector (a document, for the term
 /// weightings): each row (Python's `axis=1`) or each column (`axis=0`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Axis {
     /// Each row (`axis=1`).
     Rows,
@@ -28,8 +28,8 @@ pub enum Axis {
     Cols,
 }
 
-/// The norm `normalize` divides by.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The norm [`normalize`] divides by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Norm {
     /// The sum of |x|.
@@ -41,7 +41,7 @@ pub enum Norm {
 }
 
 /// The term frequency of a value `x` in a document (`tf_mode`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TfMode {
     /// 1 for a stored value.
@@ -58,7 +58,7 @@ pub enum TfMode {
 
 /// The inverse document frequency of a term in `N` documents, `df` of
 /// which hold it (`idf_mode`); logs in `logbase`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum IdfMode {
     /// 1 (no IDF).
@@ -84,7 +84,8 @@ pub enum IdfMode {
 ///
 /// # Errors
 ///
-/// An input `canonical` rejects, a value not finite.
+/// An input [`canonical`](crate::preprocessing::canonical) rejects,
+/// a value not finite.
 ///
 /// # Examples
 ///
@@ -92,7 +93,7 @@ pub enum IdfMode {
 /// use similaripy_core::normalization::{Axis, Norm, normalize};
 /// use similaripy_core::preprocessing::Sparse;
 /// let x = Sparse::coo((1, 2), &[0, 0], &[0, 1], &[1.0, 3.0]);
-/// assert_eq!(normalize(x, Axis::Rows, Norm::L1)?.data, [0.25, 0.75]);
+/// assert_eq!(normalize(x, Axis::Rows, Norm::L1)?.data(), [0.25, 0.75]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub fn normalize<'a>(x: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
@@ -112,8 +113,18 @@ fn normalize_sparse(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
 ///
 /// # Errors
 ///
-/// An input `canonical` rejects, a value not finite (checked before the values
-/// become 1).
+/// An input [`canonical`](crate::preprocessing::canonical) rejects,
+/// a value not finite (checked before the values become 1).
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::normalization::binarize;
+/// use similaripy_core::preprocessing::Sparse;
+/// let x = Sparse::coo((1, 2), &[0, 0], &[0, 1], &[5.0, 3.0]);
+/// assert_eq!(binarize(x)?.data(), [1.0, 1.0]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn binarize<'a>(x: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
     binarize_sparse(x.into())
 }
@@ -239,8 +250,20 @@ setters!(Bm25 {
 ///
 /// # Errors
 ///
-/// `logbase` not finite or <= 1, an input `canonical` rejects, a value not
-/// finite or < 0.
+/// `logbase` not finite or <= 1, an input
+/// [`canonical`](crate::preprocessing::canonical) rejects, a value not finite
+/// or < 0.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::normalization::{Axis, Tfidf, tfidf};
+/// use similaripy_core::preprocessing::Sparse;
+/// let x = Sparse::coo((4, 2), &[0, 0, 1], &[0, 1, 0], &[1.0, 1.0, 1.0]);
+/// let w = tfidf(x, Axis::Rows, &Tfidf::default())?;
+/// assert!(w.data()[1] > w.data()[0]); // column 1 is the rarer one
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn tfidf<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     tfidf_sparse(x.into(), axis, w)
 }
@@ -268,7 +291,8 @@ fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
 /// # Errors
 ///
 /// `logbase` not finite or <= 1, `k1` or `delta` not finite or < 0, `b` outside
-/// [0, 1], an input `canonical` rejects, a value not finite or < 0.
+/// \[0, 1\], an input [`canonical`](crate::preprocessing::canonical)
+/// rejects, a value not finite or < 0.
 ///
 /// # Examples
 ///
@@ -277,7 +301,7 @@ fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
 /// use similaripy_core::preprocessing::Sparse;
 /// let x = Sparse::coo((2, 2), &[0, 0, 1], &[0, 1, 0], &[1.0, 1.0, 1.0]);
 /// let w = bm25(x, Axis::Rows, &Bm25::default().k1(1.5))?;
-/// assert!(w.data[1] > w.data[0]); // column 1 is the rarer one
+/// assert!(w.data()[1] > w.data()[0]); // column 1 is the rarer one
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub fn bm25<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
@@ -506,7 +530,7 @@ impl Decay {
     }
 }
 
-/// Where `time_decay` counts an event's age from.
+/// Where [`time_decay`] counts an event's age from.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum Reference<'a> {
@@ -579,7 +603,7 @@ fn time_weights(
     decay.weights(&ages)
 }
 
-/// The events `rank_decay` ranks: `users`, `timestamps` or both, one per
+/// The events [`rank_decay`] ranks: `users`, `timestamps` or both, one per
 /// event. A log: `Events::default().users(&users).timestamps(&timestamps)`;
 /// one history: `Events::default().timestamps(&timestamps)`.
 #[derive(Clone, Copy, Debug, Default)]

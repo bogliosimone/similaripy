@@ -145,10 +145,11 @@ pub(crate) fn arrays(
     Bound<'_, PyArray1<i32>>,
     Bound<'_, PyArray1<f32>>,
 ) {
+    let (indptr, indices, data) = m.into_parts();
     (
-        m.indptr.into_pyarray(py),
-        m.indices.into_pyarray(py),
-        m.data.into_pyarray(py),
+        indptr.into_pyarray(py),
+        indices.into_pyarray(py),
+        data.into_pyarray(py),
     )
 }
 
@@ -355,12 +356,8 @@ pub(crate) fn similarity<'py>(
     let (s, kernel_seconds) = py
         .detach(|| with_pool(num_threads, || core::similarity_timed(s1, s2, &o, bar)))
         .map_err(to_py)?;
-    Ok((
-        s.indptr.into_pyarray(py),
-        s.indices.into_pyarray(py),
-        s.data.into_pyarray(py),
-        kernel_seconds,
-    ))
+    let (indptr, indices, data) = arrays(py, s);
+    Ok((indptr, indices, data, kernel_seconds))
 }
 
 /// The `s_plus` weights of the Rust preset `name` (`Options::cosine()`, ...):

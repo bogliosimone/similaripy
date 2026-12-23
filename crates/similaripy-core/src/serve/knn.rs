@@ -99,7 +99,7 @@ impl<'a> From<&'a HistoryLists> for Lists<'a> {
     }
 }
 
-/// The options of `SparseKnn::recommend` and `recommend_batch` (there, for
+/// The options of [`SparseKnn::recommend`] and [`SparseKnn::recommend_batch`] (there, for
 /// every user); the defaults are Python's.
 #[derive(Clone, Copy, Debug)]
 pub struct RecommendOptions<'a> {
@@ -280,13 +280,13 @@ impl SparseKnn {
         Ok((ids, scores))
     }
 
-    /// `recommend` for many users, in parallel on the current rayon pool:
+    /// [`recommend`](Self::recommend) for many users, in parallel on the current rayon pool:
     /// user u's answer (`ScoredLists::get`) is the single call's, bit for bit
     /// (unsorted: maybe in another order). One bad history fails the call.
     ///
     /// # Errors
     ///
-    /// As `recommend`, and `Lists` offsets that don't fit its ids.
+    /// As [`recommend`](Self::recommend), and `Lists` offsets that don't fit its ids.
     pub fn recommend_batch<'a>(
         &self,
         histories: impl Into<Histories<'a>>,
@@ -323,7 +323,7 @@ impl SparseKnn {
     ///
     /// # Errors
     ///
-    /// As `recommend`.
+    /// As [`recommend`](Self::recommend).
     pub fn score<'a>(
         &self,
         history: impl Into<History<'a>>,
@@ -345,13 +345,13 @@ impl SparseKnn {
         score(&self.model, self.block, &req)
     }
 
-    /// `score` for many users, in parallel on the current rayon pool: `ids`
+    /// [`score`](Self::score) for many users, in parallel on the current rayon pool: `ids`
     /// has one list per user (a `Lists`, or a `&HistoryLists`: its weights are
     /// not read), and user u's scores (`Scores::get`) are aligned with it.
     ///
     /// # Errors
     ///
-    /// As `recommend_batch`.
+    /// As [`recommend_batch`](Self::recommend_batch).
     pub fn score_batch<'a>(
         &self,
         histories: impl Into<Histories<'a>>,
@@ -408,7 +408,7 @@ impl SparseKnn {
     }
 
     /// View `name`'s list, the ids the model has, ascending, and its kind:
-    /// what `set_view` takes. For another model, set a view from your own list
+    /// what [`set_view`](Self::set_view) takes. For another model, set a view from your own list
     /// instead: an id only the other model has is missing here, so an excluded
     /// item new to it could be recommended.
     ///
@@ -425,7 +425,7 @@ impl SparseKnn {
     }
 
     /// Saves the model in `dir`, missing or empty (a saved model is never
-    /// replaced), for `load_model` here or `SparseKNN.load_model` in Python.
+    /// replaced), for [`load_model`](Self::load_model) here or `SparseKNN.load_model` in Python.
     /// The views are not saved: set them after the load, from your own lists
     /// (`get_view` says why).
     ///
@@ -437,7 +437,7 @@ impl SparseKnn {
         self.model.save(dir.as_ref(), written_by)
     }
 
-    /// A model saved by `save_model` or by Python, read into memory and
+    /// A model saved by [`save_model`](Self::save_model) or by Python, read into memory and
     /// checked. Resource exhaustion is not guarded (a file asking for billions
     /// of items): load files you trust.
     ///
@@ -449,12 +449,12 @@ impl SparseKnn {
         Model::load(dir.as_ref()).map(Self::from_model)
     }
 
-    /// As `load_model`, with the files mapped (Python's `mmap=True`): one copy
+    /// As [`load_model`](Self::load_model), with the files mapped (Python's `mmap=True`): one copy
     /// in the page cache, shared by every process that maps them.
     ///
     /// # Errors
     ///
-    /// As `load_model`.
+    /// As [`load_model`](Self::load_model).
     ///
     /// # Safety
     ///
