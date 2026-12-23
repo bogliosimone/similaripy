@@ -233,7 +233,7 @@ pub struct Interactions<'a> {
     /// Each event's value (a rating, `time_decay`'s weights); None = 1 per event.
     pub values: Option<Values<'a>>,
     /// Each event's timestamp.
-    pub timestamps: Option<&'a [f64]>,
+    pub timestamps: Option<Timestamps<'a>>,
 }
 
 impl<'a> Interactions<'a> {
@@ -247,16 +247,9 @@ impl<'a> Interactions<'a> {
             timestamps: None,
         }
     }
-
-    /// Sets [`values`](field@Self::values): `&[f64]` or `&[f32]`.
-    #[must_use]
-    pub fn values(mut self, values: impl Into<Values<'a>>) -> Self {
-        self.values = Some(values.into());
-        self
-    }
 }
 
-setters!(Interactions<'a> {} opt { timestamps: &'a [f64] });
+setters!(Interactions<'a> {} into { values: Values<'a>, timestamps: Timestamps<'a> });
 
 /// The user-item matrix (URM) of a log in your own ids, with the id maps:
 /// `(urm, user_ids, item_ids)`, where row `u` is `user_ids[u]` and column `j`
@@ -293,19 +286,14 @@ pub fn interactions_to_urm(
     log: &Interactions,
     duplicates: Duplicates,
 ) -> Result<(Csr, Vec<i64>, Vec<i64>), Error> {
+    let timestamps = log.timestamps.map(|t| t.to_f64());
+    let timestamps = timestamps.as_deref();
     // Before the ids are numbered (fail fast).
-    check_events(log.users.len(), log.items.len(), log.values, log.timestamps)?;
+    check_events(log.users.len(), log.items.len(), log.values, timestamps)?;
     let (user_ids, users) = codes("users", log.users)?;
     let (item_ids, items) = codes("items", log.items)?;
     let shape = (user_ids.len(), item_ids.len());
-    let urm = group(
-        &users,
-        &items,
-        log.values,
-        log.timestamps,
-        shape,
-        duplicates,
-    );
+    let urm = group(&users, &items, log.values, timestamps, shape, duplicates);
     Ok((urm, user_ids, item_ids))
 }
 
@@ -324,6 +312,21 @@ pub struct HistoryLists {
 }
 
 impl HistoryLists {
+    /// The number of users (`ids.len()`: the events).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// No users.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every user's items and weights, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[i64], &[f32])> {
+        (0..self.len()).map_while(|u| self.get(u))
+    }
+
     /// User u's items and weights; None past the last user.
     pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
@@ -449,7 +452,7 @@ fn urm_histories(urm: Sparse, item_ids: Option<&[i64]>) -> Result<HistoryLists, 
             ids.len()
         )));
     }
-    let urm = canonical_sparse(urm)?;
+    let urm = canonical_named("urm", urm)?;
     let id = |&c: &i32| item_ids.map_or(c.into(), |ids| ids[c as usize]);
     Ok(HistoryLists {
         ids: urm.indices.par_iter().map(id).collect(),
@@ -658,6 +661,18 @@ pub enum Values<'a> {
     F64(&'a [f64]),
 }
 
+/// A caller's timestamps, in any one unit: int64 (epoch seconds, ms, ...) or
+/// float64. Read as float64: whole numbers are exact up to 2^53 (epoch
+/// microseconds fit, nanoseconds are rounded to 256).
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum Timestamps<'a> {
+    /// int64 timestamps.
+    I64(&'a [i64]),
+    /// float64 timestamps.
+    F64(&'a [f64]),
+}
+
 macro_rules! from_slices {
     ($t:ident, $v:ident, $x:ty) => {
         impl<'a> From<&'a [$x]> for $t<'a> {
@@ -681,6 +696,18 @@ from_slices!(Indices, I32, i32);
 from_slices!(Indices, I64, i64);
 from_slices!(Values, F32, f32);
 from_slices!(Values, F64, f64);
+from_slices!(Timestamps, I64, i64);
+from_slices!(Timestamps, F64, f64);
+
+impl<'a> Timestamps<'a> {
+    /// int64: one converted copy.
+    pub(crate) fn to_f64(self) -> Cow<'a, [f64]> {
+        match self {
+            Self::I64(s) => s.iter().map(|&t| t as f64).collect(),
+            Self::F64(s) => s.into(),
+        }
+    }
+}
 
 impl Indices<'_> {
     pub(crate) fn len(&self) -> usize {
@@ -735,6 +762,16 @@ impl std::fmt::Debug for Values<'_> {
             "f64"
         };
         write!(f, "{w}[{}]", self.len())
+    }
+}
+
+/// Width and length only (a log can be gigabytes).
+impl std::fmt::Debug for Timestamps<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::I64(s) => write!(f, "i64[{}]", s.len()),
+            Self::F64(s) => write!(f, "f64[{}]", s.len()),
+        }
     }
 }
 
@@ -860,16 +897,17 @@ impl<'a> Sparse<'a> {
     /// `f` on this matrix as a checked `CsrView` (any row order). A CSR is
     /// read in place: only an array of another type than the core's (int64
     /// offsets, int32 indices, float32 values) is converted, freed after `f`.
-    /// Other formats: one canonical copy.
+    /// Other formats: one canonical copy. `name`: this matrix in the errors.
     pub(crate) fn with_csr_view<T>(
         &self,
+        name: &str,
         f: impl FnOnce(CsrView) -> Result<T, Error>,
     ) -> Result<T, Error> {
         if self.format != Format::Csr {
-            return f(canonical_sparse(*self)?.view()?);
+            return f(canonical_named(name, *self)?.view()?);
         }
         let (n_rows, n_cols) = self.shape;
-        let bad = |m: &str| Err(Error::InvalidInput(format!("csr: {m}")));
+        let bad = |m: &str| Err(Error::InvalidInput(format!("{name}: {m}")));
         let indptr: Cow<[i64]> = match self.major {
             Indices::I32(p) => p.iter().map(|&p| p.into()).collect(),
             Indices::I64(p) => p.into(),
@@ -887,7 +925,7 @@ impl<'a> Sparse<'a> {
             Values::F32(d) => d.into(),
             Values::F64(d) => d.iter().map(|&v| v as f32).collect(),
         };
-        f(CsrView::new(&indptr, &indices, &data, n_cols)?)
+        f(CsrView::named(name, &indptr, &indices, &data, n_cols)?)
     }
 }
 
@@ -905,6 +943,7 @@ impl std::fmt::Debug for Sparse<'_> {
 /// A canonical CSR, as the core returns it: rows sorted by column, no
 /// duplicate columns, no stored zeros, float32 values. A result only: every
 /// function takes `&csr` as an input like any other and checks it again.
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Csr {
     /// Row offsets, length n_rows + 1, from 0 to nnz.
@@ -920,7 +959,13 @@ pub struct Csr {
 impl Csr {
     /// The number of rows.
     pub fn n_rows(&self) -> usize {
-        self.indptr.len() - 1
+        self.indptr.len().saturating_sub(1) // 0 once the public field is taken
+    }
+
+    /// Row r's columns and values; None past the last row.
+    pub fn row(&self, r: usize) -> Option<(&[i32], &[f32])> {
+        let r = *self.indptr.get(r)? as usize..*self.indptr.get(r.checked_add(1)?)? as usize;
+        Some((self.indices.get(r.clone())?, self.data.get(r)?))
     }
 
     /// `(n_rows, n_cols)`.
@@ -968,9 +1013,9 @@ impl Csr {
 }
 
 /// `Csr::as_sparse`: a result goes into any function as `&csr`.
-/// The functions that take it only convert, then call a private `*_sparse`
-/// that is not generic: compiled here, optimized as this crate is, not in the
-/// caller's crate (a debug build there ran `similarity` 4x slower).
+// The functions that take it only convert, then call a private one that is
+// not generic: compiled here, optimized as this crate is, not in the
+// caller's crate (a debug build there ran `similarity` 4x slower).
 impl<'a> From<&'a Csr> for Sparse<'a> {
     fn from(m: &'a Csr) -> Self {
         m.as_sparse()
@@ -995,38 +1040,40 @@ impl std::fmt::Debug for Csr {
 /// scipy's `tocsr`): CSC rows come out sorted with duplicates in stored order,
 /// COO rows keep their stored order. Then the copy is checked (rows strictly
 /// increasing, no zeros: one parallel pass) and made canonical
-/// (`canonicalize_rows`, on the current rayon pool) when it is not. Peak: the
-/// output + O(rows + cols). The bindings call it with the GIL released: under
-/// free-threading, a concurrent write to the input arrays races the copy.
+/// (on the current rayon pool) when it is not. Peak: the output +
+/// O(rows + cols).
 ///
 /// Errors: lengths or offsets that don't match the shape, an index out of
-/// range, more than 2^31 columns.
-pub fn canonical<'a>(m: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
-    canonical_sparse(m.into())
+/// range, more than 2^31 rows or columns.
+pub fn canonical<'a>(matrix: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
+    canonical_named("matrix", matrix.into())
 }
 
-fn canonical_sparse(m: Sparse) -> Result<Csr, Error> {
+/// `canonical` with the matrix's `name` in the errors: the caller's argument.
+/// The bindings call it with the GIL released: under free-threading, a
+/// concurrent write to the input arrays races the copy.
+pub(crate) fn canonical_named(name: &str, m: Sparse) -> Result<Csr, Error> {
     match m.major {
-        Indices::I32(p) => with_minor(&m, p),
-        Indices::I64(p) => with_minor(&m, p),
+        Indices::I32(p) => with_minor(name, &m, p),
+        Indices::I64(p) => with_minor(name, &m, p),
     }
 }
 
-fn with_minor<P: Copy + Into<i64>>(m: &Sparse, major: &[P]) -> Result<Csr, Error> {
+fn with_minor<P: Copy + Into<i64>>(name: &str, m: &Sparse, major: &[P]) -> Result<Csr, Error> {
     match m.minor {
-        Indices::I32(i) => with_data(m, major, i),
-        Indices::I64(i) => with_data(m, major, i),
+        Indices::I32(i) => with_data(name, m, major, i),
+        Indices::I64(i) => with_data(name, m, major, i),
     }
 }
 
-fn with_data<P, I>(m: &Sparse, major: &[P], minor: &[I]) -> Result<Csr, Error>
+fn with_data<P, I>(name: &str, m: &Sparse, major: &[P], minor: &[I]) -> Result<Csr, Error>
 where
     P: Copy + Into<i64>,
     I: Copy + Into<i64>,
 {
     match m.data {
-        Values::F32(d) => copy(m.format, m.shape, major, minor, d),
-        Values::F64(d) => copy(m.format, m.shape, major, minor, d),
+        Values::F32(d) => copy(name, m.format, m.shape, major, minor, d),
+        Values::F64(d) => copy(name, m.format, m.shape, major, minor, d),
     }
 }
 
@@ -1035,6 +1082,7 @@ fn in_range<I: Copy + Into<i64>>(ids: &[I], n: usize) -> bool {
 }
 
 fn copy<P, I, V>(
+    name: &str,
     format: Format,
     (n_rows, n_cols): (usize, usize),
     major: &[P],
@@ -1046,9 +1094,13 @@ where
     I: Copy + Into<i64>,
     V: Copy + Into<f64>,
 {
-    let bad = |m: &str| Error::InvalidInput(format!("canonical: {m}"));
+    let bad = |m: &str| Error::InvalidInput(format!("{name}: {m}"));
     if n_cols > i32::MAX as usize + 1 {
         return Err(bad("more than 2^31 columns (column ids are int32)"));
+    }
+    // A COO can claim any number: the copy allocates n_rows + 1 offsets.
+    if n_rows > i32::MAX as usize + 1 {
+        return Err(bad("more than 2^31 rows (row ids are int32)"));
     }
     let cast = |v: &V| (*v).into() as f32;
     let (mut indptr, mut indices, mut data) = match format {
@@ -1059,7 +1111,7 @@ where
             return Err(bad("rows, cols and data must have the same length"));
         }
         Format::Csr => {
-            let indptr = offsets(major, n_rows, minor.len())?;
+            let indptr = offsets(name, major, n_rows, minor.len())?;
             if !in_range(minor, n_cols) {
                 return Err(bad("column index out of range"));
             }
@@ -1067,7 +1119,7 @@ where
             (indptr, indices, data.iter().map(cast).collect())
         }
         Format::Csc => {
-            let colptr = offsets(major, n_cols, minor.len())?;
+            let colptr = offsets(name, major, n_cols, minor.len())?;
             if !in_range(minor, n_rows) {
                 return Err(bad("row index out of range"));
             }
@@ -1123,14 +1175,19 @@ fn is_canonical(indptr: &[i64], indices: &[i32], data: &[f32]) -> bool {
 }
 
 /// A caller's `n_major + 1` offsets widened to i64 and checked (`check_indptr`).
-fn offsets<I: Copy + Into<i64>>(ptr: &[I], n_major: usize, nnz: usize) -> Result<Vec<i64>, Error> {
+fn offsets<I: Copy + Into<i64>>(
+    name: &str,
+    ptr: &[I],
+    n_major: usize,
+    nnz: usize,
+) -> Result<Vec<i64>, Error> {
     if ptr.len() != n_major + 1 {
-        return Err(Error::InvalidInput(
-            "canonical: len(indptr) != n + 1".into(),
-        ));
+        return Err(Error::InvalidInput(format!(
+            "{name}: len(indptr) != {n_major} + 1"
+        )));
     }
     let ptr: Vec<i64> = ptr.iter().map(|&p| p.into()).collect();
-    check_indptr("canonical", &ptr, nnz)?;
+    check_indptr(name, &ptr, nnz)?;
     Ok(ptr)
 }
 
@@ -1264,7 +1321,9 @@ mod tests {
         assert_eq!(urm.shape(), (2, 3));
         assert_eq!((urm.indptr, urm.indices), (vec![0, 2, 4], vec![0, 1, 1, 2]));
         assert_eq!(urm.data, [2.0, 8.0, 16.0, 1.0]);
-        // float32 values: the same matrix.
+        // int64 timestamps, float32 values: the same matrix.
+        let t64 = t.map(|t| t as i64);
+        let log = log.timestamps(&t64);
         let v32 = values.map(|v| v as f32);
         let (urm32, ..) = interactions_to_urm(&log.values(&v32), Duplicates::Last).unwrap();
         assert_eq!(urm32.data, [2.0, 8.0, 16.0, 1.0]);
@@ -1658,5 +1717,29 @@ mod tests {
         assert!(coo((1, 2), &[0], &[0, 0], &d).is_err());
         assert!(coo((1, (1 << 31) + 1), &[], &[], &[]).is_err()); // > 2^31 columns
         assert!(coo((1, 1 << 31), &[], &[], &[]).is_ok());
+        // Rows claimed by the shape alone: refused before they are allocated.
+        for n_rows in [(1 << 31) + 1, 1 << 45, usize::MAX] {
+            for r in [
+                coo((n_rows, 3), &[], &[], &[]),
+                csr((n_rows, 3), &[0], &[], &[]),
+                csc((n_rows, 3), &[0; 4], &[], &[]),
+            ] {
+                let e = r.unwrap_err().to_string();
+                assert!(e.contains("matrix: more than 2^31 rows"), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn csr_rows() {
+        let mut m =
+            canonical(Sparse::csr((2, 3), &[0i64, 2, 2], &[0i32, 2], &[1f32, 2.0])).unwrap();
+        assert_eq!(m.row(0), Some((&[0, 2][..], &[1.0, 2.0][..])));
+        assert_eq!(m.row(1), Some((&[][..], &[][..])));
+        assert_eq!((m.row(2), m.row(usize::MAX)), (None, None));
+        assert!(m.clone() == m);
+        std::mem::take(&mut m.indptr); // public: a caller may take it
+        assert_eq!((m.shape(), m.row(0)), ((0, 3), None));
+        assert!(canonical(&m).is_err());
     }
 }

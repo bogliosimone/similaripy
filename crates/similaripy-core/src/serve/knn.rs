@@ -345,7 +345,8 @@ impl SparseKnn {
 
     /// Creates view `name` (1-64 of `a-z 0-9 _ -`), or replaces it whole: a
     /// named list of item ids for later calls. The same kind and ids as now:
-    /// no change, the same `version`.
+    /// no change, the same `version`. Ids the model doesn't have are counted
+    /// (`ViewChange::unknown`), not an error. Errors: a name outside that rule.
     pub fn set_view(&self, name: &str, ids: &[i64], kind: ViewKind) -> Result<ViewChange, Error> {
         self.views.set(name, kind, ids)
     }
@@ -363,7 +364,7 @@ impl SparseKnn {
     }
 
     /// View `name`'s list, the ids the model has, ascending, and its kind:
-    /// what `set_view` takes.
+    /// what `set_view` takes. Errors: no such view.
     pub fn get_view(&self, name: &str) -> Result<(Vec<i64>, ViewKind), Error> {
         self.views.ids(name).map(|(kind, ids)| (ids, kind))
     }
@@ -375,7 +376,8 @@ impl SparseKnn {
 
     /// Saves the model in `dir`, missing or empty (a saved model is never
     /// replaced), for `load_model` here or `SparseKNN.load_model` in Python.
-    /// The views are not saved: set them after the load.
+    /// The views are not saved: set them after the load. Errors: `dir` not
+    /// empty, a file system error (`Error::Io`).
     pub fn save_model(&self, dir: impl AsRef<Path>) -> Result<(), Error> {
         let written_by = concat!("similaripy-core ", env!("CARGO_PKG_VERSION"));
         self.model.save(dir.as_ref(), written_by)
@@ -395,8 +397,8 @@ impl SparseKnn {
     /// in the page cache, shared by every process that maps them.
     ///
     /// # Safety
-    /// The saved files must not change while the model is alive: that is
-    /// undefined behaviour, the check ran on the old bytes. Save a new version
+    /// The saved files must not change during this call or while the model is
+    /// alive: that is undefined behaviour, the check ran on the old bytes. Save a new version
     /// to a new directory instead.
     pub unsafe fn load_model_mapped(dir: impl AsRef<Path>) -> Result<Self, Error> {
         // SAFETY: the caller's promise, the same.

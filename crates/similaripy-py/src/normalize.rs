@@ -227,9 +227,13 @@ pub fn rank_decay<'py>(
     let curve = curve(&shape, scale, exponent)?;
     let users = users.as_ref().map(IndexArr::new).transpose()?;
     let users = users.as_ref().map(|u| u.slice()).transpose()?;
-    let t = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
+    let timestamps = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
+    let events = prep::Events {
+        users,
+        timestamps: timestamps.map(Into::into),
+    };
     let w = py
-        .detach(|| with_pool(0, || prep::rank_decay(users, t, &curve)))
+        .detach(|| with_pool(0, || prep::rank_decay(&events, &curve)))
         .map_err(to_py)?;
     Ok(w.into_pyarray(py))
 }

@@ -13,7 +13,9 @@
 use rayon::prelude::*;
 
 use crate::Error;
-use crate::prep::{Csr, Indices, LEAF_NNZ, Sparse, canonical, codes, par_leaves_one};
+use crate::prep::{
+    Csr, Indices, LEAF_NNZ, Sparse, Timestamps, canonical_named, codes, par_leaves_one,
+};
 use crate::setters::setters;
 
 /// What a normalization treats as one vector (a document, for the term
@@ -75,32 +77,32 @@ pub enum IdfMode {
     Bm25Robertson,
 }
 
-/// Divides each row or column of a canonical copy of `m` by its l1 / l2 /
+/// Divides each row or column of a canonical copy of `x` by its l1 / l2 /
 /// max norm (sum of |x|, sqrt of the sum of x^2, largest |x|: signed values
 /// keep their signs). Empty vectors and zero norms are left unchanged; a
 /// value that underflows to 0 is dropped. Errors: an input `canonical`
 /// rejects, a value not finite.
-pub fn normalize<'a>(m: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
-    normalize_sparse(m.into(), axis, norm)
+pub fn normalize<'a>(x: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
+    normalize_sparse(x.into(), axis, norm)
 }
 
 fn normalize_sparse(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("normalize", &m.data, false)?;
     normalize_checked(norm, axis, &mut m.data, &m.indices, &m.indptr, m.n_cols);
     Ok(m.without_zeros())
 }
 
-/// A canonical copy of `m` with every stored value 1.0 (set semantics; a
+/// A canonical copy of `x` with every stored value 1.0 (set semantics; a
 /// negative value is an interaction too), as `Options::binary` in the
 /// similarities. Errors: an input `canonical` rejects, a value not finite
 /// (checked before the values become 1).
-pub fn binarize<'a>(m: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
-    binarize_sparse(m.into())
+pub fn binarize<'a>(x: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
+    binarize_sparse(x.into())
 }
 
 fn binarize_sparse(m: Sparse) -> Result<Csr, Error> {
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("binarize", &m.data, false)?;
     m.data.fill(1.0);
     Ok(m)
@@ -213,19 +215,19 @@ setters!(Bm25 {
     logbase: f64,
 });
 
-/// TF-IDF of a canonical copy of `m`; the documents are its rows
+/// TF-IDF of a canonical copy of `x`; the documents are its rows
 /// (`Axis::Rows`) or its columns, the terms the other side. Weight
 /// `tf * idf`, logs in base `logbase`; a weight of 0 (an IDF of 0: e.g. a
 /// term in every document with `IdfMode::Base`) is dropped. Errors:
 /// `logbase` not finite or <= 1, an input `canonical` rejects, a value not
 /// finite or < 0.
-pub fn tfidf<'a>(m: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
-    tfidf_sparse(m.into(), axis, w)
+pub fn tfidf<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
+    tfidf_sparse(x.into(), axis, w)
 }
 
 fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     check_weighting(w.logbase, 0.0, 0.0, 0.0)?;
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("tfidf", &m.data, true)?;
     let lb = w.logbase.ln();
     let (data, indices, indptr) = (&mut m.data, &m.indices, &m.indptr);
@@ -237,22 +239,21 @@ fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
     Ok(m.without_zeros())
 }
 
-/// BM25 of a canonical copy of `m`, or BM25+ (`w.delta > 0`; Python's
+/// BM25 of a canonical copy of `x`, or BM25+ (`w.delta > 0`; Python's
 /// `bm25plus` is `Bm25::default().delta(1.0)`). The documents are its rows (`Axis::Rows`) or
 /// its columns, the terms the other side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
 /// the TF part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it
-/// is in [0, 1); 0.7.0's values are `(k1 + 1)` times these with
-/// `delta / (k1 + 1)`. A weight of 0 is dropped. Errors: `logbase` not finite
+/// is in [0, 1). A weight of 0 is dropped. Errors: `logbase` not finite
 /// or <= 1, `k1` or `delta` not finite or < 0, `b` outside [0, 1], an input
 /// `canonical` rejects, a value not finite or < 0.
-pub fn bm25<'a>(m: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
-    bm25_sparse(m.into(), axis, w)
+pub fn bm25<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
+    bm25_sparse(x.into(), axis, w)
 }
 
 fn bm25_sparse(m: Sparse, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
     let Bm25 { k1, b, delta, .. } = *w;
     check_weighting(w.logbase, k1, b, delta)?;
-    let mut m = canonical(m)?;
+    let mut m = canonical_named("X", m)?;
     check_values("bm25", &m.data, true)?;
     if m.data.is_empty() {
         return Ok(m); // no document has a length: the average would be 0 / 0
@@ -389,18 +390,19 @@ enum Shape {
     Step,
 }
 
-/// The curves. Errors: `scale` NaN or <= 0 (infinite = no decay), a power
-/// exponent not finite, <= 0 or too small for an f64 (below about 0.001).
+/// The curves, by Python's `shape`, `scale` and `exponent`. Errors: `scale`
+/// NaN or <= 0 (infinite = no decay), an `exponent` not finite, <= 0 or too
+/// small for an f64 (below about 0.001).
 impl Decay {
-    /// 0.5^(age / half_life).
-    pub fn exponential(half_life: f64) -> Result<Self, Error> {
-        Self::new(Shape::Exponential, half_life)
+    /// 0.5^(age / scale): `scale` is the half-life.
+    pub fn exponential(scale: f64) -> Result<Self, Error> {
+        Self::new(Shape::Exponential, scale)
     }
 
-    /// (1 + (2^(1/p) - 1) age / half_life)^-p: 0.5 at the half-life for
-    /// every p, a longer tail for a smaller p.
-    pub fn power(half_life: f64, p: f64) -> Result<Self, Error> {
-        Self::new(Shape::Power(p), half_life)
+    /// (1 + (2^(1/p) - 1) age / scale)^-p, p = `exponent`: `scale` is the
+    /// half-life for every p, with a longer tail for a smaller p.
+    pub fn power(scale: f64, exponent: f64) -> Result<Self, Error> {
+        Self::new(Shape::Power(exponent), scale)
     }
 
     /// max(0, 1 - age / scale): 0 from age = scale.
@@ -408,9 +410,9 @@ impl Decay {
         Self::new(Shape::Linear, scale)
     }
 
-    /// 1 if age < window, else 0.
-    pub fn step(window: f64) -> Result<Self, Error> {
-        Self::new(Shape::Step, window)
+    /// 1 if age < scale, else 0: `scale` is a window.
+    pub fn step(scale: f64) -> Result<Self, Error> {
+        Self::new(Shape::Step, scale)
     }
 
     fn new(shape: Shape, scale: f64) -> Result<Self, Error> {
@@ -472,30 +474,52 @@ impl Decay {
 pub enum Reference<'a> {
     /// A time, the same for every event, in the timestamps' units.
     At(f64),
-    /// Each user's latest event, from each event's user id (any ids).
+    /// Each user's latest event, from each event's user id (any ids):
+    /// `Reference::user_latest(&users)`.
     UserLatest(Indices<'a>),
+}
+
+impl<'a> Reference<'a> {
+    /// `UserLatest` from the user ids themselves (int32 or int64).
+    pub fn user_latest(users: impl Into<Indices<'a>>) -> Self {
+        Self::UserLatest(users.into())
+    }
 }
 
 /// The weight of each event of a log (or of one live history) from its age
 /// in time, `reference` - timestamp, in input order. An event after the
-/// reference (clock skew) has age 0. Errors: timestamps or ages not finite,
-/// not one user per event, more than 2^31 - 1 distinct users.
+/// reference (clock skew) has age 0. Errors: timestamps, reference or ages not
+/// finite, not one user per event, more than 2^31 - 1 distinct users.
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Decay, Reference, time_decay};
 /// let (users, days) = ([10, 10, 10, 20], [1.0, 5.0, 9.0, 4.0]);
 /// let decay = Decay::exponential(4.0)?; // half-life: 4 days
 /// assert_eq!(time_decay(&days, Reference::At(9.0), &decay)?[..3], [0.25, 0.5, 1.0]);
-/// assert_eq!(time_decay(&days, Reference::UserLatest((&users).into()), &decay)?, [0.25, 0.5, 1.0, 1.0]);
+/// assert_eq!(time_decay(&days, Reference::user_latest(&users), &decay)?, [0.25, 0.5, 1.0, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
-pub fn time_decay(
-    timestamps: &[f64],
+pub fn time_decay<'a>(
+    timestamps: impl Into<Timestamps<'a>>,
     reference: Reference,
     decay: &Decay,
 ) -> Result<Vec<f32>, Error> {
+    time_weights(timestamps.into(), reference, decay)
+}
+
+fn time_weights(
+    timestamps: Timestamps,
+    reference: Reference,
+    decay: &Decay,
+) -> Result<Vec<f32>, Error> {
+    let timestamps = &*timestamps.to_f64();
     check_timestamps(timestamps)?;
     let ages = match reference {
+        Reference::At(t) if !t.is_finite() => {
+            return Err(Error::InvalidInput(format!(
+                "reference must be finite, got {t}"
+            )));
+        }
         Reference::At(t) => timestamps.iter().map(|x| t - x).collect(),
         Reference::UserLatest(users) => {
             check_one_per_event(timestamps, users)?;
@@ -511,30 +535,41 @@ pub fn time_decay(
     decay.weights(&ages)
 }
 
-/// The weight of each event of a log from its recency rank within its
-/// user's events (0 = the latest, 1 = the one before, ...), in input order.
-/// `users`: each event's user id (any ids); None = all events are one
-/// history (then `timestamps` is needed). `timestamps` order a user's events
-/// (equal ones: the later in input order is the more recent); None = input
-/// order, oldest first. Errors: neither given, timestamps not finite or not
-/// one per event, more than 2^31 - 1 distinct users.
+/// The events `rank_decay` ranks: `users`, `timestamps` or both, one per
+/// event. A log: `Events::default().users(&users).timestamps(&timestamps)`;
+/// one history: `Events::default().timestamps(&timestamps)`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Events<'a> {
+    /// Each event's user id (any ids); None = all events are one history
+    /// (then `timestamps` is needed).
+    pub users: Option<Indices<'a>>,
+    /// What orders a user's events (equal ones: the later in input order is
+    /// the more recent); None = input order, oldest first.
+    pub timestamps: Option<Timestamps<'a>>,
+}
+
+setters!(Events<'a> {} into { users: Indices<'a>, timestamps: Timestamps<'a> });
+
+/// The weight of each event from its recency rank within its user's events
+/// (0 = the latest, 1 = the one before, ...), in input order. Errors: neither
+/// `users` nor `timestamps`, timestamps not finite or not one per event, more
+/// than 2^31 - 1 distinct users.
 ///
 /// ```
-/// use similaripy_core::preprocessing::{Decay, rank_decay};
+/// use similaripy_core::preprocessing::{Decay, Events, rank_decay};
 /// // Each user's 2 latest events.
 /// let users = [10, 10, 10, 20];
-/// let w = rank_decay(Some((&users).into()), None, &Decay::step(2.0)?)?;
+/// let w = rank_decay(&Events::default().users(&users), &Decay::step(2.0)?)?;
 /// assert_eq!(w, [0.0, 1.0, 1.0, 1.0]);
 /// // One live history, ordered by its timestamps.
-/// let w = rank_decay(None, Some(&[3.0, 1.0, 2.0]), &Decay::step(2.0)?)?;
+/// let w = rank_decay(&Events::default().timestamps(&[3, 1, 2]), &Decay::step(2.0)?)?;
 /// assert_eq!(w, [1.0, 0.0, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
-pub fn rank_decay(
-    users: Option<Indices>,
-    timestamps: Option<&[f64]>,
-    decay: &Decay,
-) -> Result<Vec<f32>, Error> {
+pub fn rank_decay(events: &Events, decay: &Decay) -> Result<Vec<f32>, Error> {
+    let users = events.users;
+    let timestamps = events.timestamps.map(|t| t.to_f64());
+    let timestamps = timestamps.as_deref();
     if let Some(t) = timestamps {
         if let Some(users) = users {
             check_one_per_event(t, users)?;
@@ -739,35 +774,51 @@ mod tests {
         assert_eq!(at(9.0).unwrap(), [0.5, 0.75, 1.0, 1.0]);
         assert_eq!(at(7.0).unwrap(), [0.75, 1.0, 1.0, 1.0]); // after the reference: age 0
         assert_eq!(
-            time_decay(&t, Reference::UserLatest((&users).into()), &d).unwrap(),
+            time_decay(&t, Reference::user_latest(&users), &d).unwrap(),
             [0.5, 1.0, 1.0, 1.0]
         );
-        let rank = |t| rank_decay(Some((&users).into()), t, &d);
-        assert_eq!(rank(None).unwrap(), [0.75, 1.0, 0.875, 1.0]);
+        let e = Events::default();
+        let rank = |t: &[f64]| rank_decay(&e.users(&users).timestamps(t), &d);
+        assert_eq!(
+            rank_decay(&e.users(&users), &d).unwrap(),
+            [0.75, 1.0, 0.875, 1.0]
+        );
         // tie: the later row is the more recent
-        assert_eq!(rank(Some(&t[..])).unwrap(), [0.75, 1.0, 0.875, 1.0]);
-        let newest_first = rank(Some(&[9.0, 7.0, 5.0, 1.0][..])).unwrap();
+        assert_eq!(rank(&t).unwrap(), [0.75, 1.0, 0.875, 1.0]);
+        let newest_first = rank(&[9.0, 7.0, 5.0, 1.0]).unwrap();
         assert_eq!(newest_first, [1.0, 1.0, 0.875, 0.75]);
-        assert!(time_decay(&[], Reference::At(0.0), &d).unwrap().is_empty());
+        assert!(
+            time_decay(&[0f64; 0], Reference::At(0.0), &d)
+                .unwrap()
+                .is_empty()
+        );
         // No users: one history, as with one id for every event.
-        let one = rank_decay(None, Some(&t), &d).unwrap();
+        let one = rank_decay(&e.timestamps(&t), &d).unwrap();
         assert_eq!(one, [0.625, 0.75, 0.875, 1.0]);
         assert_eq!(
             one,
-            rank_decay(Some((&[3; 4]).into()), Some(&t), &d).unwrap()
+            rank_decay(&e.users(&[3; 4]).timestamps(&t), &d).unwrap()
         );
-        assert!(rank_decay(None, Some(&[]), &d).unwrap().is_empty());
-        assert!(rank_decay(None, Some(&[f64::NAN]), &d).is_err());
-        let e = rank_decay(None, None, &d).unwrap_err().to_string();
-        assert!(e.contains("needs users and/or timestamps"), "{e}");
+        assert!(
+            rank_decay(&e.timestamps(&[0f64; 0]), &d)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(rank_decay(&e.timestamps(&[f64::NAN]), &d).is_err());
+        let none = rank_decay(&e, &d).unwrap_err().to_string();
+        assert!(none.contains("needs users and/or timestamps"), "{none}");
+        // int64 timestamps: the same weights.
+        let t64 = t.map(|t| t as i64);
+        assert_eq!(time_decay(&t64, Reference::At(9.0), &d), at(9.0));
+        assert_eq!(rank_decay(&e.users(&users).timestamps(&t64), &d), rank(&t));
 
         let nan = [5.0, f64::NAN, 9.0, 9.0];
         assert!(at(f64::NAN).is_err());
         assert!(time_decay(&nan, Reference::At(9.0), &d).is_err());
-        assert!(time_decay(&nan, Reference::UserLatest((&users).into()), &d).is_err());
-        assert!(rank(Some(&nan[..])).is_err());
-        assert!(time_decay(&t, Reference::UserLatest(users[..3].into()), &d).is_err());
-        assert!(rank(Some(&t[..3])).is_err());
+        assert!(time_decay(&nan, Reference::user_latest(&users), &d).is_err());
+        assert!(rank(&nan).is_err());
+        assert!(time_decay(&t, Reference::user_latest(&users[..3]), &d).is_err());
+        assert!(rank(&t[..3]).is_err());
     }
 
     #[test]

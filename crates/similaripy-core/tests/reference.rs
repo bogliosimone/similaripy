@@ -846,20 +846,57 @@ fn options_are_checked_before_the_inputs_are_copied() {
     assert!(e(o().threshold(-1.0)).contains("threshold must be"));
     assert!(e(o().rows(&[1])).contains("rows must be positions"));
     assert!(e(o().include_neighbors(Selector::Ids(&[]))).contains("include_neighbors is empty"));
-    assert!(e(o()).contains("column index out of range"));
+    assert!(e(o()).contains("matrix1: column index out of range"));
 }
 
 #[test]
 fn claimed_rows_are_checked_before_they_are_allocated() {
     use similaripy_core::preprocessing::Sparse;
     use similaripy_core::similarity::{Options, similarity};
-    // 2^40 rows claimed, one row of offsets: the row list (4 bytes per row,
-    // its own error past 2^31) must come after the arrays' check.
+    // Rows claimed, one row of offsets: the row list (4 bytes per row) must
+    // come after the arrays' check, and past 2^31 rows nothing is looked at.
     let (indptr, indices, data) = ([0i64, 1], [0i32], [1f32]);
-    let m1 = Sparse::csr((1 << 40, 1), &indptr, &indices, &data);
-    let m2 = Sparse::csr((1, 1), &indptr, &indices, &data);
-    let e = similarity(m1, m2, &Options::cosine())
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("len(indptr)"), "{e}");
+    for (n_rows, want) in [
+        (1 << 31, "matrix1: len(indptr) != 2147483648 + 1"),
+        (1 << 40, "matrix1: more than 2^31 rows"),
+    ] {
+        let m1 = Sparse::csr((n_rows, 1), &indptr, &indices, &data);
+        let m2 = Sparse::csr((1, 1), &indptr, &indices, &data);
+        let e = similarity(m1, m2, &Options::cosine())
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(want), "{e}");
+    }
+}
+
+/// An error names the argument its matrix came in.
+#[test]
+fn errors_name_the_matrix() {
+    use similaripy_core::normalization::{Axis, Norm, normalize};
+    use similaripy_core::preprocessing::{Sparse, canonical, urm_to_histories};
+    use similaripy_core::serving::{Build, SparseKnn};
+    use similaripy_core::similarity::{Options, Selector, similarity};
+    let (indptr, data) = ([0i64, 1], [1f32]);
+    let good = Sparse::csr((1, 1), &indptr, &[0i32], &data);
+    let bad = Sparse::csr((1, 1), &indptr, &[7i32], &data);
+    let o = Options::cosine;
+    let (exclude, include) = (
+        o().exclude_neighbors(Selector::Matrix(bad)),
+        o().include_neighbors(Selector::Matrix(bad)),
+    );
+    for (name, e) in [
+        ("matrix", canonical(bad).err()),
+        ("matrix1", similarity(bad, good, &o()).err()),
+        ("matrix2", similarity(good, bad, &o()).err()),
+        ("exclude_neighbors", similarity(good, good, &exclude).err()),
+        ("include_neighbors", similarity(good, good, &include).err()),
+        ("X", normalize(bad, Axis::Rows, Norm::L2).err()),
+        ("urm", urm_to_histories(bad, None).err()),
+        ("S", SparseKnn::new(bad, &Build::default()).err()),
+        ("S", SparseKnn::new(bad.t(), &Build::default()).err()),
+    ] {
+        let e = e.unwrap().to_string();
+        assert!(e.starts_with(&format!("invalid input: {name}: ")), "{e}");
+        assert!(e.ends_with("index out of range"), "{e}");
+    }
 }

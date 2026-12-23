@@ -148,7 +148,9 @@ fn interactions_to_urm<'py>(
     if let Some(v) = &values {
         log = log.values(v.as_slice()?);
     }
-    log.timestamps = timestamps.as_ref().map(|t| t.as_slice()).transpose()?;
+    if let Some(t) = &timestamps {
+        log = log.timestamps(t.as_slice()?);
+    }
     let (urm, user_ids, item_ids) = py
         .detach(|| with_pool(0, || prep::interactions_to_urm(&log, duplicates)))
         .map_err(to_py)?;

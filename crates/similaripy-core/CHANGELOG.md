@@ -11,17 +11,18 @@ First release, beside SimilariPy 1.0.0.
 - `preprocessing`: `Sparse` (a caller's CSR / CSC / COO, f32 or f64 values, i32
   or i64 indices, never trusted), `canonical` (one checked copy into a
   canonical float32 `Csr`, the result type; `&csr` goes back into any
-  function, `SparseKnn::new` included; `t()`: the transpose, no copy),
+  function, `SparseKnn::new` included; `row(r)` reads a row, `t()` is the
+  transpose, no copy),
   `interactions_to_urm` on an `Interactions` log (int32 or int64 ids, f32 or
-  f64 values; the URM and its id maps; duplicates summed or the first / last
-  kept; values and timestamps must be finite), `interactions_to_histories` and
+  f64 values, int64 or f64 timestamps; the URM and its id maps; duplicates
+  summed or the first / last kept; values and timestamps must be finite), `interactions_to_histories` and
   `urm_to_histories` (each user's events, or each row of a URM, as a history:
   a `HistoryLists`, which goes into `SparseKnn::recommend_batch`),
   `time_decay` and `rank_decay` (one weight per event, offline and online;
-  users by your own ids, optional in `rank_decay`) with a `Decay` curve
+  `rank_decay` ranks `Events`: users, timestamps or both) with a `Decay` curve
   (`exponential`, `power`, `linear`, `step`).
-- `similarity`: `similarity(m1, m2, &options)` on two `Sparse` inputs (copied
-  canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
+- `similarity`: `similarity(matrix1, matrix2, &options)` on two `Sparse`
+  inputs (copied canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
   similarity, from dot product to RP3beta; one `Shrink`, ignored where it can
   do nothing), a `Csr` out: top-K per row, row selection, include / exclude
   neighbors, block size and `ColumnOrder` (speed only); the Python similarities as `Options` presets (`Options::cosine()`,
@@ -44,8 +45,8 @@ First release, beside SimilariPy 1.0.0.
   `RecommendOptions`, `ViewUpdate`): chained, under the Python names
   (`Options::cosine().k(50)`), or as struct fields. No default similarity:
   `Options` starts from a preset.
-- `Error`: `InvalidInput` (arguments), `InvalidModel` (a saved model that
-  can't be served), `Io`, `Request` with its `Reason`.
+- `Error`: `InvalidInput` (arguments; a matrix error names its argument),
+  `InvalidModel` (a saved model that can't be served), `Io`, `Request` with its `Reason`.
 - `BlockSize` (`Auto`, `Off`, `Size(NonZeroUsize)`): the column block of the
   similarity and serving computations (speed only, never the results).
 - MSRV 1.88.

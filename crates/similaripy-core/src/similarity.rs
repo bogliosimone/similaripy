@@ -1,16 +1,36 @@
-//! Top-K similarities from any two sparse inputs: the S-Plus pipeline every
-//! Python similarity calls (example: [the crate's front page](crate)). The driver only
-//! fixes the step order; each step is a file in `similarity/`:
+//! Top-K similarities from any two sparse inputs: every Python similarity is
+//! an `Options` preset, plus `similarity` for the one call.
 //!
-//! checks (shapes, options, ids, selectors) -> canonical copies
-//! (`preprocessing::canonical`, inside) -> finite values -> binary
-//! -> popularity (raw values) -> input step (l1, exponent) -> score rules
-//! -> norms -> popularity-only as cosine -> product form + prescale
-//! -> list selectors dropped from m2 -> popularity layout -> block size
-//! -> the kernel -> CSR indptr from the counts.
+//! ```
+//! use similaripy_core::preprocessing::{Sparse, canonical};
+//! use similaripy_core::similarity::{Options, Shrink, similarity};
+//! // 3 users x 3 items: the items' cosine, each item's 2 best neighbors.
+//! let (users, items) = ([0i32, 0, 1, 1, 2], [0i32, 1, 0, 1, 2]);
+//! let urm = canonical(Sparse::coo((3, 3), &users, &items, &[1f32; 5]))?;
+//! let s = similarity(urm.t(), &urm, &Options::cosine().k(2))?;
+//! assert_eq!(s.shape(), (3, 3));
+//! assert_eq!(s.row(2), Some((&[2][..], &[1.0][..]))); // item 2: only itself
 //!
-//! Sums (norms, popularity) accumulate in f64 in data order, cast once to f32.
-//! Results: same version + machine = same bits, whatever the threads.
+//! // Other options go on top of a preset, by their Python names.
+//! let options = Options::cosine().k(2).shrink(Shrink::Stabilized(10.0));
+//! assert!(similarity(urm.t(), &urm, &options)?.data[0] < s.data[0]);
+//! # Ok::<(), similaripy_core::Error>(())
+//! ```
+//!
+//! From a log of interactions to recommendations:
+//! [the crate's front page](crate).
+
+// The driver only fixes the step order; each step is a file in `similarity/`:
+//
+// checks (shapes, options, ids, selectors) -> canonical copies
+// (`preprocessing::canonical`, inside) -> finite values -> binary
+// -> popularity (raw values) -> input step (l1, exponent) -> score rules
+// -> norms -> popularity-only as cosine -> product form + prescale
+// -> list selectors dropped from m2 -> popularity layout -> block size
+// -> the kernel -> CSR indptr from the counts.
+//
+// Sums (norms, popularity) accumulate in f64 in data order, cast once to f32.
+// Results: same version + machine = same bits, whatever the threads.
 
 mod checks;
 mod layout;
@@ -24,23 +44,23 @@ use crate::Error;
 use crate::block::{BlockSize, auto_block_size};
 use crate::csr::{CsrPattern, CsrView};
 use crate::kernel::{Inputs, compute};
-use crate::prep::{Csr, Sparse, canonical};
+use crate::prep::{Csr, Sparse, canonical_named};
 use crate::setters::setters;
 
 use crate::kernel::Params;
 
 /// Popularity of one side: none (ones), 'sum' (sums of |x|,
-/// row sums for m1, column sums for m2), or one weight per row / column
+/// row sums for matrix1, column sums for matrix2), or one weight per row / column
 /// (finite, >= 0; > 0 where the row / column has entries). Raised to popularity_row_exponent / popularity_neighbor_exponent.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum Popularity<'a> {
     /// 1 for every row / column.
     None,
-    /// The sum of |x| over the row (m1) or the column (m2), from the values
+    /// The sum of |x| over the row (matrix1) or the column (matrix2), from the values
     /// passed in (after `binary`, before the input step).
     Sum,
-    /// One weight per row (m1) or column (m2).
+    /// One weight per row (matrix1) or column (matrix2).
     Weights(&'a [f32]),
 }
 
@@ -57,7 +77,7 @@ pub enum InputNorm {
 }
 
 /// Columns to exclude (`exclude_neighbors`) or keep (`include_neighbors`): one id list
-/// for every row (in [0, n_cols)), or a matrix (one row of columns per m1
+/// for every row (in [0, n_cols)), or a matrix (one row of columns per matrix1
 /// row; copied canonical, values ignored: an entry is selected iff stored).
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
@@ -70,7 +90,7 @@ pub enum Selector<'a> {
     Matrix(Sparse<'a>),
 }
 
-/// The order the kernel numbers m2's columns in: speed only. The scores are the
+/// The order the kernel numbers matrix2's columns in: speed only. The scores are the
 /// same; of exactly tied ones, the first in this order is kept at the k-th place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -81,7 +101,7 @@ pub enum ColumnOrder {
     /// Descending entry count: popular columns share the cache-hot blocks.
     /// Ties go to the more popular column, then the lower id.
     Popularity,
-    /// m2's own order, no renumbering (usually slower on large inputs; can
+    /// matrix2's own order, no renumbering (usually slower on large inputs; can
     /// help when popularity is flat or the ids already group similar
     /// columns). Ties go to the lower id.
     Original,
@@ -134,6 +154,7 @@ pub enum Shrink {
 /// What `similarity` computes: a preset (`Options::cosine()`, ...: no
 /// default similarity, as in Python), then what differs, chained or by
 /// struct update. Every preset starts at k = 100, every row, no shrink.
+/// A new version may add fields: start from a preset, never list them all.
 #[derive(Clone, Copy, Debug)]
 pub struct Options<'a> {
     /// Neighbors per row: the top-k scores kept in each output row. Reserves
@@ -146,13 +167,13 @@ pub struct Options<'a> {
     pub cosine_weight: f32,
     /// Strength (>= 0) of the popularity term in the denominator.
     pub popularity_weight: f32,
-    /// Tversky weight (>= 0) of the row side (a row of m1).
+    /// Tversky weight (>= 0) of the row side (a row of matrix1).
     pub tversky_alpha: f32,
-    /// Tversky weight (>= 0) of the neighbor side (a column of m2).
+    /// Tversky weight (>= 0) of the neighbor side (a column of matrix2).
     pub tversky_beta: f32,
-    /// Exponent (>= 0) of the row's sum of squares in the cosine term (an m1 row).
+    /// Exponent (>= 0) of the row's sum of squares in the cosine term (a matrix1 row).
     pub cosine_row_exponent: f32,
-    /// Exponent (>= 0) of the neighbor's sum of squares in the cosine term (an m2 column).
+    /// Exponent (>= 0) of the neighbor's sum of squares in the cosine term (a matrix2 column).
     pub cosine_neighbor_exponent: f32,
     /// Exponent (>= 0) of the row's popularity.
     pub popularity_row_exponent: f32,
@@ -168,17 +189,17 @@ pub struct Options<'a> {
     pub popularity_neighbor: Popularity<'a>,
     /// Every stored value becomes 1 (after the finite check, before the input step).
     pub binary: bool,
-    /// The norm of m1's rows. Popularity sums are taken before it, from the
+    /// The norm of matrix1's rows. Popularity sums are taken before it, from the
     /// values after `binary`.
     pub input_row_norm: InputNorm,
-    /// The same on m2's rows (the random walk's step back).
+    /// The same on matrix2's rows (the random walk's step back).
     pub input_neighbor_norm: InputNorm,
-    /// Every value of m1 becomes `sign(x) |x|^e` (> 0; 1 = unchanged), after
+    /// Every value of matrix1 becomes `sign(x) |x|^e` (> 0; 1 = unchanged), after
     /// `input_row_norm`: p3alpha's `alpha`, with the norm `L1`.
     pub input_row_exponent: f32,
-    /// The same on m2, after `input_neighbor_norm`.
+    /// The same on matrix2, after `input_neighbor_norm`.
     pub input_neighbor_exponent: f32,
-    /// m1 rows to compute (any order, duplicates ignored); None = all.
+    /// matrix1 rows to compute (any order, duplicates ignored); None = all.
     pub rows: Option<&'a [i64]>,
     /// Columns never kept (e.g. the items a user has seen).
     pub exclude_neighbors: Option<Selector<'a>>,
@@ -186,7 +207,7 @@ pub struct Options<'a> {
     pub include_neighbors: Option<Selector<'a>>,
     /// The kernel's accumulator block.
     pub block_size: BlockSize,
-    /// Order of m2's columns in the kernel: speed only, scores are the same
+    /// Order of matrix2's columns in the kernel: speed only, scores are the same
     /// (exact ties: see `ColumnOrder`).
     pub column_order: ColumnOrder,
 }
@@ -368,22 +389,22 @@ setters!(Options<'a> {
     include_neighbors: Selector<'a>,
 });
 
-/// Top-`k` scores of `m1 · m2` rows (m1's columns index m2's rows; the
-/// output has m2's columns), normalized as `options` says, on the current rayon
-/// pool. Both inputs are copied into canonical form first
+/// Top-`k` scores of `matrix1 · matrix2` rows (matrix1's columns index
+/// matrix2's rows; the output has matrix2's columns), normalized as `options`
+/// says, on the current rayon pool. Both inputs are copied into canonical form first
 /// (`preprocessing::canonical`): any order, duplicates and zeros are fine.
-/// Returns an m1 rows x m2 columns canonical CSR: at most k entries per row,
+/// Returns a matrix1 rows x matrix2 columns canonical CSR: at most k entries per row,
 /// rows not in `Options::rows` empty.
 ///
 /// Errors: shapes that don't match, an input `canonical` rejects, invalid
 /// options, values not finite, the score rules on signed / weighted input,
 /// values out of float32 range for a pre-scaled score.
 pub fn similarity<'a, 'b>(
-    m1: impl Into<Sparse<'a>>,
-    m2: impl Into<Sparse<'b>>,
+    matrix1: impl Into<Sparse<'a>>,
+    matrix2: impl Into<Sparse<'b>>,
     options: &Options,
 ) -> Result<Csr, Error> {
-    similarity_sparse(m1.into(), m2.into(), options)
+    similarity_sparse(matrix1.into(), matrix2.into(), options)
 }
 
 fn similarity_sparse(m1: Sparse, m2: Sparse, o: &Options) -> Result<Csr, Error> {
@@ -391,13 +412,14 @@ fn similarity_sparse(m1: Sparse, m2: Sparse, o: &Options) -> Result<Csr, Error> 
 }
 
 /// `similarity` reporting to `progress`: each phase, then each finished row.
+/// Errors: `similarity`'s.
 pub fn similarity_with_progress<'a, 'b>(
-    m1: impl Into<Sparse<'a>>,
-    m2: impl Into<Sparse<'b>>,
+    matrix1: impl Into<Sparse<'a>>,
+    matrix2: impl Into<Sparse<'b>>,
     options: &Options,
     progress: &dyn Progress,
 ) -> Result<Csr, Error> {
-    similarity_timed(m1.into(), m2.into(), options, Some(progress)).map(|r| r.0)
+    similarity_timed(matrix1.into(), matrix2.into(), options, Some(progress)).map(|r| r.0)
 }
 
 /// Either of the two, with the kernel's wall time in seconds: the binding's
@@ -442,9 +464,12 @@ fn run<F: Fn() + Sync>(
         select::Sel::new("exclude_neighbors", o.exclude_neighbors, n_rows, n_cols)?,
         select::Sel::new("include_neighbors", o.include_neighbors, n_rows, n_cols)?,
     );
-    let (mut m1, mut m2) = (canonical(m1)?, canonical(m2)?);
+    let (mut m1, mut m2) = (
+        canonical_named("matrix1", m1)?,
+        canonical_named("matrix2", m2)?,
+    );
     // After the copy: n_rows is then checked against m1's arrays.
-    let targets = select::targets(o.rows, n_rows)?;
+    let targets = select::targets(o.rows, n_rows);
     checks::finite("matrix1", &m1.data)?;
     checks::finite("matrix2", &m2.data)?;
     if o.binary {

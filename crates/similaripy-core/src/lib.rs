@@ -40,10 +40,10 @@ pub use block::perf_cores;
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod preprocessing {
-    pub use crate::normalize::{Decay, Reference, rank_decay, time_decay};
+    pub use crate::normalize::{Decay, Events, Reference, rank_decay, time_decay};
     pub use crate::prep::{
-        Csr, Duplicates, HistoryLists, Indices, Interactions, Sparse, Values, canonical,
-        interactions_to_histories, interactions_to_urm, urm_to_histories,
+        Csr, Duplicates, HistoryLists, Indices, Interactions, Sparse, Timestamps, Values,
+        canonical, interactions_to_histories, interactions_to_urm, urm_to_histories,
     };
 }
 
@@ -118,8 +118,8 @@ pub enum Error {
     InvalidModel(String),
     /// A file system error (saved models): kind + message with the path.
     Io(std::io::ErrorKind, String),
-    /// A serving request or a view change refused: why (a server maps it to
-    /// its error code; Python raises `ValueError`) + a message.
+    /// A serving request or a view change refused: why (for a server to map
+    /// to its own error codes) + a message.
     Request(Reason, String),
 }
 

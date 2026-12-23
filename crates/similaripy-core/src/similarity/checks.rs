@@ -61,18 +61,23 @@ pub(crate) fn options(o: &Options, n_rows: usize, n_cols: usize) -> Result<(), E
             return bad(format!("{name} must be finite and > 0, got {v}"));
         }
     }
-    pop("popularity_row", o.popularity_row, n_rows)?;
-    pop("popularity_neighbor", o.popularity_neighbor, n_cols)
+    pop("popularity_row", o.popularity_row, "row", n_rows)?;
+    pop(
+        "popularity_neighbor",
+        o.popularity_neighbor,
+        "column",
+        n_cols,
+    )
 }
 
 /// Custom weights: `n` of them, finite and >= 0 (a negative one would flip signs).
-fn pop(name: &str, pop: Popularity, n: usize) -> Result<(), Error> {
+fn pop(name: &str, pop: Popularity, side: &str, n: usize) -> Result<(), Error> {
     let Popularity::Weights(w) = pop else {
         return Ok(());
     };
     if w.len() != n {
         return bad(format!(
-            "{name} must be \"none\", \"sum\" or an array of length {n}, got shape ({},)",
+            "{name} must have one weight per {side} ({n}), got {}",
             w.len()
         ));
     }
@@ -105,12 +110,10 @@ pub(crate) fn rules(
 ) -> Result<(), Error> {
     let signed = !binary && m1.data.iter().chain(&m2.data).any(|&x| x < 0.0);
     if signed && p.bayesian_shrink != 0.0 {
-        return bad(
-            "bayesian shrink (shrink_type='bayesian', s_plus bayesian_shrink) is not \
+        return bad("bayesian shrink (shrink_type='bayesian') is not \
             supported on signed input (values < 0): xy / (xy + shrink) flips the sign \
             of negative scores"
-                .into(),
-        );
+            .into());
     }
     // den = tversky_alpha |x|^2 + tversky_beta |y|^2 + c xy (c = 1 - tversky_alpha - tversky_beta), |xy| <= |x| |y|: > 0 on
     // every pair iff c = 0 or 4 tversky_alpha tversky_beta > c^2. The worst pair has xy = |x||y| for
@@ -236,7 +239,7 @@ mod tests {
                     popularity_row: Popularity::Weights(&[1.0]),
                     ..Options::dot_product()
                 },
-                "array of length 2, got shape (1,)",
+                "popularity_row must have one weight per row (2), got 1",
             ),
             (
                 Options {

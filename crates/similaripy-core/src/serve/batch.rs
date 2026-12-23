@@ -37,12 +37,19 @@ impl Default for Lists<'_> {
 
 impl<'a> Lists<'a> {
     fn check(&self, name: &str, users: usize) -> Result<(), Error> {
-        if self.offsets.len() != users + 1
-            || self.offsets.first() != Some(&0)
+        if !self.offsets.is_empty() && self.offsets.len() != users + 1 {
+            let n = self.offsets.len() - 1;
+            return invalid(format!(
+                "{name}: one list per user expected ({users}), got {n}"
+            ));
+        }
+        if self.offsets.first() != Some(&0)
             || self.offsets.windows(2).any(|w| w[0] > w[1])
             || self.offsets.last().map(|&e| e as usize) != Some(self.ids.len())
         {
-            return invalid(format!("{name}: one list per user expected"));
+            return invalid(format!(
+                "{name}: offsets must start at 0, never decrease and end at the number of ids"
+            ));
         }
         Ok(())
     }
@@ -138,6 +145,21 @@ pub struct ScoredLists {
 }
 
 impl ScoredLists {
+    /// The number of users (`ids.len()`: the recommendations).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// No users.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every user's ids and scores, in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[i64], &[f32])> {
+        (0..self.len()).map_while(|u| self.get(u))
+    }
+
     /// User u's ids and scores; None past the last user.
     pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
