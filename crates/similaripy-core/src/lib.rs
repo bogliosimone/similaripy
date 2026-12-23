@@ -88,7 +88,7 @@ pub mod serving {
         recommend_batch, score_batch,
     };
     pub use crate::serve::{
-        Build, Histories, History, Layout, Lists, MAX_VIEWS, RecommendOptions, ScoredLists,
+        Build, Histories, History, Layout, Lists, MAX_VIEWS, RecommendOptions, ScoredLists, Scores,
         SparseKnn, ViewUpdate,
     };
     /// The binding's pickles (`Model::parts` / `from_parts`).
@@ -106,7 +106,9 @@ pub mod serving {
 #[doc(hidden)]
 pub const DEFAULT_BLOCK_SIZE: usize = 262_144;
 
-/// Every error of the crate: a kind + a message for people.
+/// Every error of the crate: a kind + a message for people. In a service,
+/// `Request` is the client's fault, and so is `InvalidInput` where the arrays
+/// are the client's (a decay's timestamps, a batch's lists).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Error {

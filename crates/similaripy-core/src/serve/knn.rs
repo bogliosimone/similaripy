@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use super::batch::{
-    BatchRequest, Lists, ScoreBatchRequest, ScoredLists, recommend_batch, score_batch,
+    BatchRequest, Lists, ScoreBatchRequest, ScoredLists, Scores, recommend_batch, score_batch,
 };
 use super::model::{Build, Model};
 use super::request::{Request, ScoreRequest, recommend, score};
@@ -20,8 +20,9 @@ use crate::{BlockSize, Error};
 
 /// The items one user interacted with, your ids: `&ids` where a history is
 /// asked for, `History::from(&ids).weights(&weights)` with weights. Ids the
-/// model doesn't have are ignored; a duplicate adds its weight.
-#[derive(Clone, Copy, Debug)]
+/// model doesn't have are ignored; a duplicate adds its weight. One of a
+/// `HistoryLists` (`get`, `iter`) goes in as it is.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct History<'a> {
     /// The items.
     pub ids: &'a [i64],
@@ -49,10 +50,18 @@ impl<'a, const N: usize> From<&'a [i64; N]> for History<'a> {
     }
 }
 
+/// The ids and their weights: a user's of a `HistoryLists`.
+impl<'a> From<(&'a [i64], &'a [f32])> for History<'a> {
+    fn from((ids, weights): (&'a [i64], &'a [f32])) -> Self {
+        Self::from(ids).weights(weights)
+    }
+}
+
 /// One history per user, flat: a `Lists` where histories are asked for,
 /// `Histories::from(lists).weights(&weights)` with weights, or a
-/// `&HistoryLists` (`preprocessing::interactions_to_histories`).
-#[derive(Clone, Copy, Debug)]
+/// `&HistoryLists` (`preprocessing::interactions_to_histories`, or collected
+/// from your own lists).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Histories<'a> {
     /// Each user's items.
     pub lists: Lists<'a>,
@@ -73,13 +82,19 @@ impl<'a> From<Lists<'a>> for Histories<'a> {
 
 impl<'a> From<&'a HistoryLists> for Histories<'a> {
     fn from(h: &'a HistoryLists) -> Self {
-        let lists = Lists {
+        Self {
+            lists: h.into(),
+            weights: Some(&h.weights),
+        }
+    }
+}
+
+/// The ids, without their weights: `SparseKnn::score_batch`'s items to score.
+impl<'a> From<&'a HistoryLists> for Lists<'a> {
+    fn from(h: &'a HistoryLists) -> Self {
+        Self {
             offsets: &h.offsets,
             ids: &h.ids,
-        };
-        Self {
-            lists,
-            weights: Some(&h.weights),
         }
     }
 }
@@ -320,18 +335,19 @@ impl SparseKnn {
     }
 
     /// `score` for many users, in parallel on the current rayon pool: `ids`
-    /// has one list per user, and the scores are flat, aligned with `ids.ids`.
+    /// has one list per user (a `Lists`, or a `&HistoryLists`: its weights are
+    /// not read), and user u's scores (`Scores::get`) are aligned with it.
     /// Errors: as `recommend_batch`.
     pub fn score_batch<'a>(
         &self,
         histories: impl Into<Histories<'a>>,
-        ids: Lists,
+        ids: impl Into<Lists<'a>>,
         views: &[&str],
-    ) -> Result<Vec<f32>, Error> {
-        self.score_histories(histories.into(), ids, views)
+    ) -> Result<Scores, Error> {
+        self.score_histories(histories.into(), ids.into(), views)
     }
 
-    fn score_histories(&self, h: Histories, ids: Lists, views: &[&str]) -> Result<Vec<f32>, Error> {
+    fn score_histories(&self, h: Histories, ids: Lists, views: &[&str]) -> Result<Scores, Error> {
         let now = self.views.load_full();
         let views = now.models(views)?;
         let b = ScoreBatchRequest {
@@ -340,7 +356,11 @@ impl SparseKnn {
             ids,
             views: &views,
         };
-        score_batch(&self.model, self.block_size, &b)
+        let scores = score_batch(&self.model, self.block_size, &b)?;
+        Ok(Scores {
+            offsets: ids.offsets.to_vec(),
+            scores,
+        })
     }
 
     /// Creates view `name` (1-64 of `a-z 0-9 _ -`), or replaces it whole: a
@@ -364,7 +384,9 @@ impl SparseKnn {
     }
 
     /// View `name`'s list, the ids the model has, ascending, and its kind:
-    /// what `set_view` takes. Errors: no such view.
+    /// what `set_view` takes. For another model, set a view from your own list
+    /// instead: an id only the other model has is missing here, so an excluded
+    /// item new to it could be recommended. Errors: no such view.
     pub fn get_view(&self, name: &str) -> Result<(Vec<i64>, ViewKind), Error> {
         self.views.ids(name).map(|(kind, ids)| (ids, kind))
     }
@@ -376,8 +398,9 @@ impl SparseKnn {
 
     /// Saves the model in `dir`, missing or empty (a saved model is never
     /// replaced), for `load_model` here or `SparseKNN.load_model` in Python.
-    /// The views are not saved: set them after the load. Errors: `dir` not
-    /// empty, a file system error (`Error::Io`).
+    /// The views are not saved: set them after the load, from your own lists
+    /// (`get_view` says why). Errors: `dir` not empty, a file system error
+    /// (`Error::Io`).
     pub fn save_model(&self, dir: impl AsRef<Path>) -> Result<(), Error> {
         let written_by = concat!("similaripy-core ", env!("CARGO_PKG_VERSION"));
         self.model.save(dir.as_ref(), written_by)
@@ -387,8 +410,9 @@ impl SparseKnn {
     /// checked. Resource exhaustion is not guarded (a file asking for billions
     /// of items): load files you trust.
     ///
-    /// Errors: `Error::InvalidModel` on a corrupted file, a directory that
-    /// holds no model or a newer format; `Error::Io` on a missing file.
+    /// Errors: `Error::InvalidModel` on a corrupted file or a newer format;
+    /// `Error::Io` on a missing file (a directory that holds no model: its
+    /// `meta.json`).
     pub fn load_model(dir: impl AsRef<Path>) -> Result<Self, Error> {
         Model::load(dir.as_ref()).map(Self::from_model)
     }

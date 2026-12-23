@@ -110,6 +110,8 @@ What differs from Python:
   (`SparseKnn::new` reads a `&Csr` in place).
 - **Indices** are `i32` or `i64`. From `usize` or `u32`, convert them once:
   `let indices: Vec<i64> = indices.iter().map(|&i| i as i64).collect();`
+- **Your ids are `i64`** wherever a model or an option takes them (histories,
+  `Build`, views, `rows`); a log may have `i32` ones. Text ids: [below](#recipes).
 - **A log** has `i64` or `i32` ids and `i64` or `f64` timestamps (dates: as
   epoch seconds). `rank_decay` takes its `users` and `timestamps` as
   `&Events::default().users(&users).timestamps(&timestamps)`;
@@ -121,18 +123,95 @@ What differs from Python:
   with a preset or `..Default::default()`. A function with a single one takes
   the `Option` itself: `urm_to_histories(&urm, Some(&item_ids))`.
 - **`shrink` and `shrink_type`** are one value: `Shrink::Stabilized(10.0)`.
-- **No `num_threads`:** the work runs on the current rayon pool.
+- **No `num_threads`:** the work runs on the current
+  [rayon](https://docs.rs/rayon) pool: all the cores, `RAYON_NUM_THREADS` to
+  limit them, or a pool of your own ([below](#recipes)).
 - **`bm25plus`** is `bm25` with `Bm25::default().delta(1.0)`.
 - **`weights`** go with the history they weigh:
   `History::from(&ids).weights(&weights)`.
-- **Batches are flat:** `recommend_batch` and `score_batch` take a `Lists` (all
-  the ids in one slice, plus offsets), or the `&HistoryLists` that
-  `interactions_to_histories` and `urm_to_histories` return; `out.get(u)` is
-  user `u`'s answer, `out.iter()` goes through all of them.
+- **Batches** take one `&HistoryLists` for all the users:
+  `interactions_to_histories` and `urm_to_histories` return it, and `.collect()`
+  makes one from chosen users or your own lists ([below](#recipes)). Flat
+  arrays you already hold go in as a `Lists`, no copy. `out.get(u)` is user
+  `u`'s answer, `out.iter()` goes through all of them.
 - **`load_model` reads the files.** Python maps them by default; here that is
   `unsafe load_model_mapped`, since a mapped file must not change.
 - **`ids()`** is None when the ids are S's column indices (`arange` in Python).
 - **`block_size`** is set on the model: `SparseKnn::new(..)?.block_size(..)`.
+
+## Recipes
+
+**Text ids:** number them once, on the whole log, and keep the names.
+
+```rust
+use std::collections::HashMap;
+
+let log = [("ann", "tea"), ("ann", "milk"), ("bob", "tea")];
+let (mut codes, mut names) = (HashMap::new(), vec![]);
+let mut code = |name| {
+    *codes.entry(name).or_insert_with(|| {
+        names.push(name);
+        names.len() as i64 - 1
+    })
+};
+let items: Vec<i64> = log.iter().map(|&(_, item)| code(item)).collect();
+assert_eq!(items, [0, 1, 0]);
+assert_eq!(names[items[1] as usize], "milk"); // a recommended id's name
+// A live history: names the model has never seen are skipped
+let history: Vec<i64> = ["milk", "rum"].iter().filter_map(|&i| codes.get(i).copied()).collect();
+assert_eq!(history, [1]);
+```
+
+**A batch in chunks, or for chosen users:** collect their histories.
+
+```rust
+use similaripy_core::preprocessing::{HistoryLists, interactions_to_histories};
+
+let (users, items) = ([10, 10, 20, 30], [101, 102, 103, 101]);
+let (user_ids, histories) = interactions_to_histories(&users, &items, None).unwrap();
+let chunk: HistoryLists = histories.iter().skip(1).take(2).collect(); // for users 20 and 30
+
+let of = |user| user_ids.binary_search(user).ok().and_then(|u| histories.get(u));
+let chosen: HistoryLists = [30, 99].iter().map(|user| of(user).unwrap_or_default()).collect();
+
+let candidates = vec![vec![101, 103], vec![102]]; // your own lists: items to score, say
+let to_score: HistoryLists = candidates.iter().collect();
+assert_eq!((chunk.len(), chosen.len(), to_score.len()), (2, 2, 2));
+```
+
+**Fewer threads:** run the calls in a pool of your own (`rayon` 1.x in your
+`Cargo.toml`).
+
+```rust
+let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+let threads = pool.install(|| rayon::current_num_threads()); // `similarity(..)`, `recommend_batch(..)`, ...
+assert_eq!(threads, 2);
+```
+
+**Mix two similarities** (Python: `0.7 * S1 + 0.3 * S2`): `canonical` sums the
+entries at the same place.
+
+```rust
+use similaripy_core::Error;
+use similaripy_core::preprocessing::{Csr, Sparse, canonical};
+
+fn mix(parts: [(&Csr, f32); 2]) -> Result<Csr, Error> {
+    let (mut rows, mut cols, mut values) = (vec![], vec![], vec![]);
+    for (s, weight) in parts {
+        for r in 0..s.n_rows() {
+            let (c, v) = s.row(r).unwrap();
+            rows.resize(rows.len() + c.len(), r as i64);
+            cols.extend_from_slice(c);
+            values.extend(v.iter().map(|v| v * weight));
+        }
+    }
+    canonical(Sparse::coo(parts[0].0.shape(), &rows, &cols, &values))
+}
+
+let s1 = canonical(Sparse::coo((2, 2), &[0], &[1], &[1.0])).unwrap();
+let s2 = canonical(Sparse::coo((2, 2), &[0, 0], &[0, 1], &[4.0, 2.0])).unwrap();
+assert_eq!(mix([(&s1, 0.5), (&s2, 0.25)]).unwrap().row(0), Some((&[0, 1][..], &[1.0, 1.0][..])));
+```
 
 ## Versions
 

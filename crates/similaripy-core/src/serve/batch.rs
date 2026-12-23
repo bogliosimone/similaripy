@@ -167,6 +167,41 @@ impl ScoredLists {
     }
 }
 
+/// `score_batch`'s results, one list per user, flat: user u's scores (`get`)
+/// are `scores[offsets[u]..offsets[u + 1]]`, aligned with the ids passed.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Scores {
+    /// n_users + 1 offsets into `scores`, from 0 to `scores.len()`: those of
+    /// the ids passed.
+    pub offsets: Vec<i64>,
+    /// Every user's scores, one list after another (one flat column).
+    pub scores: Vec<f32>,
+}
+
+impl Scores {
+    /// The number of users (`scores.len()`: the scores).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// No users.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every user's scores, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &[f32]> {
+        (0..self.len()).map_while(|u| self.get(u))
+    }
+
+    /// User u's scores; None past the last user.
+    pub fn get(&self, u: usize) -> Option<&[f32]> {
+        let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
+        self.scores.get(r)
+    }
+}
+
 /// Each history through the single-request path on the current rayon pool,
 /// the block resolved once for the pool's threads, so user u's results
 /// equal `Worker::recommend` of that history with the batch's options bit for bit
