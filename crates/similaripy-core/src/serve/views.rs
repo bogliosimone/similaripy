@@ -341,7 +341,7 @@ pub struct ViewChange {
     pub record: ViewRecord,
     /// Ids passed.
     pub given: usize,
-    /// Ids passed that the model doesn't have.
+    /// Ids passed that the model doesn't have, or that have no entries in S.
     pub unknown: usize,
 }
 

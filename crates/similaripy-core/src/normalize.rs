@@ -80,8 +80,21 @@ pub enum IdfMode {
 /// Divides each row or column of a canonical copy of `x` by its l1 / l2 /
 /// max norm (sum of |x|, sqrt of the sum of x^2, largest |x|: signed values
 /// keep their signs). Empty vectors and zero norms are left unchanged; a
-/// value that underflows to 0 is dropped. Errors: an input `canonical`
-/// rejects, a value not finite.
+/// value that underflows to 0 is dropped.
+///
+/// # Errors
+///
+/// An input `canonical` rejects, a value not finite.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::normalization::{Axis, Norm, normalize};
+/// use similaripy_core::preprocessing::Sparse;
+/// let x = Sparse::coo((1, 2), &[0, 0], &[0, 1], &[1.0, 3.0]);
+/// assert_eq!(normalize(x, Axis::Rows, Norm::L1)?.data, [0.25, 0.75]);
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn normalize<'a>(x: impl Into<Sparse<'a>>, axis: Axis, norm: Norm) -> Result<Csr, Error> {
     normalize_sparse(x.into(), axis, norm)
 }
@@ -95,8 +108,12 @@ fn normalize_sparse(m: Sparse, axis: Axis, norm: Norm) -> Result<Csr, Error> {
 
 /// A canonical copy of `x` with every stored value 1.0 (set semantics; a
 /// negative value is an interaction too), as `Options::binary` in the
-/// similarities. Errors: an input `canonical` rejects, a value not finite
-/// (checked before the values become 1).
+/// similarities.
+///
+/// # Errors
+///
+/// An input `canonical` rejects, a value not finite (checked before the values
+/// become 1).
 pub fn binarize<'a>(x: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
     binarize_sparse(x.into())
 }
@@ -218,7 +235,10 @@ setters!(Bm25 {
 /// TF-IDF of a canonical copy of `x`; the documents are its rows
 /// (`Axis::Rows`) or its columns, the terms the other side. Weight
 /// `tf * idf`, logs in base `logbase`; a weight of 0 (an IDF of 0: e.g. a
-/// term in every document with `IdfMode::Base`) is dropped. Errors:
+/// term in every document with `IdfMode::Base`) is dropped.
+///
+/// # Errors
+///
 /// `logbase` not finite or <= 1, an input `canonical` rejects, a value not
 /// finite or < 0.
 pub fn tfidf<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
@@ -243,9 +263,23 @@ fn tfidf_sparse(m: Sparse, axis: Axis, w: &Tfidf) -> Result<Csr, Error> {
 /// `bm25plus` is `Bm25::default().delta(1.0)`). The documents are its rows (`Axis::Rows`) or
 /// its columns, the terms the other side. Weight `idf * (tf / (tf + k1 * (1 - b + b * len / avg_len)) + delta)`:
 /// the TF part without Robertson's `(k1 + 1)` numerator (Lucene, bm25s), so it
-/// is in [0, 1). A weight of 0 is dropped. Errors: `logbase` not finite
-/// or <= 1, `k1` or `delta` not finite or < 0, `b` outside [0, 1], an input
-/// `canonical` rejects, a value not finite or < 0.
+/// is in [0, 1). A weight of 0 is dropped.
+///
+/// # Errors
+///
+/// `logbase` not finite or <= 1, `k1` or `delta` not finite or < 0, `b` outside
+/// [0, 1], an input `canonical` rejects, a value not finite or < 0.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::normalization::{Axis, Bm25, bm25};
+/// use similaripy_core::preprocessing::Sparse;
+/// let x = Sparse::coo((2, 2), &[0, 0, 1], &[0, 1, 0], &[1.0, 1.0, 1.0]);
+/// let w = bm25(x, Axis::Rows, &Bm25::default().k1(1.5))?;
+/// assert!(w.data[1] > w.data[0]); // column 1 is the rarer one
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn bm25<'a>(x: impl Into<Sparse<'a>>, axis: Axis, w: &Bm25) -> Result<Csr, Error> {
     bm25_sparse(x.into(), axis, w)
 }
@@ -390,9 +424,12 @@ enum Shape {
     Step,
 }
 
-/// The curves, by Python's `shape`, `scale` and `exponent`. Errors: `scale`
-/// NaN or <= 0 (infinite = no decay), an `exponent` not finite, <= 0 or too
-/// small for an f64 (below about 0.001).
+/// The curves, by Python's `shape`, `scale` and `exponent`.
+///
+/// # Errors
+///
+/// `scale` NaN or <= 0 (infinite = no decay), an `exponent` not finite, <= 0 or
+/// too small for an f64 (below about 0.001).
 impl Decay {
     /// 0.5^(age / scale): `scale` is the half-life.
     pub fn exponential(scale: f64) -> Result<Self, Error> {
@@ -455,7 +492,8 @@ impl Decay {
         let x = age.max(0.0) / self.scale;
         match self.shape {
             Shape::Exponential => (-x).exp2(),
-            Shape::Power(p) => (1.0 + self.c * x).powf(-p),
+            // (1 + c x)^-p, exact also where c x is tiny (a large p)
+            Shape::Power(p) => (-p * (self.c * x).ln_1p()).exp(),
             Shape::Linear => (1.0 - x).max(0.0),
             Shape::Step => {
                 if x < 1.0 {
@@ -488,8 +526,14 @@ impl<'a> Reference<'a> {
 
 /// The weight of each event of a log (or of one live history) from its age
 /// in time, `reference` - timestamp, in input order. An event after the
-/// reference (clock skew) has age 0. Errors: timestamps, reference or ages not
-/// finite, not one user per event, more than 2^31 - 1 distinct users.
+/// reference (clock skew) has age 0.
+///
+/// # Errors
+///
+/// Timestamps, reference or ages not finite, not one user per event, more than
+/// 2^31 - 1 distinct users.
+///
+/// # Examples
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Decay, Reference, time_decay};
@@ -551,9 +595,14 @@ pub struct Events<'a> {
 setters!(Events<'a> {} into { users: Indices<'a>, timestamps: Timestamps<'a> });
 
 /// The weight of each event from its recency rank within its user's events
-/// (0 = the latest, 1 = the one before, ...), in input order. Errors: neither
-/// `users` nor `timestamps`, timestamps not finite or not one per event, more
-/// than 2^31 - 1 distinct users.
+/// (0 = the latest, 1 = the one before, ...), in input order.
+///
+/// # Errors
+///
+/// Neither `users` nor `timestamps`, timestamps not finite or not one per
+/// event, more than 2^31 - 1 distinct users.
+///
+/// # Examples
 ///
 /// ```
 /// use similaripy_core::preprocessing::{Decay, Events, rank_decay};
@@ -586,7 +635,8 @@ pub fn rank_decay(events: &Events, decay: &Decay) -> Result<Vec<f32>, Error> {
             return;
         };
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| t[events[a]].total_cmp(&t[events[b]])); // stable: ties keep input order
+        // stable: ties keep input order; + 0.0: -0.0 ties with 0.0
+        order.sort_by(|&a, &b| (t[events[a]] + 0.0).total_cmp(&(t[events[b]] + 0.0)));
         for (k, &j) in order.iter().enumerate() {
             ages[j] = (n - 1 - k) as f64;
         }
@@ -756,6 +806,8 @@ mod tests {
         assert!(Decay::power(1.0, 0.0).is_err());
         assert!(Decay::power(1.0, 9e-4).is_err()); // 2^(1/p) past f64
         assert_eq!(Decay::power(1.0, 1e-3).unwrap().weight(0.0), 1.0);
+        // The half-life holds for a huge exponent too: 1 + c rounds to 1.
+        assert!((Decay::power(10.0, 1e16).unwrap().weight(10.0) - 0.5).abs() < 1e-12);
         let w = |d: Decay| d.weight(20.0);
         let e = w(Decay::exponential(10.0).unwrap()); // 2^-2 (Miri adds noise to exp)
         assert!((e - 0.25).abs() < 1e-12);
@@ -785,6 +837,10 @@ mod tests {
         );
         // tie: the later row is the more recent
         assert_eq!(rank(&t).unwrap(), [0.75, 1.0, 0.875, 1.0]);
+        assert_eq!(
+            rank(&[0.0, 7.0, -0.0, 0.0]).unwrap(),
+            [0.75, 1.0, 0.875, 1.0]
+        ); // -0.0 == 0.0
         let newest_first = rank(&[9.0, 7.0, 5.0, 1.0]).unwrap();
         assert_eq!(newest_first, [1.0, 1.0, 0.875, 0.75]);
         assert!(

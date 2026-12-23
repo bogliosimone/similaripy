@@ -396,9 +396,23 @@ setters!(Options<'a> {
 /// Returns a matrix1 rows x matrix2 columns canonical CSR: at most k entries per row,
 /// rows not in `Options::rows` empty.
 ///
-/// Errors: shapes that don't match, an input `canonical` rejects, invalid
-/// options, values not finite, the score rules on signed / weighted input,
-/// values out of float32 range for a pre-scaled score.
+/// # Errors
+///
+/// Shapes that don't match, an input `canonical` rejects, invalid options,
+/// values not finite, the score rules on signed / weighted input, values out of
+/// float32 range for a pre-scaled score.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::preprocessing::{Sparse, canonical};
+/// use similaripy_core::similarity::{Options, similarity};
+/// // 2 users x 3 items: both users have item 0.
+/// let urm = canonical(Sparse::coo((2, 3), &[0, 0, 1, 1], &[0, 1, 0, 2], &[1.0; 4]))?;
+/// let s = similarity(urm.t(), &urm, &Options::jaccard().k(2))?; // item x item
+/// assert_eq!(s.row(1), Some((&[0, 1][..], &[0.5, 1.0][..])));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn similarity<'a, 'b>(
     matrix1: impl Into<Sparse<'a>>,
     matrix2: impl Into<Sparse<'b>>,
@@ -412,7 +426,10 @@ fn similarity_sparse(m1: Sparse, m2: Sparse, o: &Options) -> Result<Csr, Error> 
 }
 
 /// `similarity` reporting to `progress`: each phase, then each finished row.
-/// Errors: `similarity`'s.
+///
+/// # Errors
+///
+/// `similarity`'s.
 pub fn similarity_with_progress<'a, 'b>(
     matrix1: impl Into<Sparse<'a>>,
     matrix2: impl Into<Sparse<'b>>,

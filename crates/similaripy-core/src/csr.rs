@@ -19,7 +19,8 @@ pub(crate) fn check_indptr(name: &str, indptr: &[i64], nnz: usize) -> Result<(),
     if indptr.windows(2).any(|w| w[0] > w[1]) {
         return bad("indptr is not monotone");
     }
-    if indptr[indptr.len() - 1] as usize != nnz {
+    // in i64: a 32-bit usize would wrap
+    if indptr[indptr.len() - 1] != nnz as i64 {
         return bad("indptr[-1] != len(indices)");
     }
     Ok(())

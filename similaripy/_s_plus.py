@@ -70,6 +70,8 @@ def _is_int(x) -> bool:
 def _ids(name: str, ids) -> np.ndarray:
     """`ids` as a flat int64 array (the core checks the range)."""
     ids = np.asarray(ids)
+    if ids.ndim > 1 and ids.size:  # e.g. a dense mask: flattened, its 0s and 1s would be read as ids
+        raise ValueError(f"{name} must be 1-d, got shape {ids.shape}")
     if ids.size != 0 and not np.issubdtype(ids.dtype, np.integer):
         raise TypeError(f"{name} must hold integer ids, got dtype {ids.dtype}")
     return np.ascontiguousarray(ids.ravel(), dtype=np.int64)

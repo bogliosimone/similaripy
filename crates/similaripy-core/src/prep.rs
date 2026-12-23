@@ -280,8 +280,12 @@ setters!(Interactions<'a> {} into { values: Values<'a>, timestamps: Timestamps<'
 /// ```
 ///
 /// Values are summed in f64, in input order; a pair whose value is 0 in f32
-/// isn't stored. Errors: lengths that differ, a value or timestamp not finite, more
-/// than 2^31 - 1 distinct users or items.
+/// isn't stored.
+///
+/// # Errors
+///
+/// Lengths that differ, a value or timestamp not finite, more than 2^31 - 1
+/// distinct users or items.
 pub fn interactions_to_urm(
     log: &Interactions,
     duplicates: Duplicates,
@@ -358,6 +362,9 @@ impl HistoryLists {
 }
 
 /// Each item: a user's ids and weights, as `iter` and `get` give them.
+///
+/// # Panics
+///
 /// Panics if a user hasn't one weight per id.
 impl<'a> FromIterator<(&'a [i64], &'a [f32])> for HistoryLists {
     fn from_iter<I: IntoIterator<Item = (&'a [i64], &'a [f32])>>(users: I) -> Self {
@@ -414,8 +421,9 @@ impl<'a> FromIterator<&'a Vec<i64>> for HistoryLists {
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 ///
-/// Errors: lengths that differ, a weight not finite, more than 2^31 - 1
-/// distinct users.
+/// # Errors
+///
+/// Lengths that differ, a weight not finite, more than 2^31 - 1 distinct users.
 pub fn interactions_to_histories<'a>(
     users: impl Into<Indices<'a>>,
     items: impl Into<Indices<'a>>,
@@ -502,7 +510,11 @@ fn log_histories(
 /// ```
 ///
 /// The matrix is copied canonical first (`canonical`: duplicates summed, no
-/// zeros). Errors: `canonical`'s, `item_ids` without one id per column.
+/// zeros).
+///
+/// # Errors
+///
+/// `canonical`'s, `item_ids` without one id per column.
 pub fn urm_to_histories<'a>(
     urm: impl Into<Sparse<'a>>,
     item_ids: Option<&[i64]>,
@@ -663,8 +675,10 @@ fn group(
             let ts = b_t.as_deref().map(|b| &b[a..z]);
             let mut order: Vec<usize> = (0..z - a).collect();
             order.sort_by(|&x, &y| {
+                // + 0.0: -0.0 ties with 0.0
+                let time = |t: &[f64]| (t[x] + 0.0).total_cmp(&(t[y] + 0.0));
                 c[x].cmp(&c[y])
-                    .then_with(|| ts.map_or(std::cmp::Ordering::Equal, |t| t[x].total_cmp(&t[y])))
+                    .then_with(|| ts.map_or(std::cmp::Ordering::Equal, time))
             });
             let (mut oc, mut ov) = (Vec::new(), Vec::new());
             let mut g = 0;
@@ -1109,8 +1123,20 @@ impl std::fmt::Debug for Csr {
 /// (on the current rayon pool) when it is not. Peak: the output +
 /// O(rows + cols).
 ///
-/// Errors: lengths or offsets that don't match the shape, an index out of
-/// range, more than 2^31 rows or columns.
+/// # Errors
+///
+/// Lengths or offsets that don't match the shape, an index out of range, more
+/// than 2^31 rows or columns.
+///
+/// # Examples
+///
+/// ```
+/// use similaripy_core::preprocessing::{Sparse, canonical};
+/// // (0, 1) twice: summed. (1, 0) is 0: dropped.
+/// let m = canonical(Sparse::coo((2, 2), &[0, 0, 1], &[1, 1, 0], &[1.0, 2.0, 0.0]))?;
+/// assert_eq!((m.row(0), m.row(1)), (Some((&[1][..], &[3.0][..])), Some((&[][..], &[][..]))));
+/// # Ok::<(), similaripy_core::Error>(())
+/// ```
 pub fn canonical<'a>(matrix: impl Into<Sparse<'a>>) -> Result<Csr, Error> {
     canonical_named("matrix", matrix.into())
 }
@@ -1393,6 +1419,12 @@ mod tests {
         let v32 = values.map(|v| v as f32);
         let (urm32, ..) = interactions_to_urm(&log.values(&v32), Duplicates::Last).unwrap();
         assert_eq!(urm32.data, [2.0, 8.0, 16.0, 1.0]);
+        // -0.0 and 0.0 are the same time: input order.
+        let tie = Interactions::new(&[1, 1], &[7, 7])
+            .values(&[10.0, 20.0])
+            .timestamps(&[0.0, -0.0]);
+        let last = interactions_to_urm(&tie, Duplicates::Last).unwrap().0;
+        assert_eq!(last.data, [20.0]);
         // No events: an empty matrix.
         let (urm, u, i) =
             interactions_to_urm(&Interactions::new(&[0i64; 0], &[0i32; 0]), Duplicates::Sum)

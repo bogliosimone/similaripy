@@ -113,7 +113,8 @@ accepts them with a few rules per function: see [Signed Input](signed-input.md).
       `alpha <= 0`; custom popularity arrays that are not finite and `>= 0`
       (`> 0` on rows/columns with entries).
     - Out-of-range ids in `rows`, and in `include_neighbors` / `exclude_neighbors`
-      lists (0.7.0 ignored them).
+      lists (0.7.0 ignored them), and a dense 2-d array there (it was read as
+      one flat list of ids): one list per row is a sparse matrix.
     - An empty `include_neighbors` (list, array or sparse matrix with no entries,
       or whose entries all sum to 0), which used to score every column: pass
       `None` for all columns. An empty `exclude_neighbors` is still accepted (it
