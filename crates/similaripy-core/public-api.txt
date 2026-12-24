@@ -293,6 +293,7 @@ pub fn similaripy_core::preprocessing::Csr::indptr(&self) -> &[i64]
 pub fn similaripy_core::preprocessing::Csr::into_parts(self) -> (alloc::vec::Vec<i64>, alloc::vec::Vec<i32>, alloc::vec::Vec<f32>)
 pub fn similaripy_core::preprocessing::Csr::n_cols(&self) -> usize
 pub fn similaripy_core::preprocessing::Csr::n_rows(&self) -> usize
+pub fn similaripy_core::preprocessing::Csr::nnz(&self) -> usize
 pub fn similaripy_core::preprocessing::Csr::row(&self, usize) -> core::option::Option<(&[i32], &[f32])>
 pub fn similaripy_core::preprocessing::Csr::shape(&self) -> (usize, usize)
 pub fn similaripy_core::preprocessing::Csr::t(&self) -> similaripy_core::preprocessing::Sparse<'_>
@@ -354,15 +355,16 @@ impl<'a> core::marker::Unpin for similaripy_core::preprocessing::Events<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::preprocessing::Events<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::preprocessing::Events<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::preprocessing::Events<'a>
-#[non_exhaustive] pub struct similaripy_core::preprocessing::HistoryLists
-pub similaripy_core::preprocessing::HistoryLists::ids: alloc::vec::Vec<i64>
-pub similaripy_core::preprocessing::HistoryLists::offsets: alloc::vec::Vec<i64>
-pub similaripy_core::preprocessing::HistoryLists::weights: alloc::vec::Vec<f32>
+pub struct similaripy_core::preprocessing::HistoryLists
 impl similaripy_core::preprocessing::HistoryLists
 pub fn similaripy_core::preprocessing::HistoryLists::get(&self, usize) -> core::option::Option<(&[i64], &[f32])>
+pub fn similaripy_core::preprocessing::HistoryLists::ids(&self) -> &[i64]
+pub fn similaripy_core::preprocessing::HistoryLists::into_parts(self) -> (alloc::vec::Vec<i64>, alloc::vec::Vec<i64>, alloc::vec::Vec<f32>)
 pub fn similaripy_core::preprocessing::HistoryLists::is_empty(&self) -> bool
 pub fn similaripy_core::preprocessing::HistoryLists::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&[i64], &[f32])>
 pub fn similaripy_core::preprocessing::HistoryLists::len(&self) -> usize
+pub fn similaripy_core::preprocessing::HistoryLists::offsets(&self) -> &[i64]
+pub fn similaripy_core::preprocessing::HistoryLists::weights(&self) -> &[f32]
 impl core::clone::Clone for similaripy_core::preprocessing::HistoryLists
 pub fn similaripy_core::preprocessing::HistoryLists::clone(&self) -> Self
 impl core::cmp::PartialEq for similaripy_core::preprocessing::HistoryLists
@@ -801,15 +803,16 @@ impl<'a> core::marker::Unpin for similaripy_core::serving::ScoreRequest<'a>
 impl<'a> core::marker::UnsafeUnpin for similaripy_core::serving::ScoreRequest<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::ScoreRequest<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::ScoreRequest<'a>
-#[non_exhaustive] pub struct similaripy_core::serving::ScoredLists
-pub similaripy_core::serving::ScoredLists::ids: alloc::vec::Vec<i64>
-pub similaripy_core::serving::ScoredLists::offsets: alloc::vec::Vec<i64>
-pub similaripy_core::serving::ScoredLists::scores: alloc::vec::Vec<f32>
+pub struct similaripy_core::serving::ScoredLists
 impl similaripy_core::serving::ScoredLists
 pub fn similaripy_core::serving::ScoredLists::get(&self, usize) -> core::option::Option<(&[i64], &[f32])>
+pub fn similaripy_core::serving::ScoredLists::ids(&self) -> &[i64]
+pub fn similaripy_core::serving::ScoredLists::into_parts(self) -> (alloc::vec::Vec<i64>, alloc::vec::Vec<i64>, alloc::vec::Vec<f32>)
 pub fn similaripy_core::serving::ScoredLists::is_empty(&self) -> bool
 pub fn similaripy_core::serving::ScoredLists::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&[i64], &[f32])>
 pub fn similaripy_core::serving::ScoredLists::len(&self) -> usize
+pub fn similaripy_core::serving::ScoredLists::offsets(&self) -> &[i64]
+pub fn similaripy_core::serving::ScoredLists::scores(&self) -> &[f32]
 impl core::clone::Clone for similaripy_core::serving::ScoredLists
 pub fn similaripy_core::serving::ScoredLists::clone(&self) -> Self
 impl core::cmp::PartialEq for similaripy_core::serving::ScoredLists
@@ -824,14 +827,15 @@ impl core::marker::Unpin for similaripy_core::serving::ScoredLists
 impl core::marker::UnsafeUnpin for similaripy_core::serving::ScoredLists
 impl core::panic::unwind_safe::RefUnwindSafe for similaripy_core::serving::ScoredLists
 impl core::panic::unwind_safe::UnwindSafe for similaripy_core::serving::ScoredLists
-#[non_exhaustive] pub struct similaripy_core::serving::Scores
-pub similaripy_core::serving::Scores::offsets: alloc::vec::Vec<i64>
-pub similaripy_core::serving::Scores::scores: alloc::vec::Vec<f32>
+pub struct similaripy_core::serving::Scores
 impl similaripy_core::serving::Scores
 pub fn similaripy_core::serving::Scores::get(&self, usize) -> core::option::Option<&[f32]>
+pub fn similaripy_core::serving::Scores::into_parts(self) -> (alloc::vec::Vec<i64>, alloc::vec::Vec<f32>)
 pub fn similaripy_core::serving::Scores::is_empty(&self) -> bool
 pub fn similaripy_core::serving::Scores::iter(&self) -> impl core::iter::traits::iterator::Iterator<Item = &[f32]>
 pub fn similaripy_core::serving::Scores::len(&self) -> usize
+pub fn similaripy_core::serving::Scores::offsets(&self) -> &[i64]
+pub fn similaripy_core::serving::Scores::scores(&self) -> &[f32]
 impl core::clone::Clone for similaripy_core::serving::Scores
 pub fn similaripy_core::serving::Scores::clone(&self) -> Self
 impl core::cmp::PartialEq for similaripy_core::serving::Scores

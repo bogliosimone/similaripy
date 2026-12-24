@@ -224,6 +224,11 @@ assert_eq!(mix([(&s1, 0.5), (&s2, 0.25)]).unwrap().row(0), Some((&[0, 1][..], &[
   results, bit for bit, whatever the number of threads or the block size
   (an unsorted top-K, `sorted: false`, may come in another order). Other
   versions or platforms may differ by float rounding.
+- **Precision:** values and scores are float32 (about 7 digits), for speed and
+  memory. Rounding can swap nearly tied neighbors, and positive and negative
+  terms that cancel lose digits. Keep the input reasonably scaled: values whose
+  squares leave float32's range (beyond about 1e19, or below 1e-19) are best
+  effort, an error or an inaccurate score.
 - **Speed:** SimilariPy's own builds use `lto = "fat"` and `codegen-units = 1`
   in the release profile; set them in your workspace for the same speed.
 

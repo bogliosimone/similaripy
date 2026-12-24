@@ -299,8 +299,13 @@ impl Options<'_> {
         }
     }
 
-    /// `x · y / (x · y + alpha |x \ y| + beta |y \ x|)` (set terms on binary
-    /// input), alpha and beta >= 0: the row side and the neighbor side.
+    /// `x · y / (x · y + alpha |x \ y| + beta |y \ x|)`, alpha and beta >= 0:
+    /// the row side and the neighbor side.
+    ///
+    /// These are sets on 0/1 values, which `.binary(true)` makes of any input.
+    /// On other values `|x \ y|` is `Σ x² - x · y`, so the values count: a
+    /// user's 10 plays of one item and 1 of another give their `jaccard`
+    /// `10 / (100 + 1 - 10)`, not 1.
     pub fn tversky(alpha: f32, beta: f32) -> Self {
         Self {
             tversky_weight: 1.0,
@@ -310,12 +315,14 @@ impl Options<'_> {
         }
     }
 
-    /// `|x ∩ y| / |x ∪ y|`: `tversky(1, 1)`.
+    /// `|x ∩ y| / |x ∪ y|` on 0/1 values or with `.binary(true)`; otherwise
+    /// `x · y / (Σ x² + Σ y² - x · y)`: [`tversky(1, 1)`](Self::tversky).
     pub fn jaccard() -> Self {
         Self::tversky(1.0, 1.0)
     }
 
-    /// `2 |x ∩ y| / (|x| + |y|)`: `tversky(0.5, 0.5)`.
+    /// `2 |x ∩ y| / (|x| + |y|)` on 0/1 values or with `.binary(true)`; otherwise
+    /// `2 x · y / (Σ x² + Σ y²)`: [`tversky(0.5, 0.5)`](Self::tversky).
     pub fn dice() -> Self {
         Self::tversky(0.5, 0.5)
     }

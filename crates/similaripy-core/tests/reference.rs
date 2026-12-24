@@ -666,6 +666,7 @@ mod driver {
         }
         impl Progress for Seen {
             fn row(&self) {
+                assert!(rayon::current_thread_index().is_some(), "on a worker");
                 self.rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             fn phase(&self, p: Phase) {
@@ -695,6 +696,22 @@ mod driver {
         );
         assert_eq!(out.indptr(), [0, 0, 1]);
         assert_eq!((out.indices(), out.data()), (&[0][..], &[6.0][..]));
+
+        // No columns: every row is still reported.
+        let seen = Seen::default();
+        let no_ids: [i32; 0] = [];
+        let no_values: [f32; 0] = [];
+        let none =
+            similaripy_core::preprocessing::Sparse::csr((2, 0), &[0, 0, 0], &no_ids, &no_values);
+        let out = similarity_with_progress(
+            csr(&[&[1.0, 0.0], &[0.0, 2.0]]).sparse(),
+            none,
+            &Options::dot_product(),
+            &seen,
+        )
+        .unwrap();
+        assert_eq!((out.shape(), out.nnz()), ((2, 0), 0));
+        assert_eq!(seen.rows.into_inner(), 2);
     }
 
     // binary + an l1 step (here the neighbor side only): the values after it

@@ -134,20 +134,16 @@ pub struct ScoreBatchRequest<'a> {
 /// `recommend_batch`'s results, one list per user, flat as `Lists`: user
 /// u's (`get`) are `ids[offsets[u]..offsets[u + 1]]`, with their `scores`.
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
 pub struct ScoredLists {
-    /// n_users + 1 offsets into `ids` and `scores`, from 0 to `ids.len()`.
-    pub offsets: Vec<i64>,
-    /// Every user's recommended ids (the caller's), one list after another.
-    pub ids: Vec<i64>,
-    /// Their scores, aligned with `ids`.
-    pub scores: Vec<f32>,
+    offsets: Vec<i64>,
+    ids: Vec<i64>,
+    scores: Vec<f32>,
 }
 
 impl ScoredLists {
-    /// The number of users (`ids.len()`: the recommendations).
+    /// The number of users (`ids().len()`: the recommendations).
     pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
+        self.offsets.len() - 1
     }
 
     /// No users.
@@ -165,24 +161,40 @@ impl ScoredLists {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
         Some((self.ids.get(r.clone())?, self.scores.get(r)?))
     }
+
+    /// n_users + 1 offsets into `ids` and `scores`, from 0 to `ids().len()`.
+    pub fn offsets(&self) -> &[i64] {
+        &self.offsets
+    }
+
+    /// Every user's recommended ids (the caller's), one list after another.
+    pub fn ids(&self) -> &[i64] {
+        &self.ids
+    }
+
+    /// Their scores, aligned with `ids`.
+    pub fn scores(&self) -> &[f32] {
+        &self.scores
+    }
+
+    /// `(offsets, ids, scores)`, no copy.
+    pub fn into_parts(self) -> (Vec<i64>, Vec<i64>, Vec<f32>) {
+        (self.offsets, self.ids, self.scores)
+    }
 }
 
 /// `score_batch`'s results, one list per user, flat: user u's scores (`get`)
 /// are `scores[offsets[u]..offsets[u + 1]]`, aligned with the ids passed.
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
 pub struct Scores {
-    /// n_users + 1 offsets into `scores`, from 0 to `scores.len()`: those of
-    /// the ids passed.
-    pub offsets: Vec<i64>,
-    /// Every user's scores, one list after another (one flat column).
-    pub scores: Vec<f32>,
+    pub(super) offsets: Vec<i64>,
+    pub(super) scores: Vec<f32>,
 }
 
 impl Scores {
-    /// The number of users (`scores.len()`: the scores).
+    /// The number of users (`scores().len()`: the scores).
     pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
+        self.offsets.len() - 1
     }
 
     /// No users.
@@ -199,6 +211,22 @@ impl Scores {
     pub fn get(&self, u: usize) -> Option<&[f32]> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
         self.scores.get(r)
+    }
+
+    /// n_users + 1 offsets into `scores`, from 0 to `scores().len()`: those of
+    /// the ids passed.
+    pub fn offsets(&self) -> &[i64] {
+        &self.offsets
+    }
+
+    /// Every user's scores, one list after another (one flat column).
+    pub fn scores(&self) -> &[f32] {
+        &self.scores
+    }
+
+    /// `(offsets, scores)`, no copy.
+    pub fn into_parts(self) -> (Vec<i64>, Vec<f32>) {
+        (self.offsets, self.scores)
     }
 }
 

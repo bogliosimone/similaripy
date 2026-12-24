@@ -5,6 +5,8 @@ use std::alloc::{Layout, alloc_zeroed};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rayon::prelude::*;
+
 use crate::Error;
 use crate::csr::{CsrPattern, CsrView};
 use crate::store::Pod;
@@ -145,6 +147,7 @@ pub fn compute<F: Fn() + Sync>(
     let n_slots = validate(inp, k)?;
     let counts = vec![0; inp.targets.len()];
     if n_slots == 0 {
+        inp.targets.par_iter().for_each(|_| on_row()); // m2 without columns: empty rows
         let (cols, values) = (Vec::new(), Vec::new());
         return Ok(Output {
             cols,

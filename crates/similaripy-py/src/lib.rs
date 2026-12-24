@@ -172,10 +172,11 @@ type HistoryArrays<'py> = (
 );
 
 fn history_arrays(py: Python<'_>, h: HistoryLists) -> HistoryArrays<'_> {
+    let (offsets, ids, weights) = h.into_parts();
     (
-        h.offsets.into_pyarray(py),
-        h.ids.into_pyarray(py),
-        h.weights.into_pyarray(py),
+        offsets.into_pyarray(py),
+        ids.into_pyarray(py),
+        weights.into_pyarray(py),
     )
 }
 

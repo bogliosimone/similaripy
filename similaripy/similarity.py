@@ -380,6 +380,9 @@ def tversky(
     """
     Top-k Tversky similarities between the rows of matrix1 and the columns of matrix2.
 
+    Set overlap on 0/1 data or with `binary=True`; otherwise the values count:
+    `x·y / (x·y + alpha (Σx² - x·y) + beta (Σy² - x·y))` (formulas in the Similarities guide).
+
     Args:
         matrix1: (n_rows, d) sparse matrix, e.g. `URM.T` for item-item: values finite,
             negative ones allowed (signed input: only positive scores are kept;
@@ -478,6 +481,9 @@ def jaccard(
     Top-k Jaccard similarities (intersection over union) between the rows of matrix1 and the
     columns of matrix2.
 
+    Set overlap on 0/1 data or with `binary=True`; otherwise the values count:
+    `x·y / (Σx² + Σy² - x·y)` (formulas in the Similarities guide).
+
     Args:
         matrix1: (n_rows, d) sparse matrix, e.g. `URM.T` for item-item: values finite,
             negative ones allowed (signed input: only positive scores are kept;
@@ -568,6 +574,9 @@ def dice(
 ) -> csr_array | coo_array:
     """
     Top-k Dice similarities between the rows of matrix1 and the columns of matrix2.
+
+    Set overlap on 0/1 data or with `binary=True`; otherwise the values count:
+    `2 x·y / (Σx² + Σy²)` (formulas in the Similarities guide).
 
     Args:
         matrix1: (n_rows, d) sparse matrix, e.g. `URM.T` for item-item: values finite,

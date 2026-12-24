@@ -181,8 +181,8 @@ fn same_as_the_engine() {
             let out = model
                 .score_batch(Histories::from(lists).weights(&w), to_score, o.views)
                 .unwrap();
-            assert_eq!(out.scores, score_batch(&engine, block, &batch).unwrap());
-            assert_eq!(out.offsets, to_score.offsets);
+            assert_eq!(out.scores(), score_batch(&engine, block, &batch).unwrap());
+            assert_eq!(out.offsets(), to_score.offsets);
         }
     }
 }
@@ -203,7 +203,7 @@ fn histories_of_a_log() {
     let o = RecommendOptions::default();
     let out = model.recommend_batch(&h, &o).unwrap();
     assert_eq!(out, model.recommend_batch(by_hand, &o).unwrap());
-    assert!(!out.ids.is_empty());
+    assert!(!out.ids().is_empty());
 }
 
 #[test]
@@ -315,7 +315,7 @@ fn list_results_iterate_by_user() {
         offsets: &[0, 2, 2, 3],
         ids: &[101, 104, 105],
     };
-    let mut out = model
+    let out = model
         .recommend_batch(lists, &RecommendOptions::default())
         .unwrap();
     assert_eq!((out.len(), out.is_empty()), (3, false));
@@ -324,15 +324,13 @@ fn list_results_iterate_by_user() {
     assert!((0..3).all(|u| Some(all[u]) == out.get(u)));
     assert!(all[1].0.is_empty());
 
-    let (_, mut h) = interactions_to_histories(&[20, 10, 20], &[7, 5, 7], None).unwrap();
+    let (_, h) = interactions_to_histories(&[20, 10, 20], &[7, 5, 7], None).unwrap();
     assert_eq!((h.len(), h.is_empty()), (2, false));
     let ids: Vec<_> = h.iter().map(|(ids, _)| ids).collect();
     assert_eq!(ids, [&[5][..], &[7, 7]]);
-
-    // The fields are public: emptied, no users.
-    (out.offsets, h.offsets) = (vec![], vec![]);
-    assert!(out.is_empty() && h.is_empty());
-    assert_eq!((out.iter().count(), h.iter().count()), (0, 0));
+    let parts = (vec![0, 1, 3], vec![5, 7, 7], vec![1.0; 3]);
+    assert_eq!((h.offsets(), h.ids()), (&parts.0[..], &parts.1[..]));
+    assert_eq!(h.into_parts(), parts);
 }
 
 /// Users chosen, reordered or cut from a batch, and lists of one's own: each
@@ -354,7 +352,7 @@ fn collected_histories() {
         .collect();
     let candidates = [vec![102, 103], vec![], vec![105, 101, 999]];
     let to_score: HistoryLists = candidates.iter().collect();
-    assert_eq!(to_score.weights, [1.0; 5]);
+    assert_eq!(to_score.weights(), [1.0; 5]);
     let recs = model.recommend_batch(&some, &o).unwrap();
     let scores = model.score_batch(&some, &to_score, &[]).unwrap();
     assert_eq!((recs.len(), scores.len(), scores.is_empty()), (3, 3, false));
@@ -372,7 +370,7 @@ fn collected_histories() {
     let halves: HistoryLists = [1, 2, 3, 4].chunks(2).collect();
     assert_eq!(halves, [vec![1, 2], vec![3, 4]].iter().collect());
     let none: HistoryLists = h.iter().take(0).collect();
-    assert_eq!((none.len(), &none.offsets[..]), (0, &[0][..]));
+    assert_eq!((none.len(), none.offsets()), (0, &[0][..]));
     assert!(model.score_batch(&none, &none, &[]).unwrap().is_empty());
 }
 

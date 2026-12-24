@@ -12,8 +12,8 @@ First release, beside SimilariPy 1.0.0.
   or i64 indices, never trusted), `canonical` (one checked copy into a
   canonical float32 `Csr`, the result type; `&csr` goes back into any
   function, `SparseKnn::new` included; `row(r)` reads a row, `indptr()` /
-  `indices()` / `data()` the arrays, `into_parts()` takes them, `t()` is the
-  transpose, no copy),
+  `indices()` / `data()` the arrays, `into_parts()` takes them, `nnz()`
+  counts the entries, `t()` is the transpose, no copy),
   `interactions_to_urm` on an `Interactions` log (int32 or int64 ids, f32 or
   f64 values, int64 or f64 timestamps; the URM and its id maps; duplicates
   summed or the first / last kept; values and timestamps must be finite), `interactions_to_histories` and
@@ -39,8 +39,10 @@ First release, beside SimilariPy 1.0.0.
   `SparseKnn::new(s, &build)` (`Build`: ids, candidate ids, layout; a `&Csr` is
   read in place, another CSR converts only the arrays of another type),
   `recommend`, `recommend_batch` (a `ScoredLists`), `score`, `score_batch` (a
-  `Scores`: each user's scores), named views (`set_view`, `update_view`, `delete_view`,
-  `get_view`, `list_views`), `save_model`, `load_model` / `unsafe
+  `Scores`: each user's scores; both, as `HistoryLists`, read by user with
+  `get` / `iter` or flat: `offsets()`, `ids()`, ..., `into_parts()`), named
+  views (`set_view`, `update_view`, `delete_view`, `get_view`, `list_views`),
+  `save_model`, `load_model` / `unsafe
   load_model_mapped`. `RecommendOptions` for a call, `ViewUpdate` for
   `update_view`, `History` / `Histories` for a call's input (weights optional).
   Saved format 1.

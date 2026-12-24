@@ -316,33 +316,29 @@ pub fn interactions_to_urm(
 ///
 /// // Users in chunks
 /// let last_two: HistoryLists = h.iter().skip(1).take(2).collect();
-/// assert_eq!(last_two.ids, [7, 5]);
+/// assert_eq!(last_two.ids(), [7, 5]);
 ///
 /// // Chosen users, in this order; one not in the log has an empty history
 /// let of = |user| user_ids.binary_search(user).ok().and_then(|u| h.get(u));
 /// let chosen: HistoryLists = [30, 99, 10].iter().map(|user| of(user).unwrap_or_default()).collect();
-/// assert_eq!((chosen.len(), &chosen.ids[..]), (3, &[5, 5, 6][..]));
+/// assert_eq!((chosen.len(), chosen.ids()), (3, &[5, 5, 6][..]));
 ///
 /// // Your own lists
 /// let candidates: HistoryLists = vec![vec![5, 6], vec![7]].iter().collect();
-/// assert_eq!(candidates.offsets, [0, 2, 3]);
+/// assert_eq!(candidates.offsets(), [0, 2, 3]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
 pub struct HistoryLists {
-    /// n_users + 1 offsets into `ids` and `weights`, from 0 to `ids.len()`.
-    pub offsets: Vec<i64>,
-    /// Every user's items (your ids), one history after another.
-    pub ids: Vec<i64>,
-    /// Their weights, aligned with `ids`.
-    pub weights: Vec<f32>,
+    pub(crate) offsets: Vec<i64>,
+    pub(crate) ids: Vec<i64>,
+    pub(crate) weights: Vec<f32>,
 }
 
 impl HistoryLists {
-    /// The number of users (`ids.len()`: the events).
+    /// The number of users (`ids().len()`: the events).
     pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
+        self.offsets.len() - 1
     }
 
     /// No users.
@@ -359,6 +355,26 @@ impl HistoryLists {
     pub fn get(&self, u: usize) -> Option<(&[i64], &[f32])> {
         let r = *self.offsets.get(u)? as usize..*self.offsets.get(u.checked_add(1)?)? as usize;
         Some((self.ids.get(r.clone())?, self.weights.get(r)?))
+    }
+
+    /// n_users + 1 offsets into `ids` and `weights`, from 0 to `ids().len()`.
+    pub fn offsets(&self) -> &[i64] {
+        &self.offsets
+    }
+
+    /// Every user's items (your ids), one history after another.
+    pub fn ids(&self) -> &[i64] {
+        &self.ids
+    }
+
+    /// Their weights, aligned with `ids`.
+    pub fn weights(&self) -> &[f32] {
+        &self.weights
+    }
+
+    /// `(offsets, ids, weights)`, no copy.
+    pub fn into_parts(self) -> (Vec<i64>, Vec<i64>, Vec<f32>) {
+        (self.offsets, self.ids, self.weights)
     }
 }
 
@@ -1058,6 +1074,11 @@ impl Csr {
     /// The number of columns.
     pub fn n_cols(&self) -> usize {
         self.n_cols
+    }
+
+    /// The number of entries stored.
+    pub fn nnz(&self) -> usize {
+        self.indices.len()
     }
 
     /// Row offsets, length n_rows + 1, from 0 to nnz.

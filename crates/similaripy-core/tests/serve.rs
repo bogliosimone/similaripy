@@ -1237,5 +1237,5 @@ fn batch_tuple(
     block: BlockSize,
     b: &BatchRequest,
 ) -> Result<Flat, similaripy_core::Error> {
-    recommend_batch(m, block, b).map(|r| (r.offsets, r.ids, r.scores))
+    recommend_batch(m, block, b).map(|r| r.into_parts())
 }
