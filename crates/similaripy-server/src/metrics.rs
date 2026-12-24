@@ -154,6 +154,8 @@ pub struct ViewLine {
 pub struct Info<'a> {
     /// The error codes' strings, by index.
     pub codes: &'a [&'a str; CODES],
+    /// Panics on any thread, counted as `internal`.
+    pub panics: u64,
     pub version: &'a str,
     /// `model.name`: any string (escaped in the label).
     pub model: &'a str,
@@ -273,12 +275,15 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         let _ = writeln!(o, "similaripy_server_queries_total{{thread=\"{i}\"}} {v}");
     }
     let help = "Calls with no answer, per error code (JSON error.code, gRPC x-error-code; a batch \
-        counts once; the write address's too). Not counted: answers with no code (a wrong \
+        counts once; the write address's too); a panic on any thread is an internal. Not counted: answers with no code (a wrong \
         method on server.addr), gRPC messages tonic rejects before the handler (over max_body_bytes, \
         not decodable).";
     head(&mut o, "errors_total", "counter", help);
     for (c, code) in info.codes.iter().enumerate() {
-        let v: u64 = threads.iter().map(|t| t.errors[c].load(Relaxed)).sum();
+        let mut v: u64 = threads.iter().map(|t| t.errors[c].load(Relaxed)).sum();
+        if *code == "internal" {
+            v += info.panics;
+        }
         let _ = writeln!(o, "similaripy_server_errors_total{{code=\"{code}\"}} {v}");
     }
     type Field = fn(&Thread) -> &AtomicU64;

@@ -99,6 +99,7 @@ traffic.
 | Instance down | `up{job="similaripy-server"} == 0` for 1m | page |
 | Server errors | <code>sum by (instance) (rate(similaripy_server_errors_total{code=~"internal&#124;store_error"}[5m])) > 0</code> | page |
 | p99 over budget | `histogram_quantile(0.99, sum by (le, instance) (rate(similaripy_server_request_seconds_bucket[5m]))) > 0.01` for 10m | page |
+| CPU saturated | `rate(process_cpu_seconds_total[5m]) / on (instance) similaripy_server_threads > 0.8` for 10m | page |
 | Connections near the cap | `similaripy_server_open_connections / on (instance) similaripy_server_max_connections > 0.9` for 5m | ticket |
 | Views check stale | `time() - (similaripy_server_view_last_check_timestamp_seconds > 0) > 30` (3 x `views.reload_interval`; only with a views store and `reload_interval > 0`) | ticket |
 | A view not read | `increase(similaripy_server_view_reload_errors_total[10m]) > 0` | ticket |
@@ -108,6 +109,10 @@ traffic.
 
 - **p99 over budget** with low CPU: each answer got more expensive (a
   larger `k`, longer histories, a new model); with high CPU: scale.
+- **CPU saturated** is the overload alert. The p99 above is the time to
+  compute an answer: a request that waits for a busy thread isn't timed
+  until its turn, so the p99 stays flat while clients wait. For what users
+  see, alert on the latency at the client or the load balancer.
 - **A view not read** keeps serving its last good version; **a view that
   shrank** is served as written: a job that wrote half a list is a
   business problem no error shows.
@@ -201,6 +206,8 @@ spec:
             failureThreshold: 60   # up to 2 minutes
           livenessProbe:
             httpGet: {path: /health, port: 8080}
+            timeoutSeconds: 5      # under load a probe waits its turn too
+            failureThreshold: 6
           readinessProbe:
             httpGet: {path: /ready, port: 8080}
             periodSeconds: 2
@@ -219,6 +226,9 @@ spec:
 - **Liveness** `/health` stays ok while draining, so the pod isn't killed
   mid-drain; **readiness** `/ready` turns 503 at SIGTERM, so it stops
   getting traffic.
+- Probes are answered by the serving threads, in turn with the requests: the
+  default 1 s liveness timeout can restart a pod that is only busy, and move
+  its load to the others.
 - `drain_delay` (5 s) + `shutdown_grace` (10 s) must stay under
   `terminationGracePeriodSeconds` (30 s).
 - `server.threads` defaults to the CPU limit (here 4). No CPU limit? Set

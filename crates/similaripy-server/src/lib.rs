@@ -2270,6 +2270,7 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
     let codes = Code::ALL.map(Code::as_str);
     let info = metrics::Info {
         codes: &codes,
+        panics: log::PANICS.load(Relaxed),
         version: env!("CARGO_PKG_VERSION"),
         model: &app.cfg.model.name,
         threads: app.cfg.server.threads,
