@@ -273,7 +273,7 @@ pub fn render(threads: &[Thread], info: &Info) -> String {
         let _ = writeln!(o, "similaripy_server_queries_total{{thread=\"{i}\"}} {v}");
     }
     let help = "Calls with no answer, per error code (JSON error.code, gRPC x-error-code; a batch \
-        counts once; the write address's too). Not counted: answers with no code (an unknown route or \
+        counts once; the write address's too). Not counted: answers with no code (a wrong \
         method on server.addr), gRPC messages tonic rejects before the handler (over max_body_bytes, \
         not decodable).";
     head(&mut o, "errors_total", "counter", help);

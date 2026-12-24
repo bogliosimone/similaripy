@@ -730,8 +730,11 @@ impl Write<'_> {
         }
         // The removal durable (object_store syncs puts only); it happened
         // either way: logged, not an error.
-        if let Some(dir) = &store.dir
-            && let Err(e) = sync_dir(dir)
+        // Off this thread: a hung folder can't hold the exit past the grace.
+        if let Some(dir) = store.dir.clone()
+            && let Err(e) = tokio::task::spawn_blocking(move || sync_dir(&dir))
+                .await
+                .unwrap_or_else(|e| Err(e.into()))
         {
             log::warning(format_args!(
                 "view {name:?}: deleted, folder sync failed: {e}"

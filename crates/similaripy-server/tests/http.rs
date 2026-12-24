@@ -30,7 +30,7 @@ use similaripy_server::config::HistoryPolicy;
 use similaripy_server::pb::recommender_client::RecommenderClient;
 use similaripy_server::pb::{IdList, RecommendRequest, ScoreRequest};
 use similaripy_server::view_file::ViewFile;
-use similaripy_server::{App, Config, proto_from_json, router, serve, serve_writes, write_router};
+use similaripy_server::{App, Config, proto_from_json, router, serve};
 use tonic::Code;
 use tonic::transport::Channel;
 
@@ -109,7 +109,7 @@ fn start(cfg: Config, with_panic: bool) -> SocketAddr {
     if with_panic {
         r = r.route("/panic", get(panics));
     }
-    std::thread::spawn(move || serve(listener, app, r, std::future::pending()));
+    std::thread::spawn(move || serve(listener, None, app, r, std::future::pending()));
     addr
 }
 
@@ -426,6 +426,49 @@ fn edge_rejections() {
             ("weight_over_max", 1),
         ];
         assert_eq!(errors_by_code(&m), BTreeMap::from(want), "{m}");
+    });
+}
+
+/// Tonic's fallback answers any unknown path 200 with no body: a probe on
+/// `/healthz` would pass forever.
+#[test]
+fn unknown_paths_are_404_and_unknown_grpc_methods_unimplemented() {
+    use std::io::Write;
+    let addr = start(config(1), false);
+    // Unknown gRPC service and method: gRPC's own error, HTTP 200.
+    for path in ["/x.Y/Z", "/similaripy.v1.Recommender/Nope"] {
+        let mut s = raw(addr);
+        write!(
+            s,
+            "POST {path} HTTP/1.1\r\nHost: t\r\nContent-Type: application/grpc+proto\r\n\
+             Content-Length: 0\r\n\r\n"
+        )
+        .unwrap();
+        let text = read_head(&mut s);
+        assert!(text.starts_with("HTTP/1.1 200"), "{path}: {text}");
+        assert!(text.contains("grpc-status: 12\r\n"), "{path}: {text}");
+    }
+    block_on(async {
+        for (method, path, body) in [
+            (Method::GET, "/healthz", None),
+            (Method::POST, "/v1/recomend", Some(r#"{"history": [1000]}"#)),
+            (Method::DELETE, "/", None),
+        ] {
+            let (s, h, v) = call_json(addr, method, path, body, &[]).await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "{path}: {v}");
+            let e = error_of(&h, &v.to_string());
+            assert_eq!(e.code, "not_found", "{path}");
+            assert!(e.message.contains(path), "{}", e.message);
+        }
+        // A known path with a wrong method: still axum's 405.
+        let (s, _, _) = call_json(addr, Method::GET, "/v1/recommend", None, &[]).await;
+        assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
+        let m = get_text(addr, "/metrics").await;
+        assert_eq!(
+            errors_by_code(&m),
+            BTreeMap::from([("not_found", 3)]),
+            "{m}"
+        );
     });
 }
 
@@ -1778,10 +1821,15 @@ fn swap_serves_new_views_from_the_next_request() {
 
 /// `app` served on a free loopback port (threads live until the test ends).
 fn start_app(app: &Arc<App>) -> SocketAddr {
+    start_with(app, None)
+}
+
+/// `app` served, `writes` its write address.
+fn start_with(app: &Arc<App>, writes: Option<TcpListener>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (r, app) = (router(app.clone()), app.clone());
-    std::thread::spawn(move || serve(listener, app, r, std::future::pending()));
+    std::thread::spawn(move || serve(listener, writes, app, r, std::future::pending()));
     addr
 }
 
@@ -1790,12 +1838,9 @@ const EVEN: &str = r#"{"history": [1000, 1014, 1021], "k": 50, "views": ["even"]
 /// `app` served (`start_app`) with its write address on another free port:
 /// (request address, write address).
 fn start_writer(app: &Arc<App>) -> (SocketAddr, SocketAddr) {
-    let addr = start_app(app);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let w = l.local_addr().unwrap();
-    let (r, app) = (write_router(app.clone()), app.clone());
-    std::thread::spawn(move || serve_writes(l, app, r));
-    (addr, w)
+    (start_with(app, Some(l)), w)
 }
 
 /// Whether a 0o500 folder refuses this process a write (not as root, e.g.
@@ -2786,7 +2831,7 @@ fn start_stoppable(
         .route("/hang", get(sleep(30_000)));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let h = std::thread::spawn(move || {
-        serve(listener, app, r, async {
+        serve(listener, None, app, r, async {
             let _ = stopped.await;
         })
     });
@@ -2858,6 +2903,45 @@ fn shutdown_finishes_in_flight_requests_and_refuses_new_connections() {
     h.join().unwrap().unwrap();
     // Within the grace: done when the slow request was (~0.3 s left)
     assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
+}
+
+/// `serve` returns (and the process exits) only after a view write in flight.
+#[test]
+fn shutdown_finishes_a_view_write_in_flight() {
+    use std::io::Write;
+    let (mut cfg, dir) = views_config(1);
+    cfg.timeouts.shutdown_grace = 5.0;
+    cfg.views.write_addr = "127.0.0.1:0".into();
+    let app = Arc::new(App::new(model(), cfg).unwrap());
+    let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
+    let (listener, writes) = (bind(), bind());
+    let w = writes.local_addr().unwrap();
+    let r = router(app.clone());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let h = std::thread::spawn(move || {
+        serve(listener, Some(writes), app, r, async {
+            let _ = stopped.await;
+        })
+    });
+    let body = r#"{"ids": [1000], "kind": "include"}"#;
+    let mut s = raw(w);
+    write!(
+        s,
+        "PUT /v1/views/late HTTP/1.1\r\nHost: t\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        &body[..10]
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    stop.send(()).unwrap();
+    wait_refused(w);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!h.is_finished(), "returned with a write in flight");
+    s.write_all(&body.as_bytes()[10..]).unwrap();
+    let text = read_to_close(&mut s);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert_eq!(dir.read("late").ids, [1000]);
+    h.join().unwrap().unwrap();
 }
 
 #[test]

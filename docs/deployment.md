@@ -141,10 +141,12 @@ traffic.
 On SIGTERM (or Ctrl-C), in order:
 
 1. `/ready` answers 503, connections are still accepted for
-   `timeouts.drain_delay` seconds;
+   `timeouts.drain_delay` seconds (not on the writer's `views.write_addr`:
+   it closes at once);
 2. the listener closes: new connections are refused;
 3. open requests get `timeouts.shutdown_grace` seconds to finish (HTTP/1.1
-   connections close after their response, HTTP/2 ones get a GOAWAY);
+   connections close after their response, HTTP/2 ones get a GOAWAY), view
+   writes too;
 4. the process exits 0. A second signal exits at once with 1.
 
 ### Kubernetes

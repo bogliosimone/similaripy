@@ -37,7 +37,7 @@ const MAX_CONNECTIONS: usize = 64;
 struct Id(String);
 
 /// The write address's routes, over `app`.
-pub fn write_router(app: Arc<App>) -> Router {
+fn write_router(app: Arc<App>) -> Router {
     Router::new()
         .route("/v1/views", get(crate::views))
         .route(
@@ -53,10 +53,11 @@ pub fn write_router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// Serves `router` (`write_router(app)`) on `listener` (main binds
-/// `views.write_addr`) on the calling thread until `serve` shuts down: then
-/// the listener closes and open calls get `timeouts.shutdown_grace`.
-pub fn serve_writes(listener: TcpListener, app: Arc<App>, router: Router) -> io::Result<()> {
+/// Serves the write address on `listener` on the calling thread until
+/// `serve` shuts down: then the listener closes and open calls get
+/// `timeouts.shutdown_grace`.
+pub(crate) fn serve_writes(listener: TcpListener, app: Arc<App>) -> io::Result<()> {
+    let router = write_router(app.clone());
     // Generated request ids: one past the serving threads' (none shared).
     THREAD.set(app.cfg.server.threads);
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -65,7 +66,7 @@ pub fn serve_writes(listener: TcpListener, app: Arc<App>, router: Router) -> io:
     let t = &app.cfg.timeouts;
     let (header_read, grace) = (secs(t.header_read), secs(t.shutdown_grace));
     let mut stop = app.stop.subscribe();
-    rt.block_on(async {
+    let result = rt.block_on(async {
         listener.set_nonblocking(true)?;
         let listener = tokio::net::TcpListener::from_std(listener)?;
         let mut http = auto::Builder::new(TokioExecutor::new()).http1_only();
@@ -105,7 +106,10 @@ pub fn serve_writes(listener: TcpListener, app: Arc<App>, router: Router) -> io:
             log::warning("writes: shutdown_grace over, closing the calls left");
         }
         Ok(())
-    })
+    });
+    // Not a drop: it would wait for a file write stuck on a hung store.
+    rt.shutdown_background();
+    result
 }
 
 /// Every call: its request id (in and out), the token first (401 with

@@ -27,7 +27,7 @@ use similaripy_core::serving::{Build, Model};
 use similaripy_core::serving::{Modified, ViewKind};
 use similaripy_server::log::Level;
 use similaripy_server::view_file::ViewFile;
-use similaripy_server::{App, Config, client, router, serve, serve_writes, write_router};
+use similaripy_server::{App, Config, client, router, serve};
 
 const N: usize = 40;
 
@@ -220,14 +220,14 @@ fn views_follow_the_store() {
     });
 }
 
-/// `cfg` served on a free port: (request address, the app).
-fn start(cfg: Config) -> (SocketAddr, Arc<App>) {
+/// `cfg` served on a free port, `writes` its write address.
+fn start(cfg: Config, writes: Option<TcpListener>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let app = Arc::new(App::new(model(), cfg).unwrap());
-    let (r, a) = (router(app.clone()), app.clone());
-    std::thread::spawn(move || serve(listener, a, r, std::future::pending()));
-    (addr, app)
+    let r = router(app.clone());
+    std::thread::spawn(move || serve(listener, writes, app, r, std::future::pending()));
+    addr
 }
 
 /// One call on a new connection: (status, JSON body or null).
@@ -294,14 +294,12 @@ fn a_writer_and_two_readers() {
         c.views.reload_interval = every;
         c
     };
-    let readers = [start(cfg()).0, start(cfg()).0];
+    let readers = [start(cfg(), None), start(cfg(), None)];
     let mut wcfg = cfg();
     wcfg.views.write_addr = "127.0.0.1:0".into();
-    let (_, writer) = start(wcfg);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let w = l.local_addr().unwrap();
-    let (r, a) = (write_router(writer.clone()), writer.clone());
-    std::thread::spawn(move || serve_writes(l, a, r));
+    start(wcfg, Some(l));
 
     // A write: at the next check of each reader (one interval, plus the
     // check); a delete: two checks absent.

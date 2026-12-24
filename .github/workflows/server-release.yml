@@ -1,8 +1,9 @@
 # similaripy-server release (server plan S5f): its own artifact, apart from the
-# wheels. Pushing a tag `server-v<version>` (or `server-v<version>-rc.N`, a dry
-# run) builds the binaries, smoke-tests them, pushes the image to GHCR and makes
-# a GitHub pre-release. A Release made here with the workflow's token starts no
-# other workflow (pypi-publish.yml also skips `server-v*` releases).
+# wheels. Pushing a tag `server-v<version>`, the version in the crate's
+# Cargo.toml (`1.0.0-rc.N` = a dry run), builds the binaries, smoke-tests them,
+# pushes the image to GHCR and makes a GitHub pre-release. A Release made here
+# with the workflow's token starts no other workflow (pypi-publish.yml also
+# skips `server-v*` releases).
 # On PRs that touch the server's inputs: the Linux and macOS binaries and the
 # image are built and smoke-tested, nothing is pushed or released.
 
@@ -40,25 +41,27 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
-      tag: ${{ steps.v.outputs.tag }}
       image_tags: ${{ steps.v.outputs.image_tags }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Tag matches the crate version
-        # server-v1.0.0 -> image :1.0.0 + :1.0; server-v1.0.0-rc.1 -> :1.0.0-rc.1 only
+        # server-v1.0.0 -> image :1.0.0 + :1.0; server-v1.0.0-rc.1 -> :1.0.0-rc.1 only.
+        # An rc is the crate's version too: --version, info{version} and the
+        # archive names say which build it is
         id: v
         run: |
           version=$(grep -m1 '^version = ' crates/similaripy-server/Cargo.toml | cut -d'"' -f2)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            tag=${GITHUB_REF_NAME#server-v}
-            case $tag in
-              "$version") tags="$IMAGE:$version $IMAGE:${version%.*}" ;;
-              "$version"-rc.[0-9]*) tags="$IMAGE:$tag" ;;
-              *) echo "Tag $GITHUB_REF_NAME does not match server version $version (server-v$version or server-v$version-rc.N)"; exit 1 ;;
+            if [ "$GITHUB_REF_NAME" != "server-v$version" ]; then
+              echo "Tag $GITHUB_REF_NAME does not match the server's version: want server-v$version, or bump crates/similaripy-server/Cargo.toml"
+              exit 1
+            fi
+            case $version in
+              *-*) tags="$IMAGE:$version" ;;
+              *) tags="$IMAGE:$version $IMAGE:${version%.*}" ;;
             esac
-            echo "tag=$tag" >> "$GITHUB_OUTPUT"
             echo "image_tags=$tags" >> "$GITHUB_OUTPUT"
           fi
 
@@ -91,7 +94,10 @@ jobs:
 
       - name: Smoke test on the oldest and a common distro
         # The binary alone in clean containers: almalinux:8 = glibc 2.28, the floor
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
+          target/release/similaripy-server --version | grep -F "similaripy-server $VERSION ("
           for distro in almalinux:8 ubuntu:22.04; do
             docker run -d --name smoke -p 8080:8080 \
               -v "$PWD/target/release/similaripy-server:/usr/local/bin/similaripy-server:ro" \
@@ -131,7 +137,10 @@ jobs:
         run: cargo build --release --locked -p similaripy-server
 
       - name: Smoke test
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
+          target/release/similaripy-server --version | grep -F "similaripy-server $VERSION ("
           target/release/similaripy-server --model tests/data/sparseknn-format1 &
           crates/similaripy-server/smoke.sh
           kill $!
@@ -196,7 +205,7 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAGS: ${{ needs.check.outputs.image_tags }}
-          VERSION: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx create --use
@@ -245,7 +254,7 @@ jobs:
         # Pre-release and not "latest": the library's release stays the latest one
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.check.outputs.tag }}
+          TAG: ${{ needs.check.outputs.version }}
         run: |
           cd dist
           sha256sum *.tar.gz > SHA256SUMS
