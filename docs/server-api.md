@@ -113,6 +113,7 @@ Branch on `code` (fixed strings: new ones may be added, none change), show
 | 400 | `bad_weights` | Weights of the wrong length, or not finite |
 | 400 | `weight_over_max` | A weight over 1e30 in magnitude (the server's limit: sums would overflow) |
 | 400 | `bad_body` | The body couldn't be read (e.g. malformed chunked encoding) |
+| 404 | `not_found` | No such path on this address. A gRPC call to an unknown method gets `UNIMPLEMENTED` instead |
 | 408 | `body_timeout` | The body didn't arrive within `timeouts.header_read` |
 | 413 | `body_too_large` | Body over `limits.max_body_bytes` (a declared `Content-Length` over it: at once) |
 | 500 | `internal` | A server error (also logged to stderr with the request id) |

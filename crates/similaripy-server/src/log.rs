@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::fmt::{Display, Write as _};
 use std::io::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use similaripy_core::serving::Modified;
@@ -38,23 +38,30 @@ impl Level {
 /// `log.format = json` (set once by `init`, before the first line).
 static JSON: AtomicBool = AtomicBool::new(false);
 
+/// Panics since `init`, on any thread: `errors_total{code="internal"}` too.
+pub(crate) static PANICS: AtomicU64 = AtomicU64::new(0);
+
 thread_local! {
     static BUF: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// The format for every line from here on; with JSON, a panic is a JSON
-/// `error` line too (else std's plain message). main's first step.
+/// The format for every line from here on; a panic is counted (`PANICS`)
+/// and with JSON is a JSON `error` line too (else std's plain message).
+/// main's first step.
 pub fn init(format: LogFormat) {
     let json = format == LogFormat::Json;
     JSON.store(json, Relaxed);
-    if json {
-        std::panic::set_hook(Box::new(|p| {
-            let thread = std::thread::current();
-            let name = thread.name().unwrap_or("?");
-            // `p`: "panicked at file:line:\nmessage".
-            error(format_args!("thread '{name}' {p}"));
-        }));
-    }
+    let plain = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        PANICS.fetch_add(1, Relaxed);
+        if !json {
+            return plain(p);
+        }
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("?");
+        // `p`: "panicked at file:line:\nmessage".
+        error(format_args!("thread '{name}' {p}"));
+    }));
 }
 
 /// `log.format = json`.

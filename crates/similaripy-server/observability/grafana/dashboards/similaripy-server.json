@@ -124,7 +124,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(rate(similaripy_server_errors_total{instance=~\"$instance\"}[$__rate_interval])) / (sum(rate(similaripy_server_request_seconds_count{instance=~\"$instance\"}[$__rate_interval])) + sum(rate(similaripy_server_errors_total{instance=~\"$instance\",code=~\"body_timeout|body_too_large\"}[$__rate_interval])))",
+          "expr": "sum(rate(similaripy_server_errors_total{instance=~\"$instance\"}[$__rate_interval])) / (sum(rate(similaripy_server_request_seconds_count{instance=~\"$instance\"}[$__rate_interval])) + sum(rate(similaripy_server_errors_total{instance=~\"$instance\",code=~\"body_timeout|body_too_large|not_found\"}[$__rate_interval])))",
           "refId": "A"
         }
       ],

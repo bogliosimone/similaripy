@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use similaripy_core::serving::Model;
 use similaripy_server::config::{Cli, parse, version};
-use similaripy_server::{App, log, router, serve, serve_writes, write_router};
+use similaripy_server::{App, log, router, serve};
 
 const USAGE: &str = "\
 similaripy-server [--config FILE] [--section.key VALUE ...]
@@ -150,7 +150,7 @@ fn run() -> Result<(), String> {
     for (level, line) in app.describe_views() {
         log::line(level, line);
     }
-    if let Some(w) = writes {
+    if let Some(w) = &writes {
         let at = w.local_addr().map_or(write_addr, |a| a.to_string());
         let (level, guard) = match has_token {
             true => (log::Level::Info, "SIMILARIPY_VIEWS_TOKEN required"),
@@ -160,17 +160,8 @@ fn run() -> Result<(), String> {
             ),
         };
         log::line(level, format_args!("view writes on {at} ({guard})"));
-        let (app, r) = (app.clone(), write_router(app.clone()));
-        std::thread::Builder::new()
-            .name("similaripy-writes".into())
-            .spawn(move || {
-                if let Err(e) = serve_writes(w, app, r) {
-                    log::error(format_args!("writes: {e}: view writes stopped"));
-                }
-            })
-            .map_err(|e| e.to_string())?;
     }
-    serve(listener, app.clone(), router(app), shutdown()).map_err(|e| e.to_string())
+    serve(listener, writes, app.clone(), router(app), shutdown()).map_err(|e| e.to_string())
 }
 
 /// The first SIGTERM / SIGINT (Ctrl-C) starts the graceful shutdown; a

@@ -16,7 +16,7 @@
 //! true, `exclude_history` true), never a deployment's. Hardening: header-read timeouts,
 //! graceful shutdown (`serve`'s `shutdown`). A writer (`views.write_addr`)
 //! also serves the view writes on that address, on a thread of its own
-//! (`serve_writes`, `write_router`; the `SIMILARIPY_VIEWS_TOKEN` token).
+//! (`serve`'s `writes`; the `SIMILARIPY_VIEWS_TOKEN` token).
 
 use std::cell::{Cell, RefCell};
 use std::hash::{BuildHasher, RandomState};
@@ -58,8 +58,6 @@ mod metrics;
 pub mod view_file;
 mod views;
 mod writes;
-
-pub use writes::{serve_writes, write_router};
 
 /// The gRPC messages, client and server (build.rs, from proto/).
 pub mod pb {
@@ -129,7 +127,7 @@ enum Code {
     BodyTimeout,
     BodyTooLarge,
     Internal,
-    /// No such route on this address (the message names the other one).
+    /// No such route on this address.
     NotFound,
     /// The write address: no token, or not the one set.
     Unauthorized,
@@ -1939,8 +1937,29 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/config", get(config))
         .route("/v1/views", get(views))
         .route("/v1/views/{name}", any(writes::elsewhere))
+        .merge(grpc.with_state(()))
+        // After the merge: it replaces tonic's own (a 200 to any request).
+        .fallback(not_found)
         .with_state(app)
-        .merge(grpc)
+}
+
+/// An unknown path: 404 `not_found`; for a gRPC call (its content-type)
+/// tonic's own answer, `UNIMPLEMENTED` (HTTP 200, as gRPC has it).
+async fn not_found(State(app): State<Arc<App>>, req: axum::extract::Request) -> Response {
+    let grpc = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v.as_bytes().starts_with(b"application/grpc"));
+    if grpc {
+        return tonic::Status::unimplemented("").into_http();
+    }
+    let id = request_id(req.headers().get(X_REQUEST_ID).map(|v| v.as_bytes()));
+    let e = format!(
+        "{} {}: not a route of server.addr (probes: /health, /ready)",
+        req.method(),
+        req.uri().path()
+    );
+    with_request_id(Fail(Code::NotFound, e).json(&app, &id), &id)
 }
 
 /// A gRPC call not answered within `timeouts.header_read` of its headers:
@@ -2251,6 +2270,7 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
     let codes = Code::ALL.map(Code::as_str);
     let info = metrics::Info {
         codes: &codes,
+        panics: log::PANICS.load(Relaxed),
         version: env!("CARGO_PKG_VERSION"),
         model: &app.cfg.model.name,
         threads: app.cfg.server.threads,
@@ -2293,8 +2313,13 @@ async fn metrics(State(app): State<Arc<App>>) -> String {
 /// finish (HTTP/1.1: after the response in flight, idle ones at once; h2:
 /// GOAWAY, open streams finish) for up to `timeouts.shutdown_grace`, then
 /// closes what is left. Returns Ok then, an error only if a thread fails.
+///
+/// `writes` (bound to `views.write_addr`): the write address, served on a
+/// thread of its own; at `shutdown` it closes at once (no `drain_delay`)
+/// and its open calls get `timeouts.shutdown_grace` too.
 pub fn serve(
     listener: TcpListener,
+    writes: Option<TcpListener>,
     app: Arc<App>,
     router: Router,
     shutdown: impl Future<Output = ()>,
@@ -2438,6 +2463,18 @@ pub fn serve(
         std::thread::Builder::new()
             .name("similaripy-views".into())
             .spawn(move || views_thread(app, secs(every)))?;
+    }
+    if let Some(l) = writes {
+        let app = app.clone();
+        // Joined with the server threads: a write in flight ends first.
+        let handle = std::thread::Builder::new()
+            .name("similaripy-writes".into())
+            .spawn(move || {
+                if let Err(e) = writes::serve_writes(l, app) {
+                    log::error(format_args!("writes: {e}: view writes stopped"));
+                }
+            })?;
+        handles.push(handle);
     }
     let result = rt.block_on(async {
         listener.set_nonblocking(true)?;
