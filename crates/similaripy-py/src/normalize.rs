@@ -204,8 +204,8 @@ pub fn time_decay<'py>(
     let t = timestamps.as_slice()?;
     let users = users.as_ref().map(IndexArr::new).transpose()?;
     let reference = match &users {
-        Some(users) => prep::Reference::UserLatest(users.slice()?),
-        None => prep::Reference::At(reference),
+        Some(users) => prep::ReferenceTime::user_latest(users.slice()?),
+        None => prep::ReferenceTime::at(reference),
     };
     let w = py
         .detach(|| with_pool(0, || prep::time_decay(t, reference, &curve)))

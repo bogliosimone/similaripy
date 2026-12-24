@@ -115,7 +115,7 @@ What differs from Python:
 - **A log** has `i64` or `i32` ids and `i64` or `f64` timestamps (dates: as
   epoch seconds). `rank_decay` takes its `users` and `timestamps` as
   `&Events::default().users(&users).timestamps(&timestamps)`;
-  `reference="user_latest"` is `Reference::user_latest(&users)`.
+  `reference="user_latest"` is `ReferenceTime::user_latest(&users)`.
 - **Optional arguments** are chained on an options value, under their Python
   names: `Options::cosine().k(50)`, `Bm25::default().k1(1.5)`. They are plain
   struct fields too, for a value you hold as an `Option`:
@@ -129,11 +129,11 @@ What differs from Python:
 - **`bm25plus`** is `bm25` with `Bm25::default().delta(1.0)`.
 - **`weights`** go with the history they weigh:
   `History::from(&ids).weights(&weights)`.
-- **Batches** take one `&HistoryLists` for all the users:
+- **Batches** take one `&Histories` for all the users, weights included:
   `interactions_to_histories` and `urm_to_histories` return it, and `.collect()`
-  makes one from chosen users or your own lists ([below](#recipes)). Flat
-  arrays you already hold go in as a `Lists`, no copy. `out.get(u)` is user
-  `u`'s answer, `out.iter()` goes through all of them.
+  makes one from chosen users or your own lists ([below](#recipes)). The items
+  to score are plain lists, one per user. `out.get(u)` is user `u`'s answer,
+  `out.iter()` goes through all of them.
 - **`load_model` reads the files.** Python maps them by default; here that is
   `unsafe load_model_mapped`, since a mapped file must not change.
 - **`ids()`** is None when the ids are S's column indices (`arange` in Python).
@@ -165,18 +165,17 @@ assert_eq!(history, [1]);
 **A batch in chunks, or for chosen users:** collect their histories.
 
 ```rust
-use similaripy_core::preprocessing::{HistoryLists, interactions_to_histories};
+use similaripy_core::preprocessing::{Histories, interactions_to_histories};
 
 let (users, items) = ([10, 10, 20, 30], [101, 102, 103, 101]);
 let (user_ids, histories) = interactions_to_histories(&users, &items, None).unwrap();
-let chunk: HistoryLists = histories.iter().skip(1).take(2).collect(); // for users 20 and 30
+let chunk: Histories = histories.iter().skip(1).take(2).collect(); // for users 20 and 30
 
 let of = |user| user_ids.binary_search(user).ok().and_then(|u| histories.get(u));
-let chosen: HistoryLists = [30, 99].iter().map(|user| of(user).unwrap_or_default()).collect();
+let chosen: Histories = [30, 99].iter().map(|user| of(user).unwrap_or_default()).collect();
 
-let candidates = vec![vec![101, 103], vec![102]]; // your own lists: items to score, say
-let to_score: HistoryLists = candidates.iter().collect();
-assert_eq!((chunk.len(), chosen.len(), to_score.len()), (2, 2, 2));
+let own: Histories = vec![vec![101, 103], vec![102]].iter().collect(); // your own lists
+assert_eq!((chunk.len(), chosen.len(), own.len()), (2, 2, 2));
 ```
 
 **Fewer threads:** run the calls in a pool of your own (`rayon` 1.x in your

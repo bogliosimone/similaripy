@@ -270,10 +270,10 @@ setters!(Interactions<'a> {} into { values: Values<'a>, timestamps: Timestamps<'
 ///
 /// ```
 /// use similaripy_core::preprocessing::{
-///     Decay, Duplicates, Interactions, Reference, interactions_to_urm, time_decay,
+///     Decay, Duplicates, Interactions, ReferenceTime, interactions_to_urm, time_decay,
 /// };
 /// let (users, items, days) = ([10, 10, 20], [7, 5, 7], [0.0, 30.0, 30.0]);
-/// let weights = time_decay(&days, Reference::At(30.0), &Decay::linear(60.0)?)?;
+/// let weights = time_decay(&days, ReferenceTime::at(30.0), &Decay::linear(60.0)?)?;
 /// let log = Interactions::new(&users, &items).values(&weights);
 /// let (urm, _, _) = interactions_to_urm(&log, Duplicates::Sum)?;
 /// assert_eq!(urm.data(), [1.0, 0.5, 1.0]);
@@ -304,38 +304,37 @@ pub fn interactions_to_urm(
 
 /// One history per user, owned: the items and weights of user u (`get`) are
 /// `ids[offsets[u]..offsets[u + 1]]` with their `weights`. `&histories` goes
-/// into [`SparseKnn::recommend_batch`](crate::serving::SparseKnn::recommend_batch) and `score_batch` (there also as the
-/// items to score).
+/// into [`SparseKnn::recommend_batch`](crate::serving::SparseKnn::recommend_batch) and `score_batch`.
 ///
 /// Collect one from any users' lists, in the order you want: a part of
 /// another one, or your own `Vec<Vec<i64>>` (weights 1).
 ///
 /// ```
-/// use similaripy_core::preprocessing::{HistoryLists, interactions_to_histories};
+/// use similaripy_core::preprocessing::{Histories, interactions_to_histories};
 /// let (user_ids, h) = interactions_to_histories(&[10, 10, 20, 30], &[5, 6, 7, 5], None)?;
 ///
 /// // Users in chunks
-/// let last_two: HistoryLists = h.iter().skip(1).take(2).collect();
+/// let last_two: Histories = h.iter().skip(1).take(2).collect();
 /// assert_eq!(last_two.ids(), [7, 5]);
 ///
 /// // Chosen users, in this order; one not in the log has an empty history
 /// let of = |user| user_ids.binary_search(user).ok().and_then(|u| h.get(u));
-/// let chosen: HistoryLists = [30, 99, 10].iter().map(|user| of(user).unwrap_or_default()).collect();
+/// let chosen: Histories = [30, 99, 10].iter().map(|user| of(user).unwrap_or_default()).collect();
 /// assert_eq!((chosen.len(), chosen.ids()), (3, &[5, 5, 6][..]));
 ///
 /// // Your own lists
-/// let candidates: HistoryLists = vec![vec![5, 6], vec![7]].iter().collect();
-/// assert_eq!(candidates.offsets(), [0, 2, 3]);
+/// let own: Histories = vec![vec![5, 6], vec![7]].iter().collect();
+/// assert_eq!(own.offsets(), [0, 2, 3]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 #[derive(Clone, Debug, PartialEq)]
-pub struct HistoryLists {
-    pub(crate) offsets: Vec<i64>,
-    pub(crate) ids: Vec<i64>,
-    pub(crate) weights: Vec<f32>,
+pub struct Histories {
+    offsets: Vec<i64>,
+    ids: Vec<i64>,
+    weights: Vec<f32>,
 }
 
-impl HistoryLists {
+impl Histories {
     /// The number of users (`ids().len()`: the events).
     pub fn len(&self) -> usize {
         self.offsets.len() - 1
@@ -383,7 +382,7 @@ impl HistoryLists {
 /// # Panics
 ///
 /// Panics if a user hasn't one weight per id.
-impl<'a> FromIterator<(&'a [i64], &'a [f32])> for HistoryLists {
+impl<'a> FromIterator<(&'a [i64], &'a [f32])> for Histories {
     fn from_iter<I: IntoIterator<Item = (&'a [i64], &'a [f32])>>(users: I) -> Self {
         let (mut offsets, mut ids, mut weights) = (vec![0], vec![], vec![]);
         for (i, w) in users {
@@ -401,7 +400,7 @@ impl<'a> FromIterator<(&'a [i64], &'a [f32])> for HistoryLists {
 }
 
 /// Each item: a user's ids, with weights 1.
-impl<'a> FromIterator<&'a [i64]> for HistoryLists {
+impl<'a> FromIterator<&'a [i64]> for Histories {
     fn from_iter<I: IntoIterator<Item = &'a [i64]>>(users: I) -> Self {
         let (mut offsets, mut ids) = (vec![0], vec![]);
         for i in users {
@@ -418,7 +417,7 @@ impl<'a> FromIterator<&'a [i64]> for HistoryLists {
 }
 
 /// Each item: a user's ids, with weights 1.
-impl<'a> FromIterator<&'a Vec<i64>> for HistoryLists {
+impl<'a> FromIterator<&'a Vec<i64>> for Histories {
     fn from_iter<I: IntoIterator<Item = &'a Vec<i64>>>(users: I) -> Self {
         users.into_iter().map(Vec::as_slice).collect()
     }
@@ -445,7 +444,7 @@ pub fn interactions_to_histories<'a>(
     users: impl Into<Indices<'a>>,
     items: impl Into<Indices<'a>>,
     weights: Option<&[f32]>,
-) -> Result<(Vec<i64>, HistoryLists), Error> {
+) -> Result<(Vec<i64>, Histories), Error> {
     log_histories(users.into(), items.into(), weights)
 }
 
@@ -454,7 +453,7 @@ fn log_histories(
     users: Indices,
     items: Indices,
     weights: Option<&[f32]>,
-) -> Result<(Vec<i64>, HistoryLists), Error> {
+) -> Result<(Vec<i64>, Histories), Error> {
     let bad = |m: String| Err(Error::InvalidInput(m));
     let n = users.len();
     check_events(n, items.len(), None, None)?;
@@ -503,7 +502,7 @@ fn log_histories(
     }
     Ok((
         user_ids,
-        HistoryLists {
+        Histories {
             offsets,
             ids,
             weights: out,
@@ -535,11 +534,11 @@ fn log_histories(
 pub fn urm_to_histories<'a>(
     urm: impl Into<Sparse<'a>>,
     item_ids: Option<&[i64]>,
-) -> Result<HistoryLists, Error> {
+) -> Result<Histories, Error> {
     urm_histories(urm.into(), item_ids)
 }
 
-fn urm_histories(urm: Sparse, item_ids: Option<&[i64]>) -> Result<HistoryLists, Error> {
+fn urm_histories(urm: Sparse, item_ids: Option<&[i64]>) -> Result<Histories, Error> {
     let n_cols = urm.shape().1;
     if let Some(ids) = item_ids.filter(|ids| ids.len() != n_cols) {
         return Err(Error::InvalidInput(format!(
@@ -549,7 +548,7 @@ fn urm_histories(urm: Sparse, item_ids: Option<&[i64]>) -> Result<HistoryLists, 
     }
     let urm = canonical_named("urm", urm)?;
     let id = |&c: &i32| item_ids.map_or(c.into(), |ids| ids[c as usize]);
-    Ok(HistoryLists {
+    Ok(Histories {
         ids: urm.indices.par_iter().map(id).collect(),
         offsets: urm.indptr,
         weights: urm.data,
@@ -1112,14 +1111,10 @@ impl Csr {
         (self.n_rows(), self.n_cols)
     }
 
-    /// This matrix as an input, borrowed (no copy).
-    pub fn as_sparse(&self) -> Sparse<'_> {
-        Sparse::csr(self.shape(), &self.indptr, &self.indices, &self.data)
-    }
-
-    /// The transpose as an input, borrowed (no copy): `as_sparse().t()`.
+    /// The transpose as an input, borrowed (no copy); the matrix itself is
+    /// `&csr`, or `Sparse::from(&csr)`.
     pub fn t(&self) -> Sparse<'_> {
-        self.as_sparse().t()
+        Sparse::from(self).t()
     }
 
     /// This matrix as a `CsrView`, checked (`CsrView::new`): the crate edits
@@ -1157,7 +1152,7 @@ impl Csr {
 // caller's crate (a debug build there ran `similarity` 4x slower).
 impl<'a> From<&'a Csr> for Sparse<'a> {
     fn from(m: &'a Csr) -> Self {
-        m.as_sparse()
+        Sparse::csr(m.shape(), &m.indptr, &m.indices, &m.data)
     }
 }
 

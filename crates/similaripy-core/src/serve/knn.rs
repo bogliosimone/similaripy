@@ -14,14 +14,14 @@ use super::batch::{
 use super::model::{Build, Model};
 use super::request::{Request, ScoreRequest, recommend, score};
 use super::views::{ViewChange, ViewKind, ViewRecord, ViewTable};
-use crate::prep::{HistoryLists, Sparse};
+use crate::prep::{Histories, Sparse};
 use crate::setters::setters;
 use crate::{BlockSize, Error};
 
 /// The items one user interacted with, your ids: `&ids` where a history is
 /// asked for, `History::from(&ids).weights(&weights)` with weights. Ids the
 /// model doesn't have are ignored; a duplicate adds its weight. One of a
-/// `HistoryLists` (`get`, `iter`) goes in as it is.
+/// `Histories` (`get`, `iter`) goes in as it is.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct History<'a> {
     /// The items.
@@ -50,52 +50,18 @@ impl<'a, const N: usize> From<&'a [i64; N]> for History<'a> {
     }
 }
 
-/// The ids and their weights: a user's of a `HistoryLists`.
+/// The ids and their weights: a user's of a `Histories`.
 impl<'a> From<(&'a [i64], &'a [f32])> for History<'a> {
     fn from((ids, weights): (&'a [i64], &'a [f32])) -> Self {
         Self::from(ids).weights(weights)
     }
 }
 
-/// One history per user, flat: a `Lists` where histories are asked for,
-/// `Histories::from(lists).weights(&weights)` with weights, or a
-/// `&HistoryLists` (`preprocessing::interactions_to_histories`, or collected
-/// from your own lists).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Histories<'a> {
-    /// Each user's items.
-    pub lists: Lists<'a>,
-    /// One finite weight per `lists.ids` entry; None = all 1.0.
-    pub weights: Option<&'a [f32]>,
-}
-
-setters!(Histories<'a> {} opt { weights: &'a [f32] });
-
-impl<'a> From<Lists<'a>> for Histories<'a> {
-    fn from(lists: Lists<'a>) -> Self {
-        Self {
-            lists,
-            weights: None,
-        }
-    }
-}
-
-impl<'a> From<&'a HistoryLists> for Histories<'a> {
-    fn from(h: &'a HistoryLists) -> Self {
-        Self {
-            lists: h.into(),
-            weights: Some(&h.weights),
-        }
-    }
-}
-
-/// The ids, without their weights: `SparseKnn::score_batch`'s items to score.
-impl<'a> From<&'a HistoryLists> for Lists<'a> {
-    fn from(h: &'a HistoryLists) -> Self {
-        Self {
-            offsets: &h.offsets,
-            ids: &h.ids,
-        }
+/// The histories' ids, as the engine takes them.
+fn lists(h: &Histories) -> Lists<'_> {
+    Lists {
+        offsets: h.offsets(),
+        ids: h.ids(),
     }
 }
 
@@ -286,25 +252,17 @@ impl SparseKnn {
     ///
     /// # Errors
     ///
-    /// As [`recommend`](Self::recommend), and `Lists` offsets that don't fit its ids.
-    pub fn recommend_batch<'a>(
+    /// As [`recommend`](Self::recommend).
+    pub fn recommend_batch(
         &self,
-        histories: impl Into<Histories<'a>>,
-        o: &RecommendOptions,
-    ) -> Result<ScoredLists, Error> {
-        self.recommend_histories(histories.into(), o)
-    }
-
-    fn recommend_histories(
-        &self,
-        h: Histories,
+        histories: &Histories,
         o: &RecommendOptions,
     ) -> Result<ScoredLists, Error> {
         let now = self.views.load_full();
         let views = now.models(o.views)?;
         let b = BatchRequest {
-            histories: h.lists,
-            weights: h.weights,
+            histories: lists(histories),
+            weights: Some(histories.weights()),
             k: o.k,
             exclude_history: o.exclude_history,
             include_ids: o.include_ids,
@@ -346,35 +304,42 @@ impl SparseKnn {
     }
 
     /// [`score`](Self::score) for many users, in parallel on the current rayon pool: `ids`
-    /// has one list per user (a `Lists`, or a `&HistoryLists`: its weights are
-    /// not read), and user u's scores (`Scores::get`) are aligned with it.
+    /// has one list per user (a `&Vec<Vec<i64>>`, say), and user u's scores
+    /// (`Scores::get`) are aligned with it.
     ///
     /// # Errors
     ///
-    /// As [`recommend_batch`](Self::recommend_batch).
-    pub fn score_batch<'a>(
+    /// As [`recommend_batch`](Self::recommend_batch), and not one list per user.
+    pub fn score_batch(
         &self,
-        histories: impl Into<Histories<'a>>,
-        ids: impl Into<Lists<'a>>,
+        histories: &Histories,
+        ids: &[impl AsRef<[i64]>],
         views: &[&str],
     ) -> Result<Scores, Error> {
-        self.score_histories(histories.into(), ids.into(), views)
+        let ids: Vec<&[i64]> = ids.iter().map(AsRef::as_ref).collect();
+        self.score_lists(histories, &ids, views)
     }
 
-    fn score_histories(&self, h: Histories, ids: Lists, views: &[&str]) -> Result<Scores, Error> {
+    fn score_lists(&self, h: &Histories, ids: &[&[i64]], views: &[&str]) -> Result<Scores, Error> {
+        let (mut offsets, mut end) = (vec![0], 0);
+        offsets.extend(ids.iter().map(|ids| {
+            end += ids.len() as i64;
+            end
+        }));
+        let ids = &ids.concat();
         let now = self.views.load_full();
         let views = now.models(views)?;
         let b = ScoreBatchRequest {
-            histories: h.lists,
-            weights: h.weights,
-            ids,
+            histories: lists(h),
+            weights: Some(h.weights()),
+            ids: Lists {
+                offsets: &offsets,
+                ids,
+            },
             views: &views,
         };
         let scores = score_batch(&self.model, self.block_size, &b)?;
-        Ok(Scores {
-            offsets: ids.offsets.to_vec(),
-            scores,
-        })
+        Ok(Scores { offsets, scores })
     }
 
     /// Creates view `name` (1-64 of `a-z 0-9 _ -`), or replaces it whole: a

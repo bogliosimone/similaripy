@@ -40,10 +40,10 @@ pub use block::perf_cores;
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub mod preprocessing {
-    pub use crate::normalize::{Decay, Events, Reference, rank_decay, time_decay};
+    pub use crate::normalize::{Decay, Events, ReferenceTime, rank_decay, time_decay};
     pub use crate::prep::{
-        Csr, Duplicates, HistoryLists, Indices, Interactions, Sparse, Timestamps, Values,
-        canonical, interactions_to_histories, interactions_to_urm, urm_to_histories,
+        Csr, Duplicates, Histories, Indices, Interactions, Sparse, Timestamps, Values, canonical,
+        interactions_to_histories, interactions_to_urm, urm_to_histories,
     };
 }
 
@@ -84,12 +84,12 @@ pub mod serving {
     /// batches and pickles.
     #[doc(hidden)]
     pub use crate::serve::{
-        BatchRequest, FORMAT, Model, Request, ScoreBatchRequest, ScoreRequest, Stats, Worker,
-        recommend_batch, score_batch,
+        BatchRequest, FORMAT, Lists, Model, Request, ScoreBatchRequest, ScoreRequest, Stats,
+        Worker, recommend_batch, score_batch,
     };
     pub use crate::serve::{
-        Build, Histories, History, Layout, Lists, MAX_VIEWS, RecommendOptions, ScoredLists, Scores,
-        SparseKnn, ViewUpdate,
+        Build, History, Layout, MAX_VIEWS, RecommendOptions, ScoredLists, Scores, SparseKnn,
+        ViewUpdate,
     };
     /// The binding's pickles (`Model::parts` / `from_parts`).
     #[doc(hidden)]

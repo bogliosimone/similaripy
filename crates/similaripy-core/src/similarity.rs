@@ -86,7 +86,7 @@ pub enum Selector<'a> {
     Ids(&'a [i64]),
     /// The stored columns of each row (shape n_rows x n_cols; without
     /// entries any shape: an exclude of nothing, an include error); a result:
-    /// `Selector::Matrix(csr.as_sparse())`.
+    /// `Selector::Matrix(Sparse::from(&csr))`.
     Matrix(Sparse<'a>),
 }
 

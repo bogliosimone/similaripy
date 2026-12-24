@@ -8,8 +8,8 @@ use std::error::Error;
 
 use similaripy_core::normalization::{Axis, Bm25, bm25};
 use similaripy_core::preprocessing::{
-    Decay, Duplicates, Events, HistoryLists, Interactions, Reference, interactions_to_histories,
-    interactions_to_urm, rank_decay, time_decay, urm_to_histories,
+    Decay, Duplicates, Events, Histories, Interactions, ReferenceTime, Sparse,
+    interactions_to_histories, interactions_to_urm, rank_decay, time_decay, urm_to_histories,
 };
 use similaripy_core::serving::{
     Build, History, RecommendOptions, ScoredLists, SparseKnn, ViewKind, ViewUpdate,
@@ -61,7 +61,7 @@ fn make_log() -> Log {
 }
 
 /// Mean NDCG@10, one list of ids per user on both sides.
-fn ndcg_at_10(recommended: &ScoredLists, held_out: &HistoryLists) -> f64 {
+fn ndcg_at_10(recommended: &ScoredLists, held_out: &Histories) -> f64 {
     let gain = |rank: usize| 1.0 / (rank as f64 + 2.0).log2();
     let mut total = 0.0;
     for ((ids, _), (relevant, _)) in recommended.iter().zip(held_out.iter()) {
@@ -111,7 +111,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 3. Weight the training events by age (half-life: 30 days), and build the user-item matrix
     let decay = Decay::exponential(30.0 * DAY as f64)?;
     let cutoff = *train.times.iter().max().expect("a log has events");
-    let weights = time_decay(&train.times, Reference::At(cutoff as f64), &decay)?;
+    let weights = time_decay(&train.times, ReferenceTime::at(cutoff as f64), &decay)?;
     let weighted = Interactions::new(&train.users, &train.items).values(&weights);
     let (urm, user_ids, item_ids) = interactions_to_urm(&weighted, Duplicates::Sum)?;
     println!(
@@ -143,7 +143,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let options = preset.k(k).shrink(Shrink::Stabilized(shrink));
                     let s = similarity(matrix.t(), matrix, &options)?;
                     let candidate =
-                        SparseKnn::new(if transpose { s.t() } else { s.as_sparse() }, &build)?;
+                        SparseKnn::new(if transpose { s.t() } else { Sparse::from(&s) }, &build)?;
                     let ndcg =
                         ndcg_at_10(&candidate.recommend_batch(&histories, &top10)?, &held_out);
                     let setting = format!("{input_name} {name} k={k} shrink={shrink:.1}");
@@ -161,7 +161,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     // 5. One user, live: the same decay, counted from their latest event
     let history = [5_000_048, 5_000_344, 5_000_085, 5_000_381];
     let times = [0, 2, 40, 41].map(|day| 1_770_000_000 + day * DAY);
-    let weights = time_decay(&times, Reference::At(times[3] as f64), &decay)?;
+    let weights = time_decay(&times, ReferenceTime::at(times[3] as f64), &decay)?;
     let history = History::from(&history).weights(&weights);
     let top5 = RecommendOptions::default().k(5);
     let (ids, scores) = model.recommend(history, &top5)?;

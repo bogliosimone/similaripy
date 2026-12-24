@@ -131,7 +131,7 @@ pub struct ScoreBatchRequest<'a> {
     pub views: &'a [&'a Model],
 }
 
-/// `recommend_batch`'s results, one list per user, flat as `Lists`: user
+/// `recommend_batch`'s results, one list per user, flat as `Histories`: user
 /// u's (`get`) are `ids[offsets[u]..offsets[u + 1]]`, with their `scores`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoredLists {

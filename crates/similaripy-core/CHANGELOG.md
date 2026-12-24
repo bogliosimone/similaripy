@@ -18,11 +18,12 @@ First release, beside SimilariPy 1.0.0.
   f64 values, int64 or f64 timestamps; the URM and its id maps; duplicates
   summed or the first / last kept; values and timestamps must be finite), `interactions_to_histories` and
   `urm_to_histories` (each user's events, or each row of a URM, as a history:
-  a `HistoryLists`, which goes into `SparseKnn::recommend_batch` and
+  a `Histories`, which goes into `SparseKnn::recommend_batch` and
   `score_batch`; `.collect()` one from chosen users or your own lists),
   `time_decay` and `rank_decay` (one weight per event, offline and online;
   `rank_decay` ranks `Events`: users, timestamps or both) with a `Decay` curve
-  (`exponential`, `power`, `linear`, `step`).
+  (`exponential`, `power`, `linear`, `step`) and, for `time_decay`, a
+  `ReferenceTime` (`at`, `user_latest`).
 - `similarity`: `similarity(matrix1, matrix2, &options)` on two `Sparse`
   inputs (copied canonical, shapes checked) with `Options` (S-Plus: every SimilariPy
   similarity, from dot product to RP3beta; one `Shrink`, ignored where it can
@@ -38,8 +39,8 @@ First release, beside SimilariPy 1.0.0.
 - `serving`: `SparseKnn`, Python's `SparseKNN` with the same methods:
   `SparseKnn::new(s, &build)` (`Build`: ids, candidate ids, layout; a `&Csr` is
   read in place, another CSR converts only the arrays of another type),
-  `recommend`, `recommend_batch` (a `ScoredLists`), `score`, `score_batch` (a
-  `Scores`: each user's scores; both, as `HistoryLists`, read by user with
+  `recommend`, `recommend_batch` (a `ScoredLists`), `score`, `score_batch` (one
+  list of ids per user in, a `Scores` out: each user's scores; both, as `Histories`, read by user with
   `get` / `iter` or flat: `offsets()`, `ids()`, ..., `into_parts()`), named
   views (`set_view`, `update_view`, `delete_view`, `get_view`, `list_views`),
   `save_model`, `load_model` / `unsafe
