@@ -19,7 +19,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use progress::ProgressBar;
 use similaripy_core::Error;
-use similaripy_core::preprocessing::{self as prep, Duplicates, HistoryLists, Interactions};
+use similaripy_core::preprocessing::{self as prep, Duplicates, Histories, Interactions};
 use similarity::{IndexArr, Input, SparseArg};
 
 /// A core error as Python raises it: the message alone, without `Display`'s
@@ -164,18 +164,19 @@ fn interactions_to_urm<'py>(
     ))
 }
 
-/// A `HistoryLists` as (offsets int64, ids int64, weights float32), no copy.
+/// A `Histories` as (offsets int64, ids int64, weights float32), no copy.
 type HistoryArrays<'py> = (
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<i64>>,
     Bound<'py, PyArray1<f32>>,
 );
 
-fn history_arrays(py: Python<'_>, h: HistoryLists) -> HistoryArrays<'_> {
+fn history_arrays(py: Python<'_>, h: Histories) -> HistoryArrays<'_> {
+    let (offsets, ids, weights) = h.into_parts();
     (
-        h.offsets.into_pyarray(py),
-        h.ids.into_pyarray(py),
-        h.weights.into_pyarray(py),
+        offsets.into_pyarray(py),
+        ids.into_pyarray(py),
+        weights.into_pyarray(py),
     )
 }
 

@@ -77,6 +77,7 @@ const MAX_MICROS: u64 = 253_402_300_800_000_000 - 1;
 
 impl Modified {
     /// A time in microseconds since the Unix epoch; past the year 9999 is an error.
+    #[doc(hidden)] // the server's store and the binding's pickles
     pub fn from_micros(micros: u64) -> Result<Self, Error> {
         if micros > MAX_MICROS {
             return invalid(format!("modified: {micros} us is past the year 9999"));

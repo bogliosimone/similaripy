@@ -380,10 +380,11 @@ impl PyModel {
         let r = py
             .detach(|| with_pool(num_threads, || recommend_batch(model, block_size, &b)))
             .map_err(to_py)?;
+        let (offsets, ids, scores) = r.into_parts();
         Ok((
-            r.offsets.into_pyarray(py),
-            r.ids.into_pyarray(py),
-            r.scores.into_pyarray(py),
+            offsets.into_pyarray(py),
+            ids.into_pyarray(py),
+            scores.into_pyarray(py),
         ))
     }
 

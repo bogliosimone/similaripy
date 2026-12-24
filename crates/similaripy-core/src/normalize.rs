@@ -503,7 +503,7 @@ impl Decay {
     /// The f32 weight of each age (one live history or every event of a log),
     /// computed in f64. A negative age counts as 0 (clock skew between
     /// services: never an error on the serving path); NaN / inf is an error.
-    pub fn weights(&self, ages: &[f64]) -> Result<Vec<f32>, Error> {
+    fn weights(&self, ages: &[f64]) -> Result<Vec<f32>, Error> {
         if ages.iter().any(|a| !a.is_finite()) {
             return Err(Error::InvalidInput("ages must be finite".into()));
         }
@@ -512,7 +512,7 @@ impl Decay {
 
     /// The weight of one age, a negative one as 0 (as `weights`). Unlike
     /// `weights` it doesn't check: `age` must be finite.
-    pub fn weight(&self, age: f64) -> f64 {
+    fn weight(&self, age: f64) -> f64 {
         let x = age.max(0.0) / self.scale;
         match self.shape {
             Shape::Exponential => (-x).exp2(),
@@ -530,21 +530,25 @@ impl Decay {
     }
 }
 
-/// Where [`time_decay`] counts an event's age from.
+/// The time [`time_decay`] counts an event's age from.
 #[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
-pub enum Reference<'a> {
-    /// A time, the same for every event, in the timestamps' units.
-    At(f64),
-    /// Each user's latest event, from each event's user id (any ids):
-    /// `Reference::user_latest(&users)`.
+pub struct ReferenceTime<'a>(AgeFrom<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum AgeFrom<'a> {
+    Time(f64),
     UserLatest(Indices<'a>),
 }
 
-impl<'a> Reference<'a> {
-    /// `UserLatest` from the user ids themselves (int32 or int64).
+impl<'a> ReferenceTime<'a> {
+    /// A time, the same for every event, in the timestamps' units.
+    pub fn at(time: f64) -> Self {
+        Self(AgeFrom::Time(time))
+    }
+
+    /// Each user's latest event, from each event's user id (int32 or int64).
     pub fn user_latest(users: impl Into<Indices<'a>>) -> Self {
-        Self::UserLatest(users.into())
+        Self(AgeFrom::UserLatest(users.into()))
     }
 }
 
@@ -560,16 +564,16 @@ impl<'a> Reference<'a> {
 /// # Examples
 ///
 /// ```
-/// use similaripy_core::preprocessing::{Decay, Reference, time_decay};
+/// use similaripy_core::preprocessing::{Decay, ReferenceTime, time_decay};
 /// let (users, days) = ([10, 10, 10, 20], [1.0, 5.0, 9.0, 4.0]);
 /// let decay = Decay::exponential(4.0)?; // half-life: 4 days
-/// assert_eq!(time_decay(&days, Reference::At(9.0), &decay)?[..3], [0.25, 0.5, 1.0]);
-/// assert_eq!(time_decay(&days, Reference::user_latest(&users), &decay)?, [0.25, 0.5, 1.0, 1.0]);
+/// assert_eq!(time_decay(&days, ReferenceTime::at(9.0), &decay)?[..3], [0.25, 0.5, 1.0]);
+/// assert_eq!(time_decay(&days, ReferenceTime::user_latest(&users), &decay)?, [0.25, 0.5, 1.0, 1.0]);
 /// # Ok::<(), similaripy_core::Error>(())
 /// ```
 pub fn time_decay<'a>(
     timestamps: impl Into<Timestamps<'a>>,
-    reference: Reference,
+    reference: ReferenceTime,
     decay: &Decay,
 ) -> Result<Vec<f32>, Error> {
     time_weights(timestamps.into(), reference, decay)
@@ -577,19 +581,19 @@ pub fn time_decay<'a>(
 
 fn time_weights(
     timestamps: Timestamps,
-    reference: Reference,
+    reference: ReferenceTime,
     decay: &Decay,
 ) -> Result<Vec<f32>, Error> {
     let timestamps = &*timestamps.to_f64();
     check_timestamps(timestamps)?;
-    let ages = match reference {
-        Reference::At(t) if !t.is_finite() => {
+    let ages = match reference.0 {
+        AgeFrom::Time(t) if !t.is_finite() => {
             return Err(Error::InvalidInput(format!(
                 "reference must be finite, got {t}"
             )));
         }
-        Reference::At(t) => timestamps.iter().map(|x| t - x).collect(),
-        Reference::UserLatest(users) => {
+        AgeFrom::Time(t) => timestamps.iter().map(|x| t - x).collect(),
+        AgeFrom::UserLatest(users) => {
             check_one_per_event(timestamps, users)?;
             user_ages(users, |events, ages| {
                 let times = events.iter().map(|&e| timestamps[e]);
@@ -846,11 +850,11 @@ mod tests {
         // users 7, -2, 7, 7; t 5, 7, 9, 9 (a tie in user 7); weight = 1 - age / 8
         let (users, t) = ([7, -2, 7, 7], [5.0, 7.0, 9.0, 9.0]);
         let d = Decay::linear(8.0).unwrap();
-        let at = |x| time_decay(&t, Reference::At(x), &d);
+        let at = |x| time_decay(&t, ReferenceTime::at(x), &d);
         assert_eq!(at(9.0).unwrap(), [0.5, 0.75, 1.0, 1.0]);
         assert_eq!(at(7.0).unwrap(), [0.75, 1.0, 1.0, 1.0]); // after the reference: age 0
         assert_eq!(
-            time_decay(&t, Reference::user_latest(&users), &d).unwrap(),
+            time_decay(&t, ReferenceTime::user_latest(&users), &d).unwrap(),
             [0.5, 1.0, 1.0, 1.0]
         );
         let e = Events::default();
@@ -868,7 +872,7 @@ mod tests {
         let newest_first = rank(&[9.0, 7.0, 5.0, 1.0]).unwrap();
         assert_eq!(newest_first, [1.0, 1.0, 0.875, 0.75]);
         assert!(
-            time_decay(&[0f64; 0], Reference::At(0.0), &d)
+            time_decay(&[0f64; 0], ReferenceTime::at(0.0), &d)
                 .unwrap()
                 .is_empty()
         );
@@ -889,15 +893,15 @@ mod tests {
         assert!(none.contains("needs users and/or timestamps"), "{none}");
         // int64 timestamps: the same weights.
         let t64 = t.map(|t| t as i64);
-        assert_eq!(time_decay(&t64, Reference::At(9.0), &d), at(9.0));
+        assert_eq!(time_decay(&t64, ReferenceTime::at(9.0), &d), at(9.0));
         assert_eq!(rank_decay(&e.users(&users).timestamps(&t64), &d), rank(&t));
 
         let nan = [5.0, f64::NAN, 9.0, 9.0];
         assert!(at(f64::NAN).is_err());
-        assert!(time_decay(&nan, Reference::At(9.0), &d).is_err());
-        assert!(time_decay(&nan, Reference::user_latest(&users), &d).is_err());
+        assert!(time_decay(&nan, ReferenceTime::at(9.0), &d).is_err());
+        assert!(time_decay(&nan, ReferenceTime::user_latest(&users), &d).is_err());
         assert!(rank(&nan).is_err());
-        assert!(time_decay(&t, Reference::user_latest(&users[..3]), &d).is_err());
+        assert!(time_decay(&t, ReferenceTime::user_latest(&users[..3]), &d).is_err());
         assert!(rank(&t[..3]).is_err());
     }
 
