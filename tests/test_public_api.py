@@ -9,7 +9,7 @@ import sys
 import pytest
 
 import similaripy as sim
-from similaripy import client, normalization, preprocessing, serving, similarity
+from similaripy import client, normalization, preprocessing, serving, similarity, tuning
 
 
 def test_top_level_similarities_are_the_module_ones():
@@ -36,11 +36,12 @@ def test_serving_has_one_path():
     assert sim.serving.SparseKNN is serving.SparseKNN
 
 
-def test_client_has_one_path(tmp_path):
-    """Experimental (rule 15): `similaripy.client` only, not imported by `import similaripy`."""
+def test_experimental_modules_have_one_path(tmp_path):
+    """Experimental (rule 15): `similaripy.client` and `similaripy.tuning` only, not imported by `import similaripy`."""
     assert client.__all__ == ["Client", "ServerError"]
-    assert not hasattr(sim, "Client")
-    code = "import sys, similaripy; print('similaripy.client' in sys.modules)"
+    assert tuning.__all__ == ["build", "histories", "suggest"]
+    assert not any(hasattr(sim, name) for name in client.__all__ + tuning.__all__)
+    code = "import sys, similaripy; print(any(f'similaripy.{m}' in sys.modules for m in ('client', 'tuning')))"
     # cwd=tmp_path: the installed package, not the source tree (which has no _core)
     out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
@@ -86,6 +87,9 @@ SIGNATURES = {
     "preprocessing.rank_decay": "(*, users=None, scale, timestamps=None, shape='exponential', exponent=None)",
     "preprocessing.time_decay": "(timestamps, *, reference, scale, shape='exponential', exponent=None, users=None)",
     "preprocessing.urm_to_histories": "(URM, *, item_ids=None)",
+    "tuning.build": "(params, users, items, *, timestamps=None, reference=None)",
+    "tuning.histories": "(params, users, items, *, timestamps=None)",
+    "tuning.suggest": "(trial, similarity, *, decay=True, space=None)",
     "SparseKNN.__init__": "(self, S, *, ids=None, candidate_ids=None, layout='auto', block_size='auto', num_threads=0)",
     "SparseKNN.load_model": "(path, *, mmap=True, block_size='auto')",
     "SparseKNN.recommend": "(self, history, *, weights=None, k=10, exclude_history=True, include_ids=None, exclude_ids=None, "
@@ -131,7 +135,7 @@ def _signature(f):
 def test_public_signatures():
     found = {
         f"{m.__name__.split('.')[-1]}.{n}": getattr(m, n)
-        for m in (similarity, normalization, preprocessing)
+        for m in (similarity, normalization, preprocessing, tuning)
         for n in m.__all__
     }
     K = serving.SparseKNN

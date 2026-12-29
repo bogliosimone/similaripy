@@ -56,6 +56,13 @@ jobs:
         python -m pip install --group test
         pytest
 
+    - name: Run the tuning tests with Optuna
+      # Not in the test group: every wheel job installs that one (musllinux, free-threaded Pythons)
+      if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
+      run: |
+        python -m pip install optuna
+        pytest tests/test_tuning.py -rs
+
   minimum-versions:
     # The dependency floors in pyproject.toml, on the oldest Python: lowest-direct
     # takes the lowest numpy/scipy allowed. No --only-binary on purpose: a floor
