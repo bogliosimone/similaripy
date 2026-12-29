@@ -232,7 +232,8 @@ the answer. Same in Python's `recommend` (`weights=[1, -1]`) and in
 ### History
 
 Order doesn't change the scores; the history is used whole by default (as
-Python). With `limits.max_history_ids` set (e.g. 500), at most that many ids:
+Python). With `limits.max_history_ids` set (e.g. 500), at most that many ids,
+those with weight 0 included:
 
 - `keep_first` (default): the first `max_history_ids` are kept, the rest cut.
   For clients that send newest first, e.g. an event store read with

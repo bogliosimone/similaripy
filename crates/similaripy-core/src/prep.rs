@@ -425,9 +425,10 @@ impl<'a> FromIterator<&'a Vec<i64>> for Histories {
 
 /// Each user's events as a history, straight from a log in your own ids
 /// (a holdout set, say): `(user_ids, histories)`, user u's id is
-/// `user_ids[u]` (sorted). Repeated items stay, in input order; an event of
-/// weight 0 is dropped, and a user left without events with it. `weights`:
-/// one per event (`time_decay`, `rank_decay`); None = 1 each.
+/// `user_ids[u]` (sorted). Every event stays, in input order: repeated items,
+/// and events of weight 0 (they add nothing to the scores, their items still
+/// count as seen). `weights`: one per event (`time_decay`, `rank_decay`);
+/// None = 1 each.
 ///
 /// ```
 /// use similaripy_core::preprocessing::interactions_to_histories;
@@ -468,35 +469,18 @@ fn log_histories(
             return bad("weights must be finite".into());
         }
     }
-    let (mut user_ids, mut codes) = codes("users", users)?;
-    // Weight 0: code -1, decided once. Both passes below must agree, also when
-    // a Python thread changes the weights meanwhile (the binding reads them in place).
-    if let Some(w) = weights {
-        for (u, _) in codes.iter_mut().zip(w).filter(|(_, w)| **w == 0.0) {
-            *u = -1;
-        }
-    }
-    // (event, user code) of every event kept
-    let events = || {
-        let events = codes.iter().enumerate().filter(|&(_, &u)| u >= 0);
-        events.map(|(e, &u)| (e, u as usize))
-    };
+    let (user_ids, codes) = codes("users", users)?;
     let mut next = vec![0i64; user_ids.len()]; // counts, then where each user's next event goes
-    events().for_each(|(_, u)| next[u] += 1);
-    let mut counts = next.iter();
-    user_ids.retain(|_| counts.next() != Some(&0));
+    codes.iter().for_each(|&u| next[u as usize] += 1);
     let (mut offsets, mut end) = (vec![0], 0);
     for n in &mut next {
-        let count = std::mem::replace(n, end);
-        if count > 0 {
-            end += count;
-            offsets.push(end);
-        }
+        end += std::mem::replace(n, end);
+        offsets.push(end);
     }
-    let (mut ids, mut out) = (vec![0i64; end as usize], vec![0f32; end as usize]);
-    for (e, u) in events() {
-        let p = next[u] as usize;
-        next[u] += 1;
+    let (mut ids, mut out) = (vec![0i64; n], vec![0f32; n]);
+    for (e, &u) in codes.iter().enumerate() {
+        let p = next[u as usize] as usize;
+        next[u as usize] += 1;
         ids[p] = items.get(e);
         out[p] = weights.map_or(1.0, |w| w[e]);
     }
@@ -1501,8 +1485,8 @@ mod tests {
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(if cfg!(miri) { 8 } else { 256 }))]
-        // One list per user in input order, weight-0 events (and users left
-        // without any) dropped: the same as a map of vectors.
+        // One list per user in input order, weight-0 events included: the
+        // same as a map of vectors.
         #[test]
         fn histories_of_a_log(
             events in prop::collection::vec(
@@ -1517,11 +1501,9 @@ mod tests {
             let mut want = std::collections::BTreeMap::<i64, (Vec<i64>, Vec<f32>)>::new();
             for &(u, i, w) in &events {
                 let w = if weighted { w.into() } else { 1.0 };
-                if w != 0.0 {
-                    let of_u = want.entry(u).or_default();
-                    of_u.0.push(i.into());
-                    of_u.1.push(w);
-                }
+                let of_u = want.entry(u).or_default();
+                of_u.0.push(i.into());
+                of_u.1.push(w);
             }
             let (user_ids, h) =
                 interactions_to_histories(&users, &items, weighted.then_some(&weights[..])).unwrap();

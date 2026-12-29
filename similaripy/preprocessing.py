@@ -130,9 +130,10 @@ def interactions_to_histories(
     from the log, e.g. a holdout set: no matrix and no id mapping (ids the
     model doesn't have are ignored by `recommend`).
 
-    Repeated items stay (`recommend` sums their weights: the same scores as
-    through a URM); events with weight 0 are dropped, so a `"step"` decay
-    also caps the length.
+    Every event stays. Repeated items: `recommend` sums their weights, the
+    same scores as through a URM. Events with weight 0 (a decay that reached
+    0): they add nothing to the scores, cost almost nothing, and
+    `exclude_history` still keeps their items out of the answer.
 
     Examples:
         ```python
