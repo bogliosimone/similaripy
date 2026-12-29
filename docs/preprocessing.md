@@ -40,7 +40,7 @@ from similaripy.preprocessing import time_decay, rank_decay                     
 | Parameter | Description |
 |-----------|-------------|
 | `users`, `items` | One integer id per event. |
-| `weights` | One weight per event, e.g. a decay; weight-0 events are dropped. *(default: `None` = 1.0 each)* |
+| `weights` | One weight per event, e.g. a decay; weight-0 events stay, as seen items. *(default: `None` = 1.0 each)* |
 
 **`urm_to_histories`**
 
@@ -92,11 +92,15 @@ from similaripy.preprocessing import time_decay, rank_decay                     
 | `'linear'` | `max(0, 1 - age / scale)` | the horizon: 0 from there on |
 | `'step'` | `1 if age < scale, else 0` | a window |
 
-Events with weight 0 are dropped (`interactions_to_urm`, `interactions_to_histories`), so `'linear'` and `'step'` already cut every event past `scale`. To drop the events an `'exponential'` or `'power'` decay has faded to almost nothing (fewer history rows, faster requests), filter them yourself; a user whose events are all below the cut gets an empty history, so no recommendations:
+`'linear'` and `'step'` give weight 0 to every event past `scale`:
+
+- `interactions_to_urm` stores no zero, so a pair whose events all have weight 0 is not in the URM (nor in `urm_to_histories`).
+- `interactions_to_histories` keeps the events: they add nothing to the scores and cost almost nothing, and `exclude_history=True` still keeps their items out of the answer.
+
+To skip the events an `'exponential'` or `'power'` decay has faded to almost nothing (fewer rows read, faster requests), set their weight to 0; a user with only weight-0 events gets no recommendations:
 
 ```python
-keep = w >= 1e-3                        # online: one history
-history, w = history[keep], w[keep]
+w[w < 1e-3] = 0                         # online (one history) or on a whole log
 ```
 
 ## Example

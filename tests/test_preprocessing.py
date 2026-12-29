@@ -6,7 +6,13 @@ import scipy.sparse as sp
 from _helpers import assert_same_csr
 
 import similaripy as sim
-from similaripy.preprocessing import interactions_to_histories, interactions_to_urm, time_decay, urm_to_histories
+from similaripy.preprocessing import (
+    interactions_to_histories,
+    interactions_to_urm,
+    rank_decay,
+    time_decay,
+    urm_to_histories,
+)
 
 
 def _reference(users, items, values, timestamps, duplicates):
@@ -204,11 +210,11 @@ def test_small_int_ids_wide_span():
 def test_interactions_to_histories():
     users = np.array([7, 3, 7, 7, 3, 9])
     items = np.array([100, 5, 100, 42, 100, 5])
-    w = np.array([1.0, 2.0, 0.0, 3.0, 4.0, 5.0])  # one weight-0 event: dropped
+    w = np.array([1.0, 2.0, 0.0, 3.0, 4.0, 0.0])  # weight 0 kept, user 9 with it
     user_ids, histories, weights = interactions_to_histories(users, items, w)
     assert user_ids.tolist() == [3, 7, 9]
-    assert [h.tolist() for h in histories] == [[5, 100], [100, 42], [5]]  # input order, repeats kept
-    assert [x.tolist() for x in weights] == [[2.0, 4.0], [1.0, 3.0], [5.0]]
+    assert [h.tolist() for h in histories] == [[5, 100], [100, 100, 42], [5]]  # input order, repeats kept
+    assert [x.tolist() for x in weights] == [[2.0, 4.0], [1.0, 0.0, 3.0], [0.0]]
     assert histories[0].dtype == np.int64 and weights[0].dtype == np.float32
     # same scores as the URM path (recommend sums repeats)
     rng = np.random.default_rng(2)
@@ -225,6 +231,27 @@ def test_interactions_to_histories():
     empty = interactions_to_histories([], [])
     assert empty[0].size == 0 and empty[1] == [] and empty[2] == []
     assert urm_to_histories(interactions_to_urm([], [])[0]) == ([], [])
+
+
+def test_decay_to_zero_keeps_items_seen():
+    # An event whose weight decays to 0 is still a seen item: the batch from the log == each single call
+    rng = np.random.default_rng(3)
+    users, items = rng.integers(0, 30, 600), rng.integers(100, 150, 600)
+    URM, _, item_ids = interactions_to_urm(users, items)
+    model = sim.serving.SparseKNN(sim.cosine(URM.T, k=10).T, ids=item_ids)
+    w = rank_decay(users=users, scale=5, shape="linear")
+    assert (w == 0).any()
+    user_ids, histories, weights = interactions_to_histories(users, items, w)
+    assert user_ids.tolist() == np.unique(users).tolist()
+    ids, scores = model.recommend_batch(histories, weights=weights, k=50)
+    candidates = [item_ids] * len(user_ids)
+    batch_scores = model.score_batch(histories, candidates, weights=weights)
+    for u, user in enumerate(user_ids):
+        seen = items[users == user]
+        one = model.recommend(seen, weights=w[users == user], k=50)
+        assert ids[u].tolist() == one[0].tolist() and scores[u].tolist() == one[1].tolist()
+        assert not np.isin(ids[u], seen).any()
+        assert batch_scores[u].tolist() == model.score(seen, item_ids, weights=w[users == user]).tolist()
 
 
 def test_interactions_to_histories_rejects():

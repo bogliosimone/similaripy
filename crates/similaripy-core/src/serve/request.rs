@@ -427,6 +427,7 @@ impl Scratch {
         if req.exclude_history {
             self.blocked.extend(self.hist.iter().map(|&(id, _)| id));
         }
+        self.drop_zero_weights(req.weights);
         self.blocked.extend(
             req.exclude_ids
                 .unwrap_or(&[])
@@ -491,6 +492,16 @@ impl Scratch {
         known
     }
 
+    /// Drops the history items whose weight is 0 (a decay that reached 0, items
+    /// there only to be excluded): their rows add nothing to any score, so
+    /// they are not read. After `blocked` took them: they are still seen.
+    #[inline(always)]
+    fn drop_zero_weights(&mut self, weights: Option<&[f32]>) {
+        if weights.is_some() {
+            self.hist.retain(|&(_, w)| w != 0.0);
+        }
+    }
+
     /// The worker's `block` for this model (in `1..=n_active`), `sums`
     /// grown to it.
     #[inline(always)]
@@ -544,6 +555,7 @@ impl Scratch {
             return known;
         };
         canonicalize::<true>(&mut self.hist);
+        self.drop_zero_weights(req.weights);
         let block = self.block(m, block);
         let pairs: &[Entry] = &m.core.pairs;
         // Blocks past the last candidate don't matter (left unaccumulated).
@@ -1084,6 +1096,39 @@ mod tests {
         assert_eq!(masked_head(3, &broad, &[&one], None), 0);
         assert_eq!(masked_head(3, &one, &[&broad], None), 0);
         assert_eq!(masked_head(3, &broad, &[&broad], Some(1)), 0);
+    }
+
+    // The rows of weight-0 items are not read (one cursor per row read), the
+    // items are still seen, and `known_ids` counts them.
+    #[test]
+    fn zero_weight_rows_not_read() {
+        let (indptr, indices, data) = ([0i64, 2, 4, 5], [1, 2, 0, 2, 0], [1.0f32; 5]);
+        let s = Sparse::csr((3, 3), &indptr, &indices, &data);
+        let m = Model::with_order(s, vec![0, 1, 2], None).unwrap();
+        let mut w = Worker::new(&m, BlockSize::Off, 1);
+        let rows = |w: &Worker| w.scratch.as_ref().unwrap().cursor.len();
+        let (mut ids, mut scores) = (vec![], vec![]);
+        // Item 1: weight 0. Item 2: two events whose weights cancel.
+        let (history, weights) = (&[0, 1, 2, 2][..], Some(&[1.0, 0.0, 0.5, -0.5][..]));
+        for (exclude_history, want) in [(true, &[][..]), (false, &[1, 2])] {
+            let req = Request {
+                history,
+                weights,
+                exclude_history,
+                ..Default::default()
+            };
+            w.recommend(&m, &req, &mut ids, &mut scores).unwrap();
+            assert_eq!((&ids[..], rows(&w)), (want, 1));
+        }
+        let req = ScoreRequest {
+            history,
+            weights,
+            ids: &[0, 1, 2],
+            ..Default::default()
+        };
+        w.score(&m, &req, &mut scores).unwrap();
+        assert_eq!((&scores[..], rows(&w)), (&[0.0, 1.0, 1.0][..], 1));
+        assert_eq!((w.stats().ids, w.stats().known_ids), (12, 12));
     }
 
     /// Called by `Scratch::run` mid-request (include bits set, top-K full).

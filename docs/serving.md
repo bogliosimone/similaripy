@@ -338,8 +338,8 @@ ids, scores = model.recommend(history, k=500, sorted=False)
 
 # Cap a long history (as the server's limits.max_history_ids): keep the newest `cap` ids
 # (newest last, as interactions_to_histories gives them). exclude_ids keeps the cut ones out
-# of the answer without reading their rows (weight 0 would still read them). A single call:
-# in a batch, exclude_ids is shared by every user. Unweighted: leave out weights=.
+# of the answer without reading their rows. Unweighted: leave out weights=. In a batch, where
+# exclude_ids is shared by every user, set the cut ids' weights to 0 instead: the same items.
 cap = 500
 ids, scores = model.recommend(history[-cap:], weights=w[-cap:], exclude_ids=history[:-cap], k=20)
 
@@ -411,8 +411,8 @@ A server that answers many users, one `recommend` per request:
   request at a time on an idle machine can use `block_size=None`.
 - **Short histories are cheap.** A request costs a few µs of fixed work plus a
   little per history item (table below): cap long histories if your p99
-  matters (e.g. the 1000 most recent items), and drop the events a decay has
-  faded to almost nothing ([Preprocessing](preprocessing.md#shapes)).
+  matters (e.g. the 1000 most recent items), and give weight 0 to the events a
+  decay has faded to almost nothing ([Preprocessing](preprocessing.md#shapes)).
 - **Memory per thread.** Each thread that serves requests keeps a score buffer
   of up to 4 bytes per item (with `block_size=None`; a block's worth with
   `'auto'`), reused by its later requests: count it per thread of your
