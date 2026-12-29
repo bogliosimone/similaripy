@@ -82,6 +82,7 @@ nav:
       - similaripy.serving: api/serving.md
       - similaripy.client: api/client.md
       - similaripy.normalization: api/normalization.md
+      - similaripy.tuning: api/tuning.md
   - About:
       - Migration from 0.7.0: migration.md
       - Benchmarks: benchmarks.md
